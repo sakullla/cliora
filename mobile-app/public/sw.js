@@ -11,6 +11,8 @@ const SW_CACHE_VERSION = self.__CLIORA_SHELL?.version || 'dev';
 const SHELL_CACHE = `${SW_CACHE_PREFIX}${SW_CACHE_VERSION}`;
 const PUSH_META_CACHE = 'cliora-pwa-meta-v1';
 const PUSH_RESYNC_MARKER_URL = '/__cliora_push_resync_pending';
+/** There while the person wants session names in notifications. Written by the page. */
+const PUSH_SESSION_NAMES_URL = '/__cliora_push_session_names';
 
 const PRECACHE_SHELL_URLS = [
   ...(self.__CLIORA_SHELL?.assets || []),
@@ -29,7 +31,7 @@ const SENSITIVE_QUERY_KEY_RE = /^(?:pair|ticket|token|secret|code|auth|key|share
 function isForbiddenCachePath(pathname) {
   const lower = pathname.toLowerCase();
   if (lower === '/sw.js') return true;
-  if (lower === PUSH_RESYNC_MARKER_URL) return true;
+  if (lower === PUSH_RESYNC_MARKER_URL || lower === PUSH_SESSION_NAMES_URL) return true;
   if (lower === '/ws' || lower.startsWith('/ws/')) return true;
   if (lower === '/api' || lower.startsWith('/api/')) return true;
   if (lower.includes('pair-code') || lower.includes('pair_code')) return true;
@@ -235,7 +237,8 @@ const DESENSITIZED_PUSH_LABELS = {
   },
 };
 
-function sanitizePushHostName(raw) {
+/** The same cleaning for the name of a computer and of a session. */
+function sanitizePushName(raw) {
   if (typeof raw !== 'string') return '';
   const cleaned = raw
     .replace(/\{\{cliora-secret:[^}]*\}\}/gi, '')
@@ -244,6 +247,15 @@ function sanitizePushHostName(raw) {
     .trim();
   if (!cleaned) return '';
   return cleaned.length > 48 ? `${cleaned.slice(0, 47)}…` : cleaned;
+}
+
+async function sessionNamesWanted() {
+  try {
+    const meta = await caches.open(PUSH_META_CACHE);
+    return Boolean(await meta.match(PUSH_SESSION_NAMES_URL));
+  } catch {
+    return false;
+  }
 }
 
 function normalizePushEventKind(rawEventKind, rawEventType) {
@@ -269,19 +281,21 @@ self.addEventListener('push', (event) => {
   }
 
   const hostId = String(payload.host_id || payload.hostId || '').trim();
-  const hostName = sanitizePushHostName(payload.host_name || payload.hostName || '');
+  const hostName = sanitizePushName(payload.host_name || payload.hostName || '');
   const sessionId = String(payload.session_id || payload.sessionId || '').trim();
   const sessionKind = String(payload.session_kind || payload.sessionKind || '').trim() || 'acp';
   const rawEventType = String(payload.event_type || payload.kind || '').trim();
   const eventKind = normalizePushEventKind(payload.event_kind || payload.eventKind, rawEventType);
   const kind = rawEventType || eventKind;
 
-  // Strictly desensitized lock-screen copy: only sanitized host_name + closed-set event_kind.
-  // Never mirror arbitrary title/body/session_title/code/secrets onto the lock screen (R7, R9, R12).
+  // Strictly desensitized lock-screen copy: only sanitized host_name + closed-set event_kind, and the sanitized
+  // session name where the person chose to see it. Never mirror arbitrary title/body/code/secrets onto the lock screen (R7, R9, R12).
   const isZh = typeof self.navigator !== 'undefined' && String(self.navigator.language || '').toLowerCase().startsWith('zh');
   const labels = isZh ? DESENSITIZED_PUSH_LABELS.zh : DESENSITIZED_PUSH_LABELS.en;
   const title = hostName ? `Cliora · ${hostName}` : 'Cliora';
-  const body = labels[eventKind] || labels.attention;
+  const label = labels[eventKind] || labels.attention;
+  // A desktop that names no session_kind predates the choice and may send a project here.
+  const sessionName = payload.session_kind ? sanitizePushName(payload.session_title) : '';
 
   const url = sanitizeSameOriginDeepLink(
     payload.click_url || payload.url,
@@ -293,8 +307,9 @@ self.addEventListener('push', (event) => {
   const tag = hostId && sessionId ? `cliora:${hostId}:${sessionId}` : `cliora:${eventKind}`;
 
   // Strictly desensitized notification: zero lock-screen blind allow/deny buttons (R9).
-  event.waitUntil(
-    self.registration.showNotification(title, {
+  event.waitUntil((async () => {
+    const body = sessionName && await sessionNamesWanted() ? `${label} · ${sessionName}` : label;
+    await self.registration.showNotification(title, {
       body,
       icon: '/icons/icon-192.png',
       badge: '/icons/icon-192.png',
@@ -309,8 +324,8 @@ self.addEventListener('push', (event) => {
         eventKind,
         url,
       },
-    }),
-  );
+    });
+  })());
 });
 
 self.addEventListener('notificationclick', (event) => {

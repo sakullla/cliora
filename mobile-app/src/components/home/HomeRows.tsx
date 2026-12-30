@@ -53,6 +53,8 @@ export function SessionRow({ row, detail, adapterCatalog, current, query = '', o
     note = <>{t('wb.state.closed')}{place && <> · {location}</>}</>;
   }
 
+  if (row.muted) note = <>{t('home.muted')}{(row.need || row.running || row.ended || place) && ' · '}{note}</>;
+
   const time = formatListTime(row.time, Date.now(), locale, t('home.yesterday'));
   const button = (
     <ListRow
@@ -63,7 +65,7 @@ export function SessionRow({ row, detail, adapterCatalog, current, query = '', o
           <MatchedText text={title} query={query} />
         </span>
       ) : <MatchedText text={title} query={query} />}
-      note={computer ? <><MatchedText text={computer} query={query} />{(row.need || row.running || row.ended || place) && ' · '}{note}</> : note}
+      note={computer ? <><MatchedText text={computer} query={query} />{(row.muted || row.need || row.running || row.ended || place) && ' · '}{note}</> : note}
       end={row.unread
         ? <>{time}<span className={styles.unreadDot} data-testid="unread-dot" aria-hidden="true" /></>
         : time || undefined}

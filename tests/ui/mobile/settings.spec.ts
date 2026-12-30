@@ -26,6 +26,8 @@ type PushOptions = {
   readonly?: string[];
   offline?: string[];
   removeFails?: boolean;
+  /** A desktop that pushes every kind. */
+  legacyHost?: boolean;
 };
 
 /**
@@ -33,7 +35,7 @@ type PushOptions = {
  * their own. Everything survives a reload. `window.pushTest` switches failures on and off during a test.
  */
 async function installPush(page: Page, options: PushOptions = {}) {
-  await installBridge(page, { pendingMode: 'none' });
+  await installBridge(page, { pendingMode: 'none', legacyHost: options.legacyHost });
   await page.addInitScript((opts) => {
     const win = window as any;
     const keys: Record<string, string> = { 'host-studio': 'BAAA', 'host-macmini': 'BBBB', 'host-gone': 'BCCC' };
@@ -66,6 +68,8 @@ async function installPush(page: Page, options: PushOptions = {}) {
       removeFails: Boolean(opts.removeFails),
       /** Commands that do not answer while they are listed, and how long others take. */
       hold: [], delay: {},
+      /** The preferences that were sent, and what the desktop makes of them. */
+      sent: [], decide: {}, refusePreferences: false,
     };
     const answerTime = async (name: string) => {
       if (win.pushTest.delay[name]) await new Promise((resolve) => setTimeout(resolve, win.pushTest.delay[name]));
@@ -128,11 +132,21 @@ async function installPush(page: Page, options: PushOptions = {}) {
         if (win.pushTest.offline.includes(hostId)) throw { code: 'host_offline', message: 'offline' };
         await answerTime(method);
         if (method === 'web_push_status' && win.pushTest.refuseStatus) throw { code: 'internal_error', message: 'no status' };
+        if (method === 'web_push_set_preferences') {
+          win.pushTest.sent.push(structuredClone(params.preferences));
+          if (win.pushTest.refusePreferences) throw { code: 'internal_error', message: 'disk full' };
+          if (!read().known[hostId].length) throw { code: 'invalid_request', message: 'not subscribed' };
+          const preferences = { ...params.preferences, ...win.pushTest.decide };
+          write((state) => { state.preferences = { ...state.preferences, [hostId]: preferences }; });
+          return { kind: 'web_push_preferences', payload: preferences };
+        }
         if (method !== 'web_push_status') {
           calls.push(`${method.replace('web_push_', '')} ${hostId}`);
           if (opts.readonly?.includes(hostId)) throw { code: 'permission_denied', message: 'read-only' };
           if (win.pushTest.refuseHost === hostId) throw { code: 'internal_error', message: 'desktop refused' };
           write((state) => {
+            // As on the desktop: a device without a subscription has no preferences.
+            if (method === 'web_push_unsubscribe') delete state.preferences?.[hostId];
             state.known[hostId] = method === 'web_push_subscribe'
               ? [...new Set([...state.known[hostId], params.endpoint])]
               : state.known[hostId].filter((item: string) => params.endpoint && item !== params.endpoint);
@@ -341,7 +355,7 @@ test('the phone switch ends browser push and brings it back', async ({ page }) =
   await openNotifications(page);
   await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
   await expect(pushGroup(page)).toContainText('现在由 Studio-Linux 推送');
-  await expect(pushGroup(page)).toContainText('不区分上面的类型');
+  await expect(pushGroup(page)).toContainText('同样的提醒类型');
 
   await switchPhone(page, false);
   await expect(pushSwitch(page)).toHaveCount(0);
@@ -481,7 +495,7 @@ for (const { name, change, reaches, toast } of [
     await page.getByTestId('webpush-move-confirm').click();
     await expect(page.getByTestId('mobile-toast')).toContainText(toast);
     await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
-    await expect(pushGroup(page)).toContainText(reaches.length ? '现在由 Studio-Linux 推送' : '后台推送不区分');
+    await expect(pushGroup(page)).toContainText(reaches.length ? '现在由 Studio-Linux 推送' : '后台推送使用同样的提醒类型');
     if (!reaches.length) await expect(pushGroup(page)).not.toContainText('现在由');
     expect(await pushState(page)).toMatchObject({ browser: reaches[0] ?? null, reaches });
   });
@@ -787,6 +801,118 @@ test('the phone switch goes back on when the browser refuses to end push', async
   await expect(page.getByTestId('mobile-toast')).toContainText('没能更改通知');
   await expect(device).toHaveAttribute('aria-checked', 'true');
   await expect.poll(() => mutedByHost(page)).toEqual({ 'host-studio': [], 'host-macmini': [] });
+});
+
+const sentChoices = (page: Page) => page.evaluate(() => (window as any).pushTest.sent);
+const keptChoices = (page: Page, hostId = 'host-studio') =>
+  page.evaluate((id) => JSON.parse(sessionStorage.getItem('push')!).preferences?.[id] ?? null, hostId);
+const everyKind = {
+  approval: true, answer: true, completed: true, failure: true, show_session_name: false, muted_sessions: [],
+};
+
+test('the kinds and the session names go to the desktop that pushes, and its answer applies', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await openNotifications(page);
+  await expect.poll(() => keptChoices(page)).toEqual(everyKind);
+  await page.getByTestId('settings-notif-completed').click();
+  await expect.poll(() => keptChoices(page)).toEqual({ ...everyKind, completed: false });
+
+  const names = page.getByTestId('settings-notif-names');
+  await expect(names).toHaveAttribute('aria-checked', 'false');
+  await expect(names).toContainText('锁屏');
+  await names.click();
+  await expect.poll(() => keptChoices(page)).toEqual({ ...everyKind, completed: false, show_session_name: true });
+  await expect(pushGroup(page)).toContainText('和会话名');
+  expect(await page.evaluate(() => (window as any).__MOBILE_TEST__.notificationContext.showSessionNames)).toBe(true);
+  await expect.poll(() => page.evaluate(async () => Boolean(
+    await (await caches.open('cliora-pwa-meta-v1')).match('/__cliora_push_session_names')))).toBe(true);
+
+  await setPushTest(page, { decide: { failure: false } });
+  await page.getByTestId('settings-notif-answer').click();
+  await expect(page.getByTestId('settings-notif-failure')).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(async () => (await mutedByHost(page))['host-studio']).toEqual(['answer', 'completed', 'failure']);
+  const count = (await sentChoices(page)).length;
+  await page.reload();
+  await openSettings(page);
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+  expect(await sentChoices(page), 'nothing changed since').toEqual([]);
+  expect(count).toBe(4);
+});
+
+test('push choices that did not arrive are explained and sent again', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await openNotifications(page);
+  await expect.poll(() => keptChoices(page)).toEqual(everyKind);
+  await setPushTest(page, { refusePreferences: true });
+  await page.getByTestId('settings-notif-completed').click();
+  const row = page.getByTestId('webpush-choices-problem');
+  await expect(row).toContainText('仍按原来的设置推送：disk full');
+  await expect(page.getByTestId('settings-notif-completed')).toHaveAttribute('aria-checked', 'false');
+  expect((await keptChoices(page)).completed).toBe(true);
+  await setPushTest(page, { refusePreferences: false });
+  await row.click();
+  await expect(row).toHaveCount(0);
+  expect((await keptChoices(page)).completed).toBe(false);
+});
+
+test('choices are sent only with a subscription, and again after every new one', async ({ page }) => {
+  await installPush(page);
+  await openNotifications(page);
+  await page.getByTestId('settings-notif-failure').click();
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'false');
+  expect(await sentChoices(page)).toEqual([]);
+  await pushSwitch(page).click();
+  await expect.poll(() => keptChoices(page)).toEqual({ ...everyKind, failure: false });
+  await pushSwitch(page).click();
+  await expect.poll(() => keptChoices(page)).toBeNull();
+  await pushSwitch(page).click();
+  await expect.poll(() => keptChoices(page)).toEqual({ ...everyKind, failure: false });
+  await expect(page.getByTestId('webpush-choices-problem')).toHaveCount(0);
+
+  // The desktop has cleared its list: not an error of the network, so nothing is repeated.
+  const before = (await sentChoices(page)).length;
+  await page.evaluate(() => {
+    const state = JSON.parse(sessionStorage.getItem('push')!);
+    state.known['host-studio'] = [];
+    sessionStorage.setItem('push', JSON.stringify(state));
+  });
+  await page.getByTestId('settings-notif-answer').click();
+  // Deliberate window in which nothing may be sent.
+  await page.waitForTimeout(300);
+  expect((await sentChoices(page)).length).toBe(before);
+  await expect(page.getByTestId('webpush-choices-problem')).toHaveCount(0);
+});
+
+test('choices made while the desktop is away reach it when it is back', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio' });
+  await openNotifications(page);
+  await expect.poll(() => keptChoices(page)).toEqual(everyKind);
+  const state = async (next: 'host_offline' | 'connected') => {
+    await setPushTest(page, { offline: next === 'connected' ? [] : ['host-studio'] });
+    await page.evaluate((value) => (window as any).__MOBILE_TEST__.emitEvent({ kind: 'connection_status_changed', payload: {
+      hostId: 'host-studio', hostName: 'Studio-Linux', state: value, permission: 'control', attemptCount: 0, routeAttempts: [],
+    } }), next);
+  };
+  await state('host_offline');
+  await page.getByTestId('settings-notif-completed').click();
+  await expect(page.getByTestId('webpush-choices-problem')).toContainText('连接后会自动同步');
+  await state('connected');
+  await expect.poll(async () => (await keptChoices(page)).completed).toBe(false);
+  await expect(page.getByTestId('webpush-choices-problem')).toHaveCount(0);
+});
+
+test('an older desktop keeps its explanation and is sent no choices', async ({ page }) => {
+  await installPush(page, { subscribed: 'host-studio', legacyHost: true });
+  await openNotifications(page);
+  await expect(pushSwitch(page)).toHaveAttribute('aria-checked', 'true');
+  await expect(pushGroup(page)).toContainText('不区分上面的类型');
+  await page.getByTestId('settings-notif-names').click();
+  await page.getByTestId('settings-notif-completed').click();
+  await expect(page.getByTestId('settings-notif-completed')).toHaveAttribute('aria-checked', 'false');
+  await expect(pushGroup(page)).toContainText('推送只含电脑名称和事件类型');
+  await expect(page.getByTestId('webpush-choices-problem')).toHaveCount(0);
+  expect(await sentChoices(page)).toEqual([]);
 });
 
 test('"Connect to this host" disconnects, stays off after a restart, and reconnects', async ({ page }) => {

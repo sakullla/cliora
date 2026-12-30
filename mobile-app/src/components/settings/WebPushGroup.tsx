@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n } from '../../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
-import { pushOwner, setPushOwner } from '../../lib/notificationPreferences';
+import { pushOwner, sessionNamesShown, setPushOwner } from '../../lib/notificationPreferences';
 import { clearPushResyncPending, evaluateWebPushContextSupport } from '../../lib/pwaServiceWorker';
 import type { ConnectionStatus, HostProfileSummary, WebPushStatusPayload } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
@@ -14,9 +14,12 @@ import {
   clearPushResyncFailure,
   disablePush,
   enablePush,
+  getPushPreferencesProblem,
   getPushResyncFailure,
   readPush,
+  subscribePushPreferencesProblem,
   subscribePushResyncFailure,
+  syncPushPreferences,
   syncWebPushIfNeeded,
   type PushState,
   type SentAgain,
@@ -63,6 +66,11 @@ export function WebPushGroup({
     subscribePushResyncFailure,
     getPushResyncFailure,
     getPushResyncFailure,
+  );
+  const preferencesProblem = useSyncExternalStore(
+    subscribePushPreferencesProblem,
+    getPushPreferencesProblem,
+    getPushPreferencesProblem,
   );
 
   const latest = useRef({ host, hosts, statusOf, deviceName });
@@ -254,6 +262,30 @@ export function WebPushGroup({
     );
   };
 
+  const preferencesRow = () => {
+    if (!preferencesProblem || unconfirmed || resyncFailure) return null;
+    const { hostName: name, why, error } = preferencesProblem;
+    return (
+      <ListRow
+        title={t('settings.pushChoicesTitle')}
+        note={why === 'failed'
+          ? t('settings.pushChoicesFailed', { name, error: errorText(error) })
+          : t(why === 'offline' ? 'settings.pushChoicesOffline' : 'settings.pushChoicesReadonly', { name })}
+        wrapNote
+        disabled={busy}
+        onClick={why === 'failed' ? async () => {
+          setBusy(true);
+          await syncPushPreferences(hosts, statusOf);
+          setBusy(false);
+        } : undefined}
+        testId="webpush-choices-problem"
+      />
+    );
+  };
+
+  const follows = typeof push === 'object' && push.followsChoices;
+  const kindsNote = t(follows ? 'settings.webPushSameKinds' : 'settings.webPushKinds');
+
   const unconfirmedRow = () => {
     // The row of the host in use already says that it is offline or read-only, or lacks push.
     if (!unconfirmed || (unavailable && unconfirmed.owner.hostId === hostId)) return null;
@@ -274,12 +306,13 @@ export function WebPushGroup({
 
   return (
     <ListGroup
-      note={owner ? t('settings.webPushOwner', { name: owner.hostName }) + t('settings.webPushKinds') : t('settings.webPushKinds')}
+      note={owner ? t('settings.webPushOwner', { name: owner.hostName }) + kindsNote : kindsNote}
       testId="settings-webpush-section"
     >
       {resumeRow()}
       {unconfirmedRow()}
       {resyncFailureRow()}
+      {preferencesRow()}
       {unavailable ? (
         <ListRow
           title={t('settings.webPush')}
@@ -295,7 +328,7 @@ export function WebPushGroup({
           title={t('settings.webPush')}
           note={!status.relay_push_available && host.hasRelayToken
             ? <span data-testid="webpush-relay-hint">{t('settings.webPushRelayDisabled')}</span>
-            : t('hosts.webPushPrivacyHint')}
+            : t(follows && sessionNamesShown() ? 'settings.webPushNamesHint' : 'hosts.webPushPrivacyHint')}
           checked={on}
           disabled={busy}
           onChange={(next) => (next && mustMove ? setMoving(true) : void change(next))}

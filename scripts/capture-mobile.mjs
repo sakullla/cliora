@@ -235,6 +235,13 @@ const scenes = [
   { name: 'home', options: { ...busyHome, includeSecretNotice: true } },
   { name: 'home-quiet', options: { ...quiet, extraSessions: 6 } },
   { name: 'home-unread', options: { ...quiet, extraSessions: 6 }, optional: true, open: finishSome },
+  { name: 'home-muted', options: quiet, optional: true, open: async (ui) => {
+    await openChat(ui);
+    await ui.path('chat-menu-btn', 'menu-action-mute');
+    await ui.page.getByTestId('session-menu-sheet-close').press('Enter');
+    await ui.page.getByTestId('chat-back-btn').click();
+    await ui.see('home-screen');
+  } },
   { name: 'home-all', options: twoComputers, optional: true, open: async (ui) => { await showAll(ui); await finishSome(ui); } },
   { name: 'home-all-offline', options: twoComputers, optional: true, open: async (ui) => {
     await showAll(ui);

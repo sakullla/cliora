@@ -15,6 +15,7 @@ import type {
   RpcErrorPayload,
 } from '../../../../src/types/mobileRemote.ts';
 import type {
+  AcpSessionSummary,
   AttentionItem,
   CommandError,
   CompanionEvent,
@@ -45,6 +46,7 @@ import type {
 } from '../../types/companion.ts';
 import { notificationEnabled } from '../notificationPreferences.ts';
 import { shouldSuppressSessionNotification } from '../../models/companionModels.ts';
+import { COMPLETION_PAUSE_MS, HostSessions } from './completions.ts';
 import { ProtocolEngineError, WebPublicIdentity, WebSessionCipher } from './crypto.ts';
 import { unixNowSecs } from './encoding.ts';
 import {
@@ -282,7 +284,8 @@ export function normalizeNotificationLocale(raw?: string | null): 'zh' | 'en' | 
   return null;
 }
 
-function sanitizeNotificationHostName(raw?: string | null): string {
+/** The same cleaning for the name of a computer and of a session: no secret placeholders, one line, 48 characters. */
+function sanitizeNotificationName(raw?: string | null): string {
   if (typeof raw !== 'string') return '';
   const cleaned = raw
     .replace(/\{\{cliora-secret:[^}]*\}\}/gi, '')
@@ -313,8 +316,10 @@ export function buildDesensitizedOsNotification(
   hostName: string | null | undefined,
   kind: string | null | undefined,
   locale?: string | null,
+  /** Only where the person chose to see it. */
+  sessionName?: string | null,
 ): { title: string; body: string } {
-  const safeHost = sanitizeNotificationHostName(hostName);
+  const safeHost = sanitizeNotificationName(hostName);
   const title = safeHost ? `Cliora · ${safeHost}` : 'Cliora';
   const explicitLocale = normalizeNotificationLocale(locale);
   const resolvedLocale =
@@ -323,7 +328,9 @@ export function buildDesensitizedOsNotification(
       ? 'zh'
       : 'en');
   const eventKind = normalizeNotificationEventKind(kind);
-  const body = DESENSITIZED_NOTIFICATION_LABELS[resolvedLocale][eventKind];
+  const label = DESENSITIZED_NOTIFICATION_LABELS[resolvedLocale][eventKind];
+  const safeSession = sanitizeNotificationName(sessionName);
+  const body = safeSession ? `${label} · ${safeSession}` : label;
   return { title, body };
 }
 
@@ -347,7 +354,13 @@ export class WebCompanionEngine {
   private readonly localNotifActionListeners = new Set<(route: LocalNotificationRoute) => void>();
   private activeSessionContext: { hostId: string | null; sessionId: string | null } | null = null;
   private mutedByHost = new Map<string, string[]>();
+  private mutedSessionsByHost = new Map<string, ReadonlySet<string>>();
+  private showSessionNames = false;
   private notificationLocale: 'zh' | 'en' | null = null;
+  private readonly sessionsByHost = new Map<string, HostSessions>();
+  private readonly completionChecks = new Map<string, {
+    last: number; reading: boolean; again: boolean; timer: ReturnType<typeof setTimeout> | null;
+  }>();
   private readonly seenAttentionIdsByHost = new Map<string, Set<string>>();
   private readonly seenSecretKeysByHost = new Map<string, Set<string>>();
 
@@ -520,6 +533,9 @@ export class WebCompanionEngine {
         case 'mobile_set_notification_context': {
           const context = args.context as LocalNotificationContext;
           this.mutedByHost = new Map(Object.entries(context?.mutedByHost ?? {}));
+          this.mutedSessionsByHost = new Map(Object.entries(context?.mutedSessionsByHost ?? {})
+            .map(([hostId, ids]) => [hostId, new Set(ids)]));
+          this.showSessionNames = context?.showSessionNames === true;
           this.notificationLocale = normalizeNotificationLocale(context?.locale ?? null);
           this.setActiveSessionContext({
             hostId: context?.focusedHostId ?? null,
@@ -647,6 +663,7 @@ export class WebCompanionEngine {
     this.revokedHosts.delete(hostId);
     this.seenAttentionIdsByHost.delete(hostId);
     this.seenSecretKeysByHost.delete(hostId);
+    this.forgetSessions(hostId);
     this.store.removeHost(hostId);
     this.syncRegistry.removeHost(hostId);
 
@@ -981,10 +998,13 @@ export class WebCompanionEngine {
     sessionKind?: string | null,
     hostIdOverride?: string | null,
     hostNameOverride?: string | null,
+    /** The session's own name, where the event brings one that no summary has told yet. */
+    sessionNameHint?: string | null,
   ): boolean {
     const hostId = hostIdOverride?.trim() || this.currentActiveHostId() || 'local';
     const hostName = hostNameOverride?.trim() || this.resolveHostName(hostId);
     if (this.mutedByHost.get(hostId)?.includes(kind ?? 'info') || !notificationEnabled(hostId, kind ?? 'info')) return false;
+    if ((kind === 'completed' || kind === 'failure') && sessionId && this.isSessionMuted(hostId, sessionId)) return false;
     if (shouldSuppressSessionNotification({
       notificationHostId: hostId,
       notificationSessionId: sessionId ?? null,
@@ -994,6 +1014,8 @@ export class WebCompanionEngine {
       ...readPageVisibilityAndFocus(),
     })) return false;
     const normalizedKind = normalizeNotificationSessionKind(sessionKind);
+    const sessionName = this.showSessionNames && sessionId
+      ? sanitizeNotificationName(this.sessionsByHost.get(hostId)?.name(sessionId) || sessionNameHint) : '';
     const payload: LocalNotificationPayload = {
       id: `web-notif-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       hostId,
@@ -1003,6 +1025,7 @@ export class WebCompanionEngine {
       body,
       sessionId: sessionId ?? null,
       sessionKind: normalizedKind,
+      ...(sessionName ? { sessionName } : {}),
       ...(this.notificationLocale ? { locale: this.notificationLocale } : {}),
       timestamp: unixNowSecs(),
     };
@@ -1029,6 +1052,7 @@ export class WebCompanionEngine {
           pairedHostName,
           payload.kind,
           this.notificationLocale,
+          sessionName,
         );
         let notif: Notification;
         try {
@@ -1137,6 +1161,7 @@ export class WebCompanionEngine {
     this.revokedHosts.clear();
     this.seenAttentionIdsByHost.clear();
     this.seenSecretKeysByHost.clear();
+    for (const hostId of [...this.sessionsByHost.keys()]) this.forgetSessions(hostId);
 
     for (const host of result.hosts.hosts) {
       this.slots.set(host.hostId, {
@@ -1177,6 +1202,7 @@ export class WebCompanionEngine {
     this.localNotifActionListeners.clear();
     this.seenAttentionIdsByHost.clear();
     this.seenSecretKeysByHost.clear();
+    for (const hostId of [...this.completionChecks.keys()]) this.forgetSessions(hostId);
     this.activeSessionContext = null;
     this.mutedByHost.clear();
   }
@@ -1703,6 +1729,10 @@ export class WebCompanionEngine {
         hostSync.applyPtyReplay(pty);
       }
       this.seedSeenAttention(hostId, result.attention, result.secret_notices);
+      this.sessionsOf(hostId).restart();
+      if (hostSync.sendsOpenSessionOnly() || this.mutedSessionsByHost.get(hostId)?.size) {
+        this.checkCompletions(hostId, 0);
+      }
       this.emit({ kind: 'subscribed', payload: { host_id: hostId, result } });
     }
   }
@@ -2385,9 +2415,10 @@ export class WebCompanionEngine {
     switch (event.event) {
       case 'acp_event': {
         if (hostSync.isCompletingTurn(event.data.session_id, event.data.seq, event.data.payload)) {
-          this.dispatchAttentionNotificationIfAllowed(hostId, {
-            kind: 'completed', sessionId: event.data.session_id, sessionKind: 'acp',
-          });
+          const sessions = this.sessionsOf(hostId);
+          sessions.report(event.data.session_id);
+          if (sessions.tellsMarkers === false) this.remindOfCompleted(hostId, sessions.takeReported());
+          else this.checkCompletions(hostId, 0);
         }
         const ended = hostSync.recordAcpEvent(
           event.data.session_id,
@@ -2437,6 +2468,8 @@ export class WebCompanionEngine {
           event.data.items ?? [],
           event.data.secret_notices ?? [],
         );
+        if (hostSync.sendsOpenSessionOnly() && this.sessionsOf(hostId).tellsMarkers !== false
+          && notificationEnabled(hostId, 'completed')) this.checkCompletions(hostId);
         break;
       }
       case 'secret_pending_readonly': {
@@ -2447,6 +2480,10 @@ export class WebCompanionEngine {
         if (event.data.remaining === 0) {
           this.seenSecretKeysByHost.delete(hostId);
         }
+        break;
+      }
+      case 'session_meta_updated': {
+        this.sessionsOf(hostId).note(event.data.session_id, null, event.data.custom_title);
         break;
       }
       case 'device_policy_changed': {
@@ -2477,6 +2514,7 @@ export class WebCompanionEngine {
     switch (response.kind) {
       case 'host_status': {
         const st = response.payload;
+        this.sessionsOf(hostId).tellsMarkers = st.features?.includes('reply_marker') ?? false;
         this.store.updateHostName(hostId, st.host_name);
         this.store.updateHostPolicy(hostId, st.permission, st.allow_persistent_rules);
         // Every status event makes the app read its list again, so one without news is not sent.
@@ -2504,6 +2542,7 @@ export class WebCompanionEngine {
       }
       case 'workbench_summary': {
         const summary = response.payload;
+        this.noteSummary(hostId, summary.acp_sessions ?? []);
         hostSync.seedFromWorkbenchSummary(
           summary.acp_sessions ?? [],
           summary.pty_sessions ?? [],
@@ -2520,7 +2559,9 @@ export class WebCompanionEngine {
         break;
       }
       case 'acp_snapshot': {
-        const ended = hostSync.recordAcpSnapshot(response.payload.session, now);
+        const { session } = response.payload;
+        this.sessionsOf(hostId).note(session.id, session.nativeSessionId, session.customTitle || session.info?.title);
+        const ended = hostSync.recordAcpSnapshot(session, now);
         if (ended) {
           this.emit({ kind: 'session_ended', payload: { host_id: hostId, info: ended } });
         }
@@ -2597,6 +2638,7 @@ export class WebCompanionEngine {
       kind: string;
       sessionId: string | null;
       sessionKind: NotificationSessionKind | null;
+      sessionName?: string | null;
     },
   ): boolean {
     return this.dispatchLocalNotification(
@@ -2607,7 +2649,89 @@ export class WebCompanionEngine {
       input.sessionKind,
       hostId,
       this.resolveHostName(hostId),
+      input.sessionName,
     );
+  }
+
+  private sessionsOf(hostId: string): HostSessions {
+    let sessions = this.sessionsByHost.get(hostId);
+    if (!sessions) {
+      sessions = new HostSessions();
+      this.sessionsByHost.set(hostId, sessions);
+    }
+    return sessions;
+  }
+
+  private forgetSessions(hostId: string): void {
+    this.sessionsByHost.delete(hostId);
+    clearTimeout(this.completionChecks.get(hostId)?.timer ?? undefined);
+    this.completionChecks.delete(hostId);
+  }
+
+  private isSessionMuted(hostId: string, sessionId: string): boolean {
+    const muted = this.mutedSessionsByHost.get(hostId);
+    if (!muted?.size) return false;
+    const nativeId = this.sessionsByHost.get(hostId)?.nativeId(sessionId);
+    return muted.has(sessionId) || Boolean(nativeId && muted.has(nativeId));
+  }
+
+  private remindOfCompleted(hostId: string, sessionIds: readonly string[]): void {
+    for (const sessionId of sessionIds) {
+      this.dispatchAttentionNotificationIfAllowed(hostId, { kind: 'completed', sessionId, sessionKind: 'acp' });
+    }
+  }
+
+  private noteSummary(hostId: string, summaries: readonly AcpSessionSummary[]): void {
+    this.completionCheck(hostId).last = Date.now();
+    this.remindOfCompleted(hostId, this.sessionsOf(hostId).observe(summaries));
+  }
+
+  private completionCheck(hostId: string) {
+    let check = this.completionChecks.get(hostId);
+    if (!check) {
+      check = { last: 0, reading: false, again: false, timer: null };
+      this.completionChecks.set(hostId, check);
+    }
+    return check;
+  }
+
+  /**
+   * Reads a summary for the completions alone. It changes neither the cursors nor what counts as reminded, so a
+   * request that comes with it still reminds. A summary that the app reads meanwhile does the same work.
+   */
+  private checkCompletions(hostId: string, delay?: number): void {
+    const check = this.completionCheck(hostId);
+    if (check.reading) {
+      check.again = true;
+      return;
+    }
+    const wait = delay ?? Math.max(0, check.last + COMPLETION_PAUSE_MS - Date.now());
+    if (check.timer && wait > 0) return;
+    clearTimeout(check.timer ?? undefined);
+    check.timer = setTimeout(async () => {
+      check.timer = null;
+      const session = this.slots.get(hostId)?.live;
+      if (!session) return;
+      check.reading = true;
+      check.again = false;
+      try {
+        const response = await this.sendEncryptedRpcOnSession(session, { method: 'workbench_summary' });
+        if (this.slots.get(hostId)?.live === session && response.kind === 'workbench_summary') {
+          this.noteSummary(hostId, response.payload.acp_sessions ?? []);
+        }
+      } catch (err) {
+        check.last = Date.now();
+        // A desktop without summaries has no markers either.
+        if (toCommandError(err).code === 'invalid_request' && this.sessionsByHost.has(hostId)) {
+          const sessions = this.sessionsOf(hostId);
+          sessions.tellsMarkers = false;
+          this.remindOfCompleted(hostId, sessions.takeReported());
+        }
+      }
+      check.reading = false;
+      const reported = this.sessionsByHost.get(hostId)?.hasReported();
+      if (check.again && this.completionChecks.get(hostId) === check) this.checkCompletions(hostId, reported ? 0 : undefined);
+    }, wait);
   }
 
   private handleAttentionUpdatedNotification(
@@ -2640,6 +2764,9 @@ export class WebCompanionEngine {
         kind: item.kind,
         sessionId: item.session_id ?? null,
         sessionKind: normalizeNotificationSessionKind(item.session_kind),
+        // Without a name of its own the desktop puts the project or the CLI here.
+        sessionName: item.session_kind === 'acp' && item.title !== item.project_name && item.title !== item.tool_id
+          ? item.title : null,
       });
     }
     this.seenAttentionIdsByHost.set(hostId, nextSeenIds);

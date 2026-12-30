@@ -13,6 +13,12 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { triggerHaptic } from '../lib/haptics';
 import { attachmentErrorCode, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import {
+  notificationPreferencesRevision,
+  sessionMuted,
+  setSessionMuted,
+  subscribeNotificationPreferences,
+} from '../lib/notificationPreferences';
 import type { AcpHistoryPagination } from '../lib/mobileSessionStore';
 import { collectPendingEntries, requestMarks } from '../models/approvalModel';
 import {
@@ -231,6 +237,8 @@ function Conversation({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [previewMedia, setPreviewMedia] = useState<MediaPreviewPayload | null>(null);
   const [busy, setBusy] = useState(false);
+  const mutable = { id: snapshot.id, nativeId: snapshot.nativeSessionId };
+  useSyncExternalStore(subscribeNotificationPreferences, notificationPreferencesRevision);
   const overlayOpen = activeSheet !== null || inspectedStep !== null || previewMedia !== null;
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1240,6 +1248,8 @@ function Conversation({
         onReconnect={!live && resumable ? () => void recover('reconnect') : undefined}
         onToggleArchive={() => void actAndClose(() => remoteRpc.acpSetArchived(snapshot.id, !snapshot.archived, hostId))}
         onCloseSession={() => void closeSession()}
+        muted={sessionMuted(hostId ?? '', mutable)}
+        onMute={(muted) => setSessionMuted(hostId ?? '', mutable, muted)}
       />
       <PlanSheet snapshot={snapshot} open={activeSheet === 'plan'} onClose={() => setActiveSheet(null)} />
       <TurnOutlineSheet

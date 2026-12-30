@@ -10,7 +10,7 @@ import {
 } from '../../models/companionModels';
 import type { AcpSessionSnapshot } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
-import { Button, ListGroup, ListRow, Select } from '../ui';
+import { Button, ListGroup, ListRow, Select, SwitchRow } from '../ui';
 import { SettingRow } from './SettingRow';
 import styles from './SessionMenu.module.css';
 
@@ -41,6 +41,9 @@ type SessionMenuProps = {
   onReconnect?: () => void;
   onToggleArchive: () => void;
   onCloseSession: () => void;
+  /** A choice of this phone, so a read-only one has it too. */
+  muted: boolean;
+  onMute: (muted: boolean) => void;
 };
 
 /** Everything about a conversation that is not reading or answering. */
@@ -67,6 +70,8 @@ export function SessionMenu({
   onReconnect,
   onToggleArchive,
   onCloseSession,
+  muted,
+  onMute,
 }: SessionMenuProps) {
   const { t } = useMobileI18n();
   const [step, setStep] = useState<'menu' | 'rename' | 'close'>('menu');
@@ -165,6 +170,9 @@ export function SessionMenu({
           />
         )}
         {planLabel && <ListRow title={t('chat.plan')} end={planLabel} onClick={then(onShowPlan)} testId="menu-action-plan" />}
+      </ListGroup>
+      <ListGroup>
+        <SwitchRow title={t('chat.mute')} note={t('chat.muteHint')} checked={muted} onChange={onMute} testId="menu-action-mute" />
       </ListGroup>
       {capabilities.isReadOnly ? null : (
         <>

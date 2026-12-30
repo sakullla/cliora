@@ -148,7 +148,8 @@ export class WebHostSyncState {
     endReason: string | null,
     now: number,
   ): SessionEndedInfo | null {
-    if (stateStr === 'running' || stateStr === 'stopping' || stateStr === 'waiting_permission') {
+    // A turn that is being stopped does not complete, whatever reason its agent gives.
+    if (stateStr === 'running' || stateStr === 'waiting_permission') {
       this.activeTurns.add(sessionId);
     } else {
       this.activeTurns.delete(sessionId);
@@ -287,6 +288,11 @@ export class WebHostSyncState {
     const trimmed = sessionId?.trim() || null;
     this.focusedSessionId = trimmed;
     this.summaryOnly = true;
+  }
+
+  /** The desktop leaves out the events of every conversation that is not open. */
+  sendsOpenSessionOnly(): boolean {
+    return this.summaryOnly;
   }
 
   getFocusedSession(): string | null {

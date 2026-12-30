@@ -3,12 +3,13 @@
 //! All notification titles and bodies pass through `mobile_protocol::sanitize_notification_text`
 //! so lock-screen alerts never display raw source code, diffs, prompts, or secret values.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use mobile_protocol::{
-    sanitize_notification_text, AttentionItem, AttentionKind, RemoteEvent,
-    SecretApprovalReadonlyNotice, SessionKind,
+    sanitize_notification_text, AcpReplyMarker, AcpSessionSummary, AttentionItem, AttentionKind,
+    RemoteEvent, SecretApprovalReadonlyNotice, SessionKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,6 +39,9 @@ pub struct LocalNotificationPayload {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_kind: Option<String>,
+    /// The cleaned name, only while the person chose to see session names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
     pub timestamp: u64,
@@ -59,7 +63,8 @@ pub fn normalize_notification_locale(raw: Option<&str>) -> Option<&'static str> 
     }
 }
 
-fn sanitize_os_host_name(raw: &str) -> String {
+/// The same cleaning for the name of a computer and of a session.
+fn sanitize_os_name(raw: &str) -> String {
     // Strip any `{{cliora-secret:...}}` markers completely (case-insensitive) and control chars.
     let mut stripped = String::with_capacity(raw.len().min(64));
     let mut rest = raw;
@@ -92,12 +97,14 @@ fn normalize_os_event_kind(raw_kind: &str) -> &'static str {
 /// `mobile-app/public/sw.js` (`DESENSITIZED_PUSH_LABELS`).
 ///
 /// Never echoes source code, diffs, file paths, prompt content, or `{{cliora-secret:...}}`.
+/// `session_name` is given only where the person chose to see it.
 pub fn build_desensitized_os_notification(
     host_name: Option<&str>,
     kind: &str,
     locale: Option<&str>,
+    session_name: Option<&str>,
 ) -> (String, String) {
-    let safe_host = host_name.map(sanitize_os_host_name).unwrap_or_default();
+    let safe_host = host_name.map(sanitize_os_name).unwrap_or_default();
     let title = if safe_host.is_empty() {
         "Cliora".to_owned()
     } else {
@@ -119,7 +126,11 @@ pub fn build_desensitized_os_notification(
         (false, "secret_desktop_only") => "Desktop secret approval required",
         (false, _) => "Open Cliora to review activity.",
     };
-    (title, body.to_owned())
+    let body = match session_name.map(sanitize_os_name).filter(|name| !name.is_empty()) {
+        Some(name) => format!("{body} · {name}"),
+        None => body.to_owned(),
+    };
+    (title, body)
 }
 
 /// Maximum number of recent native OS notification ID -> route entries retained in memory.
@@ -491,6 +502,7 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
             Some(&payload.host_name),
             &payload.kind,
             payload.locale.as_deref(),
+            payload.session_name.as_deref(),
         );
         let mut builder = self
             .app
@@ -513,6 +525,11 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
 pub struct LocalNotificationContext {
     #[serde(default)]
     muted_by_host: HashMap<String, Vec<String>>,
+    /// Session ids and native ids whose completion and failure stay silent.
+    #[serde(default)]
+    muted_sessions_by_host: HashMap<String, HashSet<String>>,
+    #[serde(default)]
+    show_session_names: bool,
     #[serde(default)]
     focused_host_id: Option<String>,
     #[serde(default)]
@@ -521,12 +538,121 @@ pub struct LocalNotificationContext {
     locale: Option<String>,
 }
 
+#[derive(Default)]
+struct SessionFacts {
+    native_id: Option<String>,
+    name: String,
+}
+
+/// What the summaries of one host tell about its conversations, above all which turns ended
+/// normally. Mirrors `mobile-app/src/lib/webEngine/completions.ts`.
+#[derive(Default)]
+struct HostSessions {
+    markers: HashMap<String, AcpReplyMarker>,
+    /// Turns whose events say `end_turn`, until a summary confirms that nobody stopped them.
+    reported: HashSet<String>,
+    facts: HashMap<String, SessionFacts>,
+    /// Whether the desktop sends markers. `None` until it has shown a session or its features.
+    tells_markers: Option<bool>,
+    /// The desktop leaves out the events of every conversation that is not open.
+    open_session_only: bool,
+    last_summary: Option<Instant>,
+    reading: Reading,
+    /// Something moved while a summary was on its way.
+    again: bool,
+}
+
+#[derive(Default)]
+enum Reading {
+    #[default]
+    Idle,
+    Waiting,
+    Asked,
+}
+
+/// Summaries that are read for completions are at least so far apart.
+const COMPLETION_PAUSE: Duration = Duration::from_secs(4);
+
+fn ended_normally(known: Option<&AcpReplyMarker>, next: &AcpReplyMarker, reported: bool) -> bool {
+    if next.outcome != "end_turn" {
+        return false;
+    }
+    // Seen for the first time: it may have ended long ago, unless its end was just reported.
+    let Some(known) = known else {
+        return reported;
+    };
+    if next.turn_id.is_some() || known.turn_id.is_some() {
+        return next.turn_id.is_some() && next.turn_id != known.turn_id;
+    }
+    known.outcome != next.outcome || known.message_id != next.message_id
+}
+
+impl HostSessions {
+    fn pause(&self, check: CompletionCheck) -> Duration {
+        match (check, self.last_summary) {
+            (CompletionCheck::Soon, Some(last)) => COMPLETION_PAUSE.saturating_sub(last.elapsed()),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// Take in a summary and name the conversations with a turn that ended normally since the last.
+    fn observe(&mut self, sessions: &[AcpSessionSummary]) -> Vec<String> {
+        if !sessions.is_empty() {
+            self.tells_markers = Some(sessions.iter().any(|s| s.reply_marker.is_some()));
+        }
+        let mut completed = Vec::new();
+        for session in sessions {
+            let name = [&session.custom_title, &session.title]
+                .into_iter()
+                .flatten()
+                .find(|name| !name.is_empty());
+            self.note(&session.id, session.native_id.as_deref(), name.map(String::as_str));
+            let reported = self.reported.remove(&session.id);
+            let done = match &session.reply_marker {
+                Some(marker) => {
+                    let done = ended_normally(self.markers.get(&session.id), marker, reported);
+                    self.markers.insert(session.id.clone(), marker.clone());
+                    done
+                }
+                None => reported,
+            };
+            if done {
+                completed.push(session.id.clone());
+            }
+        }
+        let listed: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        self.markers.retain(|id, _| listed.contains(id.as_str()));
+        self.facts.retain(|id, _| listed.contains(id.as_str()));
+        completed
+    }
+
+    fn note(&mut self, session_id: &str, native_id: Option<&str>, name: Option<&str>) {
+        let facts = self.facts.entry(session_id.to_owned()).or_default();
+        if let Some(native_id) = native_id.filter(|id| !id.is_empty()) {
+            facts.native_id = Some(native_id.to_owned());
+        }
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            facts.name = name.to_owned();
+        }
+    }
+}
+
+/// When a summary is to be read because a conversation may have completed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompletionCheck {
+    /// A turn has just ended, and only the summary tells whether the user stopped it.
+    Now,
+    /// Something moved in a conversation whose events the desktop leaves out.
+    Soon,
+}
+
 /// Deduplicating, desensitizing notification router sitting between live E2EE events and the OS hook.
 pub struct NotificationRouter {
     context: Mutex<LocalNotificationContext>,
     dispatcher: Arc<dyn LocalNotificationDispatcher>,
     seen: Mutex<HashMap<String, u64>>,
     last_acp_states: Mutex<HashMap<String, (u64, String)>>,
+    sessions: Mutex<HashMap<String, HostSessions>>,
 }
 
 impl NotificationRouter {
@@ -536,6 +662,7 @@ impl NotificationRouter {
             dispatcher,
             seen: Mutex::new(HashMap::new()),
             last_acp_states: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -553,6 +680,7 @@ impl NotificationRouter {
             .muted_by_host
             .get(&payload.host_id)
             .is_some_and(|kinds| kinds.contains(&payload.kind))
+            || self.is_session_muted(&context, &payload)
             || (context.focused_host_id.as_ref() == Some(&payload.host_id)
                 && payload.session_id.is_some()
                 && context.focused_session_id == payload.session_id)
@@ -563,12 +691,194 @@ impl NotificationRouter {
             payload.locale =
                 normalize_notification_locale(context.locale.as_deref()).map(str::to_owned);
         }
+        // The caller may bring a name that no summary has told yet.
+        let hint = payload.session_name.take();
+        if let Some(session_id) = payload.session_id.as_deref().filter(|_| context.show_session_names) {
+            payload.session_name = self
+                .with_host(&payload.host_id, |host| {
+                    host.facts.get(session_id).map(|facts| facts.name.clone())
+                })
+                .filter(|name| !name.is_empty())
+                .or(hint)
+                .map(|name| sanitize_os_name(&name))
+                .filter(|name| !name.is_empty());
+        }
         drop(context);
         self.dispatcher.dispatch(payload)
     }
 
+    fn with_host<T>(
+        &self,
+        host_id: &str,
+        read: impl FnOnce(&mut HostSessions) -> Option<T>,
+    ) -> Option<T> {
+        let mut hosts = self.sessions.lock().ok()?;
+        read(hosts.entry(host_id.to_owned()).or_default())
+    }
+
+    /// Only completions and failures are muted: approvals and questions still come.
+    fn is_session_muted(
+        &self,
+        context: &LocalNotificationContext,
+        payload: &LocalNotificationPayload,
+    ) -> bool {
+        if !matches!(payload.kind.as_str(), "completed" | "failure") {
+            return false;
+        }
+        let (Some(muted), Some(session_id)) = (
+            context.muted_sessions_by_host.get(&payload.host_id),
+            payload.session_id.as_deref(),
+        ) else {
+            return false;
+        };
+        muted.contains(session_id)
+            || self
+                .with_host(&payload.host_id, |host| {
+                    host.facts.get(session_id)?.native_id.clone()
+                })
+                .is_some_and(|native_id| muted.contains(&native_id))
+    }
+
+    /// A new connection: the first summary is the start, because what ended meanwhile was pushed
+    /// or shows as unread. True when that summary is needed for more than the home list.
+    pub fn handle_subscribed(&self, host_id: &str) -> bool {
+        let open_session_only = self.with_host(host_id, |host| {
+            host.markers.clear();
+            host.reported.clear();
+            Some(host.open_session_only)
+        });
+        open_session_only == Some(true)
+            || self.context.lock().is_ok_and(|context| {
+                context.muted_sessions_by_host.get(host_id).is_some_and(|ids| !ids.is_empty())
+            })
+    }
+
+    /// From now on the desktop sends the events of the open conversation only.
+    pub fn handle_focus_reported(&self, host_id: &str) {
+        self.with_host(host_id, |host| {
+            host.open_session_only = true;
+            Some(())
+        });
+    }
+
+    /// How long to wait before the summary is read. `None` while another read does this work.
+    pub fn plan_check(&self, host_id: &str, check: CompletionCheck) -> Option<Duration> {
+        self.with_host(host_id, |host| match host.reading {
+            Reading::Waiting => None,
+            Reading::Asked => {
+                host.again = true;
+                None
+            }
+            Reading::Idle => {
+                host.reading = Reading::Waiting;
+                Some(host.pause(check))
+            }
+        })
+    }
+
+    pub fn begin_check(&self, host_id: &str) {
+        self.with_host(host_id, |host| {
+            host.reading = Reading::Asked;
+            host.again = false;
+            Some(())
+        });
+    }
+
+    /// The pause before the next read, if something moved during the last one.
+    pub fn end_check(&self, host_id: &str) -> Option<Duration> {
+        self.with_host(host_id, |host| {
+            host.last_summary = Some(Instant::now());
+            host.reading = if host.again { Reading::Waiting } else { Reading::Idle };
+            let check =
+                if host.reported.is_empty() { CompletionCheck::Soon } else { CompletionCheck::Now };
+            host.again.then(|| host.pause(check))
+        })
+    }
+
+    pub fn handle_host_features(&self, host_id: &str, tells_markers: bool) {
+        self.with_host(host_id, |host| {
+            host.tells_markers = Some(tells_markers);
+            Some(())
+        });
+    }
+
+    pub fn forget_host(&self, host_id: &str) {
+        if let Ok(mut hosts) = self.sessions.lock() {
+            hosts.remove(host_id);
+        }
+    }
+
+    pub fn forget_all_hosts(&self) {
+        if let Ok(mut hosts) = self.sessions.lock() {
+            hosts.clear();
+        }
+    }
+
+    /// Learn from a summary, whoever asked for it, and remind of the turns that ended normally.
+    pub fn handle_summary(&self, host_id: &str, host_name: &str, sessions: &[AcpSessionSummary]) {
+        let completed = self.with_host(host_id, |host| {
+            host.last_summary = Some(Instant::now());
+            Some(host.observe(sessions))
+        });
+        self.remind_of_completed(host_id, host_name, completed.unwrap_or_default());
+    }
+
+    /// The desktop knows no summary: its events are all there is.
+    pub fn handle_summary_unsupported(&self, host_id: &str, host_name: &str) {
+        let reported = self.with_host(host_id, |host| {
+            host.tells_markers = Some(false);
+            Some(host.reported.drain().collect())
+        });
+        self.remind_of_completed(host_id, host_name, reported.unwrap_or_default());
+    }
+
+    fn remind_of_completed(&self, host_id: &str, host_name: &str, sessions: Vec<String>) {
+        let safe_host = sanitize_notification_text(host_name, 48);
+        let now = unix_now_secs();
+        for session_id in sessions {
+            self.dispatch(LocalNotificationPayload {
+                id: format!("{host_id}:completed:{session_id}:{now}"),
+                host_id: host_id.to_owned(),
+                host_name: safe_host.clone(),
+                kind: "completed".to_owned(),
+                title: format!("{safe_host} · Task Completed"),
+                body: format!(
+                    "ACP session {} finished its turn.",
+                    sanitize_notification_text(&session_id, 32)
+                ),
+                session_id: Some(session_id),
+                session_kind: Some("acp".to_owned()),
+                session_name: None,
+                locale: None,
+                timestamp: now,
+            });
+        }
+    }
+
+    /// Whether `attention_updated` may stand for a completion that no event tells.
+    fn wants_check(&self, host_id: &str) -> bool {
+        let chosen = self.context.lock().is_ok_and(|context| {
+            !context
+                .muted_by_host
+                .get(host_id)
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "completed"))
+        });
+        chosen
+            && self
+                .with_host(host_id, |host| {
+                    Some(host.open_session_only && host.tells_markers != Some(false))
+                })
+                .unwrap_or_default()
+    }
+
     /// Inspect a live `RemoteEvent` and dispatch desensitized local notifications for urgent items.
-    pub fn handle_remote_event(&self, host_id: &str, host_name: &str, event: &RemoteEvent) {
+    /// The answer says whether a summary has to be read for a completion.
+    pub fn handle_remote_event(
+        &self,
+        host_id: &str,
+        host_name: &str,
+        event: &RemoteEvent,
+    ) -> Option<CompletionCheck> {
         match event {
             RemoteEvent::SecretPendingReadonly(notice) => {
                 self.dispatch_secret_notice(host_id, host_name, notice);
@@ -577,13 +887,22 @@ impl NotificationRouter {
                 for item in items {
                     self.dispatch_attention_item(host_id, host_name, item);
                 }
+                if self.wants_check(host_id) {
+                    return Some(CompletionCheck::Soon);
+                }
+            }
+            RemoteEvent::SessionMetaUpdated { session_id, custom_title, .. } => {
+                self.with_host(host_id, |host| {
+                    host.note(session_id, None, custom_title.as_deref());
+                    Some(())
+                });
             }
             RemoteEvent::AcpEvent {
                 session_id,
                 seq,
                 payload,
             } => {
-                self.handle_acp_state_transition(host_id, host_name, session_id, *seq, payload);
+                return self.handle_acp_state_transition(host_id, host_name, session_id, *seq, payload);
             }
             RemoteEvent::PtyExit {
                 session_id,
@@ -606,6 +925,7 @@ impl NotificationRouter {
                         ),
                         session_id: Some(session_id.clone()),
                         session_kind: Some("pty".to_owned()),
+                        session_name: None,
                         locale: None,
                         timestamp: now,
                     });
@@ -613,6 +933,7 @@ impl NotificationRouter {
             }
             _ => {}
         }
+        None
     }
 
     /// Explicitly trigger a sanitized local notification from a frontend command.
@@ -645,13 +966,15 @@ impl NotificationRouter {
             body: safe_body,
             session_id,
             session_kind: normalize_session_kind(session_kind),
+            session_name: None,
             locale: None,
             timestamp: now,
         })
     }
 
-    /// Mirror desktop's edge-triggered ACP turn completion (`running|stopping|waiting_permission` ->
-    /// `ready` with `lastTurnReason == "end_turn"`) for R8 task-completed local alerts.
+    /// The edge `running|waiting_permission` -> `ready` with `lastTurnReason == "end_turn"`. A turn
+    /// that was `stopping` never completes, and one that the user stopped can still report
+    /// `end_turn`, so a desktop with reply markers is asked before anyone is reminded.
     fn handle_acp_state_transition(
         &self,
         host_id: &str,
@@ -659,55 +982,40 @@ impl NotificationRouter {
         session_id: &str,
         seq: u64,
         payload: &Value,
-    ) {
-        let Some(next_state) = extract_acp_state(payload) else {
-            return;
-        };
+    ) -> Option<CompletionCheck> {
+        let next_state = extract_acp_state(payload)?;
         let state_key = format!("{host_id}:{session_id}");
         let prev_state = {
-            let Ok(mut map) = self.last_acp_states.lock() else {
-                return;
-            };
+            let mut map = self.last_acp_states.lock().ok()?;
             if map.len() > 256 {
                 map.clear();
             }
             if map.get(&state_key).is_some_and(|(last, _)| seq <= *last) {
-                return;
+                return None;
             }
             map.insert(state_key, (seq, next_state.to_owned()))
                 .map(|(_, state)| state)
         };
-
-        let transitioned_from_active = matches!(
-            prev_state.as_deref(),
-            Some("running" | "stopping" | "waiting_permission")
-        );
+        let was_active = matches!(prev_state.as_deref(), Some("running" | "waiting_permission"));
         let last_turn_reason = payload
             .get("status")
             .and_then(|s| s.get("lastTurnReason").or_else(|| s.get("last_turn_reason")))
             .and_then(Value::as_str);
-
-        if transitioned_from_active && next_state == "ready" && last_turn_reason == Some("end_turn")
-        {
-            let dedup_key = format!("{host_id}:completed:{session_id}");
-            if !self.should_dispatch(&dedup_key, seq.max(1)) {
-                return;
-            }
-            let safe_host = sanitize_notification_text(host_name, 48);
-            let safe_session = sanitize_notification_text(session_id, 32);
-            self.dispatch(LocalNotificationPayload {
-                id: format!("{dedup_key}:{seq}"),
-                host_id: host_id.to_owned(),
-                host_name: safe_host.clone(),
-                kind: "completed".to_owned(),
-                title: format!("{safe_host} · Task Completed"),
-                body: format!("ACP session {safe_session} finished its turn."),
-                session_id: Some(session_id.to_owned()),
-                session_kind: Some("acp".to_owned()),
-                locale: None,
-                timestamp: unix_now_secs(),
-            });
+        if !was_active || next_state != "ready" || last_turn_reason != Some("end_turn") {
+            return None;
         }
+        let ask = self.with_host(host_id, |host| {
+            let ask = host.tells_markers != Some(false);
+            if ask {
+                host.reported.insert(session_id.to_owned());
+            }
+            Some(ask)
+        });
+        if ask == Some(true) {
+            return Some(CompletionCheck::Now);
+        }
+        self.remind_of_completed(host_id, host_name, vec![session_id.to_owned()]);
+        None
     }
 
     fn dispatch_secret_notice(
@@ -743,6 +1051,7 @@ impl NotificationRouter {
             body: sanitize_notification_text(&body, 140),
             session_id: notice.session_id.clone(),
             session_kind: Some("secret_prompt".to_owned()),
+            session_name: None,
             locale: None,
             timestamp: unix_now_secs(),
         });
@@ -805,6 +1114,11 @@ impl NotificationRouter {
             body: sanitize_notification_text(&body, 140),
             session_id: item.session_id.clone(),
             session_kind: Some(session_kind_str(item.session_kind).to_owned()),
+            // Without a name of its own the desktop puts the project or the CLI into the title.
+            session_name: (item.session_kind == SessionKind::Acp
+                && Some(&item.title) != item.project_name.as_ref()
+                && Some(&item.title) != item.tool_id.as_ref())
+            .then(|| item.title.clone()),
             locale: None,
             timestamp: item.updated_at,
         });
@@ -932,7 +1246,9 @@ mod tests {
         assert_eq!(secrets[0].session_kind.as_deref(), Some("secret_prompt"));
         assert!(secrets[0].body.contains("OPENAI_API_KEY"));
 
-        // ACP running -> ready (end_turn) triggers desensitized task-completed notification.
+        // ACP running -> ready (end_turn) triggers desensitized task-completed notification. An
+        // older desktop has no marker that could tell more.
+        router.handle_host_features("host1", false);
         router.handle_remote_event(
             "host1",
             "MacBook",
@@ -961,6 +1277,107 @@ mod tests {
         assert_eq!(completed[0].kind, "completed");
         assert_eq!(completed[0].session_id.as_deref(), Some("acp-9"));
         assert_eq!(completed[0].session_kind.as_deref(), Some("acp"));
+    }
+
+    fn listed(id: &str, native_id: &str, turn: Option<&str>, outcome: &str) -> AcpSessionSummary {
+        serde_json::from_value(json!({
+            "id": id, "tool_id": "claude", "directory": "/srv/private-folder", "state": "ready",
+            "title": "Nightly {{cliora-secret:KEY}}\nbuild", "archived": false, "pending_count": 0,
+            "timeline_count": 2, "seq": 1, "updated_at": 1, "has_ssh_owner": false, "end_reason": "",
+            "permission_profile": "manual", "permission_profile_locked": false, "native_id": native_id,
+            "reply_marker": { "message_id": "m", "length": 1, "outcome": outcome, "turn_id": turn },
+        }))
+        .unwrap()
+    }
+
+    fn status(session_id: &str, seq: u64, state: &str) -> RemoteEvent {
+        RemoteEvent::AcpEvent {
+            session_id: session_id.to_owned(),
+            seq,
+            payload: json!({ "status": { "state": state, "lastTurnReason": "end_turn" } }),
+        }
+    }
+
+    #[test]
+    fn completions_follow_the_marker_once_and_never_a_stopped_turn() {
+        let recorder = Arc::new(RecordingNotificationDispatcher::new());
+        let router = NotificationRouter::new(recorder.clone());
+        let summary = |turn, outcome| router.handle_summary("h", "Mac", &[listed("s", "n", turn, outcome)]);
+        let sent = || recorder.take_all().into_iter().map(|item| item.kind).collect::<Vec<_>>();
+
+        let moved = RemoteEvent::AttentionUpdated { items: vec![], secret_notices: vec![] };
+        assert_eq!(router.handle_remote_event("h", "Mac", &moved), None, "every event arrives");
+        router.handle_focus_reported("h");
+        assert_eq!(router.handle_remote_event("h", "Mac", &moved), Some(CompletionCheck::Soon));
+
+        summary(Some("t1"), "end_turn");
+        assert!(sent().is_empty(), "what had ended before is no news");
+        summary(Some("t2"), "end_turn");
+        summary(Some("t2"), "end_turn");
+        assert_eq!(sent(), ["completed"]);
+
+        // The events call a stopped turn a normal end; the marker does not.
+        router.handle_remote_event("h", "Mac", &status("s", 1, "running"));
+        assert_eq!(router.handle_remote_event("h", "Mac", &status("s", 2, "ready")), Some(CompletionCheck::Now));
+        summary(Some("t3"), "cancelled");
+        router.handle_remote_event("h", "Mac", &status("s", 3, "running"));
+        router.handle_remote_event("h", "Mac", &status("s", 4, "stopping"));
+        assert_eq!(router.handle_remote_event("h", "Mac", &status("s", 5, "ready")), None);
+        assert!(sent().is_empty());
+
+        // The event and the summary tell of the same turn.
+        router.handle_remote_event("h", "Mac", &status("s", 6, "running"));
+        router.handle_remote_event("h", "Mac", &status("s", 7, "ready"));
+        summary(Some("t4"), "end_turn");
+        summary(Some("t4"), "end_turn");
+        assert_eq!(sent(), ["completed"]);
+
+        // What ended while the phone was away was pushed.
+        assert!(router.handle_subscribed("h"));
+        summary(Some("t5"), "end_turn");
+        assert!(sent().is_empty());
+    }
+
+    #[test]
+    fn one_summary_is_read_at_a_time_and_again_when_something_moved_meanwhile() {
+        let router = NotificationRouter::new(Arc::new(NoopNotificationDispatcher));
+        assert_eq!(router.plan_check("h", CompletionCheck::Soon), Some(Duration::ZERO));
+        assert_eq!(router.plan_check("h", CompletionCheck::Now), None);
+        router.begin_check("h");
+        assert_eq!(router.plan_check("h", CompletionCheck::Soon), None);
+        let again = router.end_check("h").expect("something moved");
+        assert!(again > Duration::from_secs(3) && again <= COMPLETION_PAUSE);
+        router.begin_check("h");
+        assert_eq!(router.end_check("h"), None);
+    }
+
+    #[test]
+    fn a_muted_session_keeps_its_requests_and_names_show_only_when_chosen() {
+        let recorder = Arc::new(RecordingNotificationDispatcher::new());
+        let router = NotificationRouter::new(recorder.clone());
+        router.handle_summary("h", "Mac", &[listed("restored", "native", None, "")]);
+        let sent = |context: Value| {
+            router.set_context(serde_json::from_value(context).unwrap());
+            for kind in ["approval", "answer", "completed", "failure"] {
+                router.dispatch_manual("h", "Mac", kind, "", "", Some("restored".into()), Some("acp"));
+            }
+            recorder.take_all()
+        };
+        let muted = sent(json!({ "mutedByHost": {}, "mutedSessionsByHost": { "h": ["native"] } }));
+        assert_eq!(muted.iter().map(|item| item.kind.as_str()).collect::<Vec<_>>(), ["approval", "answer"]);
+        assert!(!serde_json::to_string(&muted).unwrap().contains("Nightly"));
+
+        let named = sent(json!({ "mutedByHost": {}, "showSessionNames": true, "locale": "en" }));
+        assert_eq!(named.len(), 4);
+        let item = &named[2];
+        let (title, body) = build_desensitized_os_notification(
+            Some(&item.host_name),
+            &item.kind,
+            item.locale.as_deref(),
+            item.session_name.as_deref(),
+        );
+        assert_eq!((title.as_str(), body.as_str()), ("Cliora · Mac", "Task completed · Nightly build"));
+        assert!(!serde_json::to_string(&named).unwrap().contains("private-folder"));
     }
 
     #[test]
@@ -1124,6 +1541,7 @@ mod tests {
             body: "Desensitized body".to_owned(),
             session_id: session_id.map(str::to_owned),
             session_kind: session_kind.map(str::to_owned),
+            session_name: None,
             locale: None,
             timestamp: 1_700_001_000,
         }
@@ -1308,6 +1726,7 @@ mod tests {
                 Some("Work Mac {{cliora-secret:abc-123}}"),
                 kind,
                 Some("zh"),
+                None,
             );
             assert_eq!(title, "Cliora · Work Mac");
             assert_eq!(body, expected_body);
@@ -1328,6 +1747,7 @@ mod tests {
                 Some("Studio\nBox"),
                 kind,
                 Some("en-US"),
+                None,
             );
             assert_eq!(title, "Cliora · Studio Box");
             assert_eq!(body, expected_body);
@@ -1335,7 +1755,7 @@ mod tests {
         }
 
         // Empty host name falls back cleanly to "Cliora".
-        let (title, body) = build_desensitized_os_notification(Some("  "), "approval", Some("zh-CN"));
+        let (title, body) = build_desensitized_os_notification(Some("  "), "approval", Some("zh-CN"), None);
         assert_eq!(title, "Cliora");
         assert_eq!(body, "等待权限审批");
 
@@ -1367,6 +1787,7 @@ mod tests {
             Some(&sent[0].host_name),
             &sent[0].kind,
             sent[0].locale.as_deref(),
+            sent[0].session_name.as_deref(),
         );
         assert_eq!(os_title, "Cliora · MacBook");
         assert_eq!(os_body, "等待权限审批");

@@ -1109,6 +1109,10 @@ export type NotificationSessionKind = 'acp' | 'pty' | 'secret_prompt';
 
 export type LocalNotificationContext = {
   mutedByHost: Record<string, string[]>;
+  /** Session ids and native ids whose completion and failure stay silent. */
+  mutedSessionsByHost?: Record<string, string[]>;
+  /** Off unless the person chose to see session names, which then show on the lock screen. */
+  showSessionNames?: boolean;
   focusedHostId: string | null;
   focusedSessionId: string | null;
   locale?: 'zh' | 'en' | null;
@@ -1124,6 +1128,8 @@ export type LocalNotificationPayload = {
   body: string;
   sessionId?: string | null;
   sessionKind?: NotificationSessionKind | null;
+  /** The cleaned name, only while session names are shown. */
+  sessionName?: string | null;
   locale?: 'zh' | 'en' | null;
   timestamp: number;
 };

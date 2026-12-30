@@ -1,5 +1,15 @@
-import { isNativeTauriRuntime, remoteRpc } from '../../lib/mobileClient';
-import { deviceNotificationsEnabled, pushOwner, setPushOwner, type PushOwner } from '../../lib/notificationPreferences';
+import { hostSupports, isNativeTauriRuntime, normalizeCommandError, remoteRpc } from '../../lib/mobileClient';
+import {
+  adoptPushPreferences,
+  deviceNotificationsEnabled,
+  pushOwner,
+  pushPreferences,
+  pushSent,
+  sessionNamesShown,
+  setPushOwner,
+  setPushSent,
+  type PushOwner,
+} from '../../lib/notificationPreferences';
 import {
   browserPushRegistration,
   browserWebPush,
@@ -79,12 +89,15 @@ async function findOwner(
 }
 
 /** Marks the endpoint as registered, unless the browser's push was changed or ended meanwhile. */
-function confirmOwner({ hostId, endpoint }: PushOwner): boolean {
+function confirmOwner({ hostId, endpoint }: PushOwner, hosts: HostProfileSummary[], statusOf: StatusOf): boolean {
   const recorded = pushOwner();
   if (!recorded || recorded.hostId !== hostId || recorded.endpoint !== endpoint) return false;
   setPushOwner({ ...recorded, confirmed: true });
   clearPushResyncFailure();
   void clearPushResyncPending();
+  // A new registration starts with the defaults of the host.
+  setPushSent(null);
+  void syncPushPreferences(hosts, statusOf);
   return true;
 }
 
@@ -99,6 +112,8 @@ export type PushState = {
   unknownOwner: boolean;
   /** The subscription of the browser, whoever it belongs to. */
   endpoint: string | null;
+  /** Whether the host that pushes, or else this one, follows the kinds, the muted sessions and the session name. */
+  followsChoices: boolean;
 };
 
 /** The registrations already sent again, by host and endpoint. Each is sent once until the reader asks for another. */
@@ -116,8 +131,12 @@ export async function readPush(
     connected(host.hostId) ? remoteRpc.webPushStatus(host.hostId) : null,
     browserWebPush().catch(() => null),
   ]);
+  const follows = async (hostId: string) => pushSent()?.hostId === hostId || (connected(hostId)
+    && remoteRpc.hostStatus(hostId).then((answer) => hostSupports(answer, 'push_preferences'), () => false));
+  const pushing = pushOwner();
   const state: PushState = {
     status, owner: null, unconfirmed: null, unknownOwner: false, endpoint: push?.endpoint ?? null,
+    followsChoices: await follows(push && pushing?.endpoint === push.endpoint ? pushing.hostId : host.hostId),
   };
   if (!push) return state;
   const owner = await findOwner(push, hosts, statusOf);
@@ -159,7 +178,7 @@ export async function readPush(
   }
   try {
     const registered = await sent;
-    if (!confirmOwner(owner)) return state;
+    if (!confirmOwner(owner, hosts, statusOf)) return state;
     return { ...state, owner: { ...owner, confirmed: true }, status: owner.hostId === host.hostId ? registered : status };
   } catch (error) {
     return { ...state, unconfirmed: { owner, why: 'failed', error } };
@@ -192,7 +211,7 @@ export async function enablePush(
       return;
     }
     await remoteRpc.webPushSubscribe({ ...subscription, label }, hostId);
-    confirmOwner({ hostId, hostName, endpoint });
+    confirmOwner({ hostId, hostName, endpoint }, hosts, statusOf);
   } catch (err) {
     let left = await browserWebPush().catch(() => null);
     if (left && left.endpoint === endpoint) {
@@ -408,7 +427,7 @@ export async function syncWebPushIfNeeded(
         hostId: ownerHost.hostId,
         hostName: ownerHost.hostName,
         endpoint: registration.endpoint,
-      });
+      }, hosts, statusOf);
       clearPushResyncFailure();
       await clearPushResyncPending();
       return { status: 'synced', hostId: ownerHost.hostId, endpoint: registration.endpoint };
@@ -427,5 +446,111 @@ export async function syncWebPushIfNeeded(
     return await work;
   } finally {
     if (inFlightResync === work) inFlightResync = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What the host pushes: kinds, muted sessions and the session name
+// ---------------------------------------------------------------------------
+
+/** The host still pushes by earlier choices. */
+export type PushPreferencesProblem = {
+  hostId: string;
+  hostName: string;
+  why: 'offline' | 'readonly' | 'failed';
+  error?: unknown;
+};
+
+const problemListeners = new Set<() => void>();
+let problem: PushPreferencesProblem | null = null;
+let running: Promise<void> | null = null;
+let again: [HostProfileSummary[], StatusOf] | null = null;
+
+function setProblem(next: PushPreferencesProblem | null): void {
+  if (JSON.stringify(next) === JSON.stringify(problem) && next?.error === problem?.error) return;
+  problem = next;
+  for (const listener of [...problemListeners]) listener();
+}
+
+export function getPushPreferencesProblem(): PushPreferencesProblem | null {
+  return problem;
+}
+
+export function subscribePushPreferencesProblem(listener: () => void): () => void {
+  problemListeners.add(listener);
+  return () => { problemListeners.delete(listener); };
+}
+
+async function sendPreferences(hosts: HostProfileSummary[], statusOf: StatusOf): Promise<void> {
+  const owner = pushOwner();
+  const host = owner && hosts.find(({ hostId }) => hostId === owner.hostId);
+  // Without a confirmed subscription the host has nothing to keep them with; confirming one sends them.
+  if (!owner?.endpoint || !owner.confirmed || !host || !deviceNotificationsEnabled()) return setProblem(null);
+  const { hostId, hostName, endpoint } = owner;
+  const wanted = pushPreferences(hostId);
+  const sent = pushSent();
+  const isSent = sent?.hostId === hostId && sent.endpoint === endpoint;
+  if (isSent && JSON.stringify(sent.preferences) === JSON.stringify(wanted)) return setProblem(null);
+  const status = statusOf(hostId);
+  if (!canChangePush(host, status)) {
+    // Whether a host that never took any is able to is not known yet.
+    return setProblem(isSent ? { hostId, hostName, why: status?.state === 'connected' ? 'readonly' : 'offline' } : null);
+  }
+  try {
+    const [about, push] = await Promise.all([remoteRpc.hostStatus(hostId), remoteRpc.webPushStatus(hostId)]);
+    // The page shows by itself that a host has forgotten the subscription.
+    if (!hostSupports(about, 'push_preferences') || !push.subscribed) return setProblem(null);
+    const effective = await remoteRpc.webPushSetPreferences(wanted, hostId);
+    const now = pushOwner();
+    if (now?.hostId !== hostId || now.endpoint !== endpoint) return setProblem(null);
+    if (JSON.stringify(pushPreferences(hostId)) === JSON.stringify(wanted)) {
+      adoptPushPreferences(hostId, effective);
+      setPushSent({ hostId, endpoint, preferences: pushPreferences(hostId) });
+    } else {
+      // Changed while this was on its way.
+      setPushSent({ hostId, endpoint, preferences: effective });
+      again ??= [hosts, statusOf];
+    }
+    setProblem(null);
+  } catch (error) {
+    // The subscription ended meanwhile: refused, and asking again would not help.
+    const refused = normalizeCommandError(error).code === 'invalid_request';
+    setProblem(refused ? null : { hostId, hostName, why: 'failed', error });
+  }
+}
+
+/**
+ * Brings the choices of this phone to the host that pushes to it, if they differ from what that host has confirmed.
+ * What it answers applies. Never throws: `getPushPreferencesProblem` tells what is left to say.
+ */
+export function syncPushPreferences(hosts: HostProfileSummary[], statusOf: StatusOf): Promise<void> {
+  if (isNativeTauriRuntime()) return Promise.resolve();
+  again = [hosts, statusOf];
+  running ??= (async () => {
+    try {
+      while (again) {
+        const latest = again;
+        again = null;
+        await sendPreferences(...latest);
+      }
+    } finally {
+      running = null;
+    }
+  })();
+  return running;
+}
+
+const PUSH_META_CACHE = 'cliora-pwa-meta-v1';
+const SESSION_NAMES_URL = '/__cliora_push_session_names';
+
+/** The Service Worker cannot read the choices. It shows a session name only while this note is there. */
+export async function tellWorkerSessionNames(): Promise<void> {
+  if (isNativeTauriRuntime() || typeof caches === 'undefined') return;
+  try {
+    const cache = await caches.open(PUSH_META_CACHE);
+    if (sessionNamesShown()) await cache.put(SESSION_NAMES_URL, new Response('on'));
+    else await cache.delete(SESSION_NAMES_URL);
+  } catch {
+    // Without the note no name is shown.
   }
 }

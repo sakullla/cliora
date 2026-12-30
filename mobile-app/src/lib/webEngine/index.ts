@@ -148,6 +148,8 @@ export {
   type StoredWebHostProfile,
 } from './storage.ts';
 
+export { COMPLETION_PAUSE_MS, HostSessions } from './completions.ts';
+
 export {
   extractAcpState,
   WebHostSyncState,

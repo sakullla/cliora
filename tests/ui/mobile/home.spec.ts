@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { addMac, assertNoHorizontalOverflow, baseUrl, expect, installBridge, openPairedPwa, test } from './fixtures';
+import { addMac, assertNoHorizontalOverflow, baseUrl, closeSheet, expect, installBridge, openPairedPwa, test } from './fixtures';
 
 async function more(page: Page, action: string) {
   await page.getByTestId('home-more-btn').click();
@@ -1368,4 +1368,80 @@ test('the search over all computers finds sessions by name on each and says whos
   await expect(page.getByTestId('chat-screen')).toBeVisible();
   await page.goBack();
   await expect(page.getByTestId('search-input')).toHaveValue('flaky upload');
+});
+
+/** Records every system notification as [title, body]. */
+const watchNotices = (page: Page) => page.addInitScript(() => {
+  const win = window as any;
+  win.shown = [];
+  win.Notification = class {
+    static permission = 'granted';
+    static requestPermission = () => Promise.resolve('granted');
+    constructor(title: string, options: { body: string }) { win.shown.push([title, options.body]); }
+  };
+});
+const notices = (page: Page): Promise<string[][]> => page.evaluate(() => (window as any).shown);
+const completions = async (page: Page) => (await notices(page)).filter(([, body]) => body.includes('任务已完成'));
+
+test('a conversation that is not open reminds once when it completes, never when it was stopped', async ({ page }) => {
+  await watchNotices(page);
+  const { desktop } = await openPairedPwa(page);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  desktop.finishReply('acp-main', { text: 'done' });
+  await expect.poll(() => completions(page)).toEqual([['Cliora · Studio-Linux', '任务已完成']]);
+  await expect(page.getByTestId('mobile-toast')).toContainText('Studio-Linux · 任务已完成');
+
+  // The same turn again, then one that the user stopped.
+  desktop.emitRemote({ event: 'attention_updated', data: { items: [], secret_notices: [] } });
+  desktop.finishReply('acp-main', { text: 'half', outcome: 'cancelled' });
+  // Deliberate window, longer than the pause between two summaries, in which nothing may appear.
+  await page.waitForTimeout(4600);
+  expect(await completions(page)).toHaveLength(1);
+});
+
+test('a muted session is marked at home, completes in silence and still asks', async ({ page }) => {
+  await watchNotices(page);
+  let restored = false;
+  const { desktop } = await openPairedPwa(page, (summary) => {
+    if (restored) summary.acp_sessions[0].id = 'acp-restored';
+  });
+  await page.getByTestId('conversation-row-acp-main').click();
+  await page.getByTestId('chat-menu-btn').click();
+  const mute = page.getByTestId('menu-action-mute');
+  await expect(mute).toContainText('批准和回答仍会提醒');
+  await mute.click();
+  await expect(mute).toHaveAttribute('aria-checked', 'true');
+  await closeSheet(page, 'session-menu-sheet');
+  await page.getByTestId('chat-back-btn').click();
+  await expect(page.getByTestId('conversation-row-acp-main')).toContainText('已静音');
+
+  // Deliberate window, longer than the pause between two summaries, in which no completion may appear.
+  desktop.finishReply('acp-main', { text: 'done' });
+  await page.waitForTimeout(4600);
+  expect(await completions(page)).toEqual([]);
+  const before = (await notices(page)).length;
+  const word = (kind: string, id = 'acp-main') => desktop.emitRemote({ event: 'attention_updated', data: { items: [{
+    item_id: `${id}:${kind}`, kind, session_id: id, session_kind: 'acp', title: 'x', pending_count: 1, updated_at: 1,
+  }], secret_notices: [] } });
+  word('failure');
+  word('approval');
+  await expect.poll(async () => (await notices(page)).slice(before)).toEqual([['Cliora · Studio-Linux', '等待权限审批']]);
+
+  // The desktop restarts and continues the conversation under another id.
+  restored = true;
+  await page.reload();
+  await expect(page.getByTestId('conversation-row-acp-restored')).toContainText('已静音');
+  word('failure', 'acp-restored');
+  word('answer', 'acp-restored');
+  await expect.poll(() => notices(page)).toEqual([['Cliora · Studio-Linux', '等待表单 / 回答']]);
+});
+
+test('a push for a terminal opens the terminal, also from a desktop that does not say what it is', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  for (const kind of ['&sessionKind=pty', '&sessionKind=acp', '']) {
+    await page.goto(`${baseUrl}/?hostId=host-studio&sessionId=pty-hidden${kind}`);
+    await expect(page.getByTestId('terminal-screen')).toBeVisible();
+  }
+  await page.goto(`${baseUrl}/?hostId=host-studio&sessionId=acp-main`);
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
 });

@@ -8,12 +8,12 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../../mobile-app/public/sw.js', import.meta.url), 'utf8');
 const origin = 'https://studio.example';
 
-function startWorker({ language = 'zh-CN' } = {}) {
+function startWorker({ language = 'zh-CN', namesWanted = false } = {}) {
   const listeners = {};
   const stored = [];
   const shown = [];
   const cache = {
-    match: async () => undefined,
+    match: async (url) => (namesWanted && url === '/__cliora_push_session_names' ? new Response('on') : undefined),
     put: async (request) => { stored.push(typeof request === 'string' ? request : request.url); },
   };
   const self = {
@@ -91,4 +91,22 @@ test('a push shows the computer and the kind of event only, without buttons', as
   assert.doesNotMatch(JSON.stringify(zh), /UNTRUSTED|rm -rf|cliora-secret|other\.example/);
   const en = await startWorker({ language: 'en-US' }).push({ host_name: 'BuildBox', event_kind: 'completed' });
   assert.deepEqual([en.title, en.body], ['Cliora · BuildBox', 'Task completed']);
+});
+
+test('a push shows the cleaned session name only where the person wants it and the desktop knows the choice', async () => {
+  const payload = {
+    host_name: 'Studio', event_kind: 'completed', host_id: 'h', session_id: 's', session_kind: 'acp',
+    session_title: `Fix login {{cliora-secret:KEY}}\n${'x'.repeat(80)}`, title: 'UNTRUSTED', body: 'rm -rf /srv',
+  };
+  assert.equal((await startWorker().push(payload)).body, '任务已完成');
+  const named = await startWorker({ namesWanted: true }).push(payload);
+  assert.match(named.body, /^任务已完成 · Fix login x+…$/);
+  assert.equal(named.body.length, '任务已完成 · '.length + 48);
+  assert.doesNotMatch(JSON.stringify(named), /cliora-secret|UNTRUSTED|rm -rf/);
+  // Before the choice existed, desktops always sent a title, sometimes the project.
+  const older = await startWorker({ namesWanted: true }).push({ ...payload, session_kind: undefined });
+  assert.equal(older.body, '任务已完成');
+  const terminal = await startWorker().push({ ...payload, session_kind: 'pty', event_kind: 'failure' });
+  assert.equal(terminal.data.sessionKind, 'pty');
+  assert.match(terminal.data.url, /sessionKind=pty/);
 });

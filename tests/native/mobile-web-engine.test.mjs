@@ -4678,7 +4678,12 @@ test('features, reply markers and uploads are read from a newer desktop and abse
     const desktop = use(createHarness({ webHostId: 'h' }));
     const status = await remoteRpc.hostStatus('h');
     assert.ok(hostSupports(status, 'reply_marker') && hostSupports(status, 'attachment_upload'));
-    assert.equal(hostSupports(status, 'push_preferences'), false);
+    assert.ok(hostSupports(status, 'push_preferences'));
+
+    const chosen = { approval: true, answer: true, completed: false, failure: true, show_session_name: false, muted_sessions: [' n ', 'n'] };
+    assert.equal((await refusal(remoteRpc.webPushSetPreferences(chosen, 'h'))).code, 'invalid_request', 'nothing is subscribed');
+    await remoteRpc.webPushSubscribe({ endpoint: 'https://push.example/1', p256dh: 'k', auth: 'a' }, 'h');
+    assert.deepEqual(await remoteRpc.webPushSetPreferences(chosen, 'h'), { ...chosen, muted_sessions: ['n'] });
 
     const first = await markerOf();
     await remoteRpc.acpSendPrompt('acp-main', 'my own message', [], 'h');

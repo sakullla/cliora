@@ -14,7 +14,7 @@ import {
   LAUNCHER_MRU_STORAGE_PREFIX,
   MOBILE_ACP_CONFIG_CATALOG_PREFIX,
 } from '../models/launcherModels.ts';
-import { notificationKinds } from './notificationPreferences.ts';
+import { clearMutedSessions, notificationKinds } from './notificationPreferences.ts';
 import { clearHostOfflineSessionCache } from './offlineSessionCache.ts';
 import { forgetLaunchHost } from '../models/homeScope.ts';
 import { readState } from '../models/readState.ts';
@@ -26,7 +26,7 @@ export type PurgeHostLocalDataOptions = {
   diffNotes?: boolean;
   /** Clear launcher draft, MRU, and observed ACP config catalog for this host. Default: true. */
   launcher?: boolean;
-  /** Clear per-host notification kind preferences (leaves browser-global pushOwner to webPush lifecycle). Default: true. */
+  /** Clear per-host notification kinds and muted sessions (leaves browser-global pushOwner to webPush lifecycle). Default: true. */
   notifications?: boolean;
   /** Clear per-host offline read-only session snapshot cache (leaves overview cache intact). Default: true. */
   offlineCache?: boolean;
@@ -113,6 +113,9 @@ export function purgeHostLocalData(
         const key = 'cliora.mobile.notifications.' + JSON.stringify([hid, kind]);
         notificationKeys += removeKeyIfPresent(store, key);
       }
+      // Under an injected storage the live choices of this phone are left alone.
+      notificationKeys += options.storage === undefined ? clearMutedSessions(hid)
+        : removeKeyIfPresent(store, 'cliora.mobile.notifications.muted.' + hid);
     }
   }
 

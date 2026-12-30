@@ -12,14 +12,14 @@ use futures_util::future::join_all;
 use mobile_protocol::{
     ConnectionState, DevicePermission, EndpointCandidate, ErrorCode, OfflineOverviewCache,
     OverviewSnapshotPayload, RemoteEvent, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult,
-    SubscribeResult, TransportKind, WireMessage,
+    SubscribeResult, TransportKind, WireMessage, FEATURE_REPLY_MARKER,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::notifications::{LocalNotificationDispatcher, NotificationRouter};
+use crate::notifications::{CompletionCheck, LocalNotificationDispatcher, NotificationRouter};
 use crate::storage::{
     unix_now_secs, DeviceIdentitySummary, HostListResponse, HostProfileSummary,
     MobileStorageStatus, MobileStore, ProfileBackupExportResult, ProfileBackupImportResult,
@@ -475,6 +475,7 @@ impl MobileConnectionManager {
         if let Ok(mut reg) = self.inner.sync_registry.lock() {
             *reg = SyncRegistry::default();
         }
+        self.inner.notifications.forget_all_hosts();
 
         if let Ok(mut map) = self.inner.slots.lock() {
             for host in &result.hosts.hosts {
@@ -634,6 +635,7 @@ impl MobileConnectionManager {
         if let Ok(mut reg) = self.inner.sync_registry.lock() {
             reg.remove_host(host_id);
         }
+        self.inner.notifications.forget_host(host_id);
         let hosts = self.inner.store.list_hosts()?;
         if was_active {
             self.set_active_host_id(hosts.active_host_id.clone());
@@ -1123,6 +1125,7 @@ impl MobileConnectionManager {
                 reg.host_mut(&target_id)
                     .set_focused_session(session_id.clone());
             }
+            self.inner.notifications.handle_focus_reported(&target_id);
         }
         let (reply_tx, reply_rx) = oneshot::channel();
         rpc_tx
@@ -1633,6 +1636,9 @@ async fn run_subscribe_catchup_inner(
                 for pty in &result.pty_replays {
                     host_sync.apply_pty_replay(pty);
                 }
+            }
+            if inner.notifications.handle_subscribed(host_id) {
+                check_completions(inner, host_id, CompletionCheck::Now);
             }
             let _ = inner.event_tx.send(CompanionEvent::Subscribed {
                 host_id: host_id.to_owned(),
@@ -2683,6 +2689,60 @@ fn spawn_reconnect_loop(
     }
 }
 
+/// Read a summary for the completions alone. It moves no cursor and reaches no screen; a summary
+/// that the app reads meanwhile does the same work.
+fn check_completions(inner: &Arc<ManagerInner>, host_id: &str, check: CompletionCheck) {
+    let Some(mut pause) = inner.notifications.plan_check(host_id, check) else {
+        return;
+    };
+    let weak = Arc::downgrade(inner);
+    let host_id = host_id.to_owned();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(pause).await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            inner.notifications.begin_check(&host_id);
+            read_completions(&inner, &host_id).await;
+            match inner.notifications.end_check(&host_id) {
+                Some(next) => pause = next,
+                None => return,
+            }
+        }
+    });
+}
+
+async fn read_completions(inner: &Arc<ManagerInner>, host_id: &str) {
+    let slot = inner.slots.lock().ok().and_then(|slots| slots.get(host_id).cloned());
+    let Some(slot) = slot else {
+        return;
+    };
+    let rpc_tx = slot.live.lock().ok().and_then(|live| live.as_ref().map(|h| h.rpc_tx.clone()));
+    let Some(rpc_tx) = rpc_tx else {
+        return;
+    };
+    let (reply_tx, reply_rx) = oneshot::channel();
+    let request = RpcRequest::WorkbenchSummary;
+    if rpc_tx.send(PendingRpcCall { request, reply_tx }).await.is_err() {
+        return;
+    }
+    let Ok(Ok(answer)) = tokio::time::timeout(inner.config.rpc_timeout, reply_rx).await else {
+        return;
+    };
+    let host_name = slot.status().host_name.unwrap_or_default();
+    match answer {
+        Ok(RpcResponse::WorkbenchSummary(summary)) => {
+            inner.notifications.handle_summary(host_id, &host_name, &summary.acp_sessions);
+        }
+        // A desktop without summaries has no markers either.
+        Err(error) if error.code == ErrorCode::InvalidRequest => {
+            inner.notifications.handle_summary_unsupported(host_id, &host_name);
+        }
+        _ => {}
+    }
+}
+
 fn handle_live_remote_event(
     inner: &Arc<ManagerInner>,
     slot: &HostConnectionSlot,
@@ -2764,9 +2824,12 @@ fn handle_live_remote_event(
         _ => {}
     }
 
-    inner
+    if let Some(check) = inner
         .notifications
-        .handle_remote_event(host_id, host_name, event);
+        .handle_remote_event(host_id, host_name, event)
+    {
+        check_completions(inner, host_id, check);
+    }
 
     let _ = inner.event_tx.send(CompanionEvent::RemoteEvent {
         host_id: host_id.to_owned(),
@@ -2791,6 +2854,8 @@ fn apply_rpc_response_side_effects(
     let now = unix_now_secs();
     match response {
         RpcResponse::HostStatus(st) => {
+            let tells_markers = st.features.iter().any(|name| name == FEATURE_REPLY_MARKER);
+            inner.notifications.handle_host_features(host_id, tells_markers);
             let _ = inner.store.update_host_name(host_id, &st.host_name);
             let _ = inner.store.update_host_policy(
                 host_id,
@@ -2825,6 +2890,8 @@ fn apply_rpc_response_side_effects(
             }
         }
         RpcResponse::WorkbenchSummary(wb) => {
+            let host_name = slot.status().host_name.unwrap_or_default();
+            inner.notifications.handle_summary(host_id, &host_name, &wb.acp_sessions);
             if let Ok(mut reg) = inner.sync_registry.lock() {
                 reg.host_mut(host_id).seed_from_workbench_summary(
                     &wb.acp_sessions,
@@ -2962,6 +3029,62 @@ mod tests {
         RemoteAcpForkPrompt, RemoteGitMergeMode, RemotePermissionProfile, RpcRequest,
     };
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_conversation_that_is_not_open_completes_by_a_summary_read_for_it() {
+        use super::*;
+        use crate::notifications::RecordingNotificationDispatcher;
+
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(RecordingNotificationDispatcher::new());
+        let manager = MobileConnectionManager::new(
+            Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap()),
+            recorder.clone(),
+            ConnectionConfig::default(),
+        );
+        let inner = &manager.inner;
+        let slot = Arc::new(HostConnectionSlot::empty_for("h".to_owned()));
+        inner.slots.lock().unwrap().insert("h".to_owned(), Arc::clone(&slot));
+        let (rpc_tx, mut rpc_rx) = mpsc::channel::<PendingRpcCall>(4);
+        *slot.live.lock().unwrap() = Some(LiveSessionHandle {
+            generation: 1,
+            host_id: "h".to_owned(),
+            transport_kind: TransportKind::Lan,
+            rpc_tx,
+            probe_tx: mpsc::channel(1).0,
+            shutdown_tx: watch::channel(false).0,
+            task: None,
+        });
+        let summary = |turn: &str| -> RpcResponse {
+            serde_json::from_value(json!({ "kind": "workbench_summary", "payload": {
+                "host_id": "h", "host_name": "Mac", "generated_at": 1, "attention": [],
+                "secret_notices": [], "pty_sessions": [], "pty_grids": [],
+                "unattached_remote_sessions": [],
+                "acp_sessions": [{
+                    "id": "s", "tool_id": "claude", "directory": "/srv", "state": "ready",
+                    "archived": false, "pending_count": 0, "timeline_count": 2, "seq": 9,
+                    "updated_at": 1, "has_ssh_owner": false, "end_reason": "",
+                    "permission_profile": "manual", "permission_profile_locked": false,
+                    "reply_marker": { "message_id": "m", "length": 1, "outcome": "end_turn", "turn_id": turn },
+                }],
+            }}))
+            .unwrap()
+        };
+        inner.notifications.handle_focus_reported("h");
+        let moved = RemoteEvent::AttentionUpdated { items: vec![], secret_notices: vec![] };
+        for turn in ["t1", "t2"] {
+            handle_live_remote_event(inner, &slot, "h", "Mac", 1, &moved);
+            let call = rpc_rx.recv().await.expect("a summary is asked for");
+            assert!(matches!(call.request, RpcRequest::WorkbenchSummary));
+            let _ = call.reply_tx.send(Ok(summary(turn)));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let sent = recorder.take_all();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].kind.as_str(), sent[0].session_id.as_deref()), ("completed", Some("s")));
+        let cursors = inner.sync_registry.lock().unwrap().host_mut("h").snapshot("h");
+        assert!(cursors.acp_cursors.is_empty(), "the read moves no cursor");
+    }
 
     #[test]
     fn extract_request_session_id_covers_m2_rpcs() {

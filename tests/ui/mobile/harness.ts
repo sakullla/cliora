@@ -739,7 +739,12 @@ export function createHarness(opts: HarnessOptions) {
       for (const item of attachments) if (item.type === 'uploaded') uploads.get(item.upload_id)!.sent = true;
     };
 
+    // Kept while the device is subscribed, as in mobile_remote/webpush.rs.
+    const pushSubscribed = new Set<string>();
+    const pushPreferences = new Map<string, any>();
+
     win.__MOBILE_TEST__ = {
+      getPushPreferences: (hostId = hostA.hostId) => pushPreferences.get(hostId) ?? null,
       /** What arrived so far: name, size and content of every upload. */
       getUploads: () => [...uploads].map(([id, upload]) => ({ id, ...upload, received: upload.bytes.length })),
       /** A turn of a conversation ends on the desktop, with `text` as its reply when given. */
@@ -1123,7 +1128,7 @@ export function createHarness(opts: HarnessOptions) {
                     keep_awake_enabled: true,
                     transport: host.lastTransport,
                     server_time: Math.floor(Date.now() / 1000),
-                    ...(opts.legacyHost ? {} : { features: opts.features ?? ['reply_marker', 'attachment_upload'] }),
+                    ...(opts.legacyHost ? {} : { features: opts.features ?? ['reply_marker', 'attachment_upload', 'push_preferences'] }),
                   },
                 };
               }
@@ -2179,6 +2184,7 @@ export function createHarness(opts: HarnessOptions) {
                 return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
               }
               case 'web_push_subscribe':
+                pushSubscribed.add(args.hostId ?? activeHostId ?? hostA.hostId);
                 return {
                   kind: 'web_push_status',
                   payload: {
@@ -2191,6 +2197,23 @@ export function createHarness(opts: HarnessOptions) {
                     relay_push_available: true,
                   },
                 };
+              case 'web_push_set_preferences': {
+                const target = args.hostId ?? activeHostId ?? hostA.hostId;
+                if (!opts.webPushStatus?.subscribed && !pushSubscribed.has(target)) {
+                  throw refuse('invalid_request', '此设备尚未开启后台推送，无法保存推送偏好');
+                }
+                const muted = params.preferences.muted_sessions.map((id: string) => id.trim()).filter(Boolean);
+                const preferences = { ...params.preferences, muted_sessions: [...new Set(muted)].slice(-200) };
+                pushPreferences.set(target, preferences);
+                return { kind: 'web_push_preferences', payload: structuredClone(preferences) };
+              }
+              case 'web_push_unsubscribe':
+                pushSubscribed.delete(args.hostId ?? activeHostId ?? hostA.hostId);
+                pushPreferences.delete(args.hostId ?? activeHostId ?? hostA.hostId);
+                return { kind: 'web_push_status', payload: {
+                  enabled: true, supported: true, vapid_public_key: opts.webPushStatus?.vapid_public_key ?? null,
+                  subscribed: false, subscription_count: 0, relay_push_available: true,
+                } };
               case 'attention_list': {
                 const targetHid = args.hostId ?? activeHostId ?? hostA.hostId;
                 if (targetHid === hostB.hostId && hostBPendingOpen) {

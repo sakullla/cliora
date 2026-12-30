@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useErrorText } from '../../i18n/errorText';
 import { useMobileI18n, type MobileMessageKey } from '../../i18n/mobileI18n';
 import {
@@ -10,8 +10,12 @@ import {
 import {
   deviceNotificationsEnabled,
   notificationEnabled,
+  notificationPreferencesRevision,
+  sessionNamesShown,
   setDeviceNotificationsEnabled,
   setNotificationEnabled,
+  setSessionNamesShown,
+  subscribeNotificationPreferences,
   type NotificationKind,
 } from '../../lib/notificationPreferences';
 import type {
@@ -53,7 +57,7 @@ export function NotificationsPage(props: NotificationsPageProps) {
   const errorText = useErrorText();
   const [enabled, setEnabled] = useState(deviceNotificationsEnabled);
   const [busy, setBusy] = useState(false);
-  const [, redraw] = useState(0);
+  useSyncExternalStore(subscribeNotificationPreferences, notificationPreferencesRevision);
 
   const switchDevice = async (next: boolean) => {
     const apply = (value: boolean) => {
@@ -111,6 +115,18 @@ export function NotificationsPage(props: NotificationsPageProps) {
             testId="settings-notification-permission"
           />
         )}
+        {enabled && (
+          <SwitchRow
+            title={t('settings.notifySessionNames')}
+            note={t('settings.notifySessionNamesHint')}
+            checked={sessionNamesShown()}
+            onChange={(next) => {
+              setSessionNamesShown(next);
+              void onChange().catch((err) => onToast(errorText(err)));
+            }}
+            testId="settings-notif-names"
+          />
+        )}
       </ListGroup>
 
       {enabled && host && (
@@ -122,7 +138,6 @@ export function NotificationsPage(props: NotificationsPageProps) {
               checked={notificationEnabled(host.hostId, kind)}
               onChange={(next) => {
                 setNotificationEnabled(host.hostId, kind, next);
-                redraw((count) => count + 1);
                 void onChange().catch((err) => onToast(errorText(err)));
               }}
               testId={`settings-notif-${kind}`}

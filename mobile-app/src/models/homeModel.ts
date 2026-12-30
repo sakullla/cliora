@@ -50,6 +50,8 @@ export type HomeRow = {
   ended: boolean;
   /** Something came after the last visit on this phone. */
   unread: boolean;
+  /** Its completion and failure are not reported on this phone. */
+  muted: boolean;
   /** What the last connection left behind: the computer is away. */
   offline: boolean;
   /** Milliseconds, or null when the desktop does not know. */
@@ -146,6 +148,8 @@ type HomeListInput = {
   revision?: number;
   /** `acp|<session>` and `pty|<session>` of what has not been read. */
   unread?: ReadonlySet<string>;
+  /** Ids and native ids of the muted sessions. */
+  muted?: ReadonlySet<string>;
 };
 
 /** Another computer in the list of all computers. */
@@ -239,6 +243,7 @@ function rowFromAttention(item: AttentionGroup, other: HostAttention | null, rev
     running: false,
     ended: false,
     unread: false,
+    muted: false,
     offline: false,
     hostLabel: null,
     time: null,
@@ -269,7 +274,7 @@ const byNeed = (a: HomeRow, b: HomeRow) =>
  * others), then everything else by last activity. The order depends on nothing but the arguments.
  */
 export function buildHomeList(input: HomeListInput): HomeList {
-  const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {}, revision = 0, unread } = input;
+  const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {}, revision = 0, unread, muted } = input;
   const names = titlesFor(input);
   const items = groupBySession(attention);
   const rows: HomeRow[] = [];
@@ -306,6 +311,7 @@ export function buildHomeList(input: HomeListInput): HomeList {
       running: live && (session.state === 'running' || session.state === 'starting'),
       ended: !acpIsLive(session),
       unread: unread?.has(`acp|${session.id}`) ?? false,
+      muted: Boolean(muted && (muted.has(session.id) || (session.nativeSessionId && muted.has(session.nativeSessionId)))),
       offline: !live,
       hostLabel: null,
       time,
@@ -335,6 +341,7 @@ export function buildHomeList(input: HomeListInput): HomeList {
       running: false,
       ended: !terminal.running,
       unread: unread?.has(`pty|${terminal.id}`) ?? false,
+      muted: false,
       offline: !live,
       hostLabel: null,
       time: terminal.startedAt || null,

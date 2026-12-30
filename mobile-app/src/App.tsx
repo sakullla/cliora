@@ -31,7 +31,18 @@ import {
   useSessionListRevision,
   type AcpHistoryPaginationInput,
 } from './lib/mobileSessionStore';
-import { notificationEnabled, notificationKinds } from './lib/notificationPreferences';
+import { buildDesensitizedOsNotification } from './lib/webEngine/engine';
+import {
+  followMutedSessions,
+  isNotificationPreferenceKey,
+  mutedSessionIds,
+  notificationEnabled,
+  notificationKinds,
+  notificationPreferencesChanged,
+  notificationPreferencesRevision,
+  sessionNamesShown,
+  subscribeNotificationPreferences,
+} from './lib/notificationPreferences';
 import {
   loadOfflineHostCache,
   saveOfflineAcpSnapshot,
@@ -112,7 +123,7 @@ import { OverviewScreen } from './components/OverviewScreen';
 import { WideHome } from './components/home/WideHome';
 import { PairingSheet } from './components/PairingSheet';
 import { SettingsScreen } from './components/SettingsScreen';
-import { syncWebPushIfNeeded } from './components/settings/webPush';
+import { syncPushPreferences, syncWebPushIfNeeded, tellWorkerSessionNames } from './components/settings/webPush';
 import { Toast, type ToastMessage } from './components/Toast';
 import styles from './App.module.css';
 
@@ -583,6 +594,11 @@ function CompanionAppInner() {
     mobileSessionStore.deleteHostCache(hostId);
   }, []);
 
+  /** Brings the notification choices to the computer that pushes in the background. */
+  const sendPushChoices = useCallback(() => {
+    void syncPushPreferences(hostsRef.current, (hostId) =>
+      connByHostRef.current[hostId] ?? (hostId === activeHostIdRef.current ? connRef.current : null));
+  }, []);
   const runPendingPushResync = useCallback(() => {
     const statusOf = (hostId: string): ConnectionStatus | null =>
       connByHostRef.current[hostId] ?? (hostId === activeHostIdRef.current ? connRef.current : null);
@@ -590,8 +606,9 @@ function CompanionAppInner() {
       hostsRef.current,
       statusOf,
       identityRef.current?.deviceName ?? null,
-    ).catch(() => {});
-  }, []);
+    ).catch(() => {}).then(sendPushChoices);
+  }, [sendPushChoices]);
+  const notificationRevision = useSyncExternalStore(subscribeNotificationPreferences, notificationPreferencesRevision);
 
   const switchHostScopedState = useCallback((nextHostId: string | null) => {
     ++workbenchReqRef.current;
@@ -683,7 +700,9 @@ function CompanionAppInner() {
 
   /** Compares the summary that was just stored with what this phone has read. */
   const noteSummary = useCallback((hostId: string) => {
-    readState.observe(hostId, mobileSessionStore.getAcpSummaries(hostId), mobileSessionStore.getPtySessionList(hostId));
+    const sessions = mobileSessionStore.getAcpSummaries(hostId);
+    readState.observe(hostId, sessions, mobileSessionStore.getPtySessionList(hostId));
+    followMutedSessions(hostId, sessions.map((session) => ({ id: session.id, nativeId: session.native_id })));
   }, []);
   /** A terminal is news only when it ends. */
   const noteTerminal = useCallback((hostId: string, sessionId: string) => {
@@ -691,7 +710,10 @@ function CompanionAppInner() {
     if (session) readState.observe(hostId, [], [session]);
   }, []);
   useEffect(() => {
-    const follow = (event: StorageEvent) => readState.reload(event.key);
+    const follow = (event: StorageEvent) => {
+      readState.reload(event.key);
+      if (isNotificationPreferenceKey(event.key)) notificationPreferencesChanged();
+    };
     window.addEventListener('storage', follow);
     return () => window.removeEventListener('storage', follow);
   }, []);
@@ -1198,7 +1220,10 @@ function CompanionAppInner() {
         else if (!(await reachHost(targetHostId))) return;
       }
       if (activeHostIdRef.current !== targetHostId) return;
-      if (notif.sessionId && notif.sessionKind === 'pty') {
+      // An older desktop does not say what the session is.
+      const isTerminal = notif.sessionKind === 'pty'
+        || Boolean(mobileSessionStore.getPtySession(targetHostId, notif.sessionId));
+      if (notif.sessionId && isTerminal) {
         setRoute({ screen: 'pty', sessionId: notif.sessionId });
       } else if (notif.sessionId && notif.sessionKind !== 'secret_prompt') {
         setRoute({ screen: 'chat', sessionId: notif.sessionId });
@@ -1221,6 +1246,8 @@ function CompanionAppInner() {
       mutedByHost: Object.fromEntries(hostsRef.current.map(({ hostId }) => [
         hostId, notificationKinds.filter((kind) => !notificationEnabled(hostId, kind)),
       ])),
+      mutedSessionsByHost: Object.fromEntries(hostsRef.current.map(({ hostId }) => [hostId, mutedSessionIds(hostId)])),
+      showSessionNames: sessionNamesShown(),
       focusedHostId: focused ? activeHostIdRef.current : null,
       focusedSessionId: focused ? current.sessionId : null,
       locale: localeRef.current,
@@ -1743,7 +1770,8 @@ function CompanionAppInner() {
     subscribeLocalNotifications((payload) => {
       if (!alive) return;
       if (!notificationEnabled(payload.hostId, payload.kind)) return;
-      if (payload.title) showToast(payload.title);
+      const { body } = buildDesensitizedOsNotification(null, payload.kind, payload.locale ?? localeRef.current, payload.sessionName);
+      showToast(payload.hostName ? `${payload.hostName} · ${body}` : body);
     }).then((unsub) => {
       if (alive) cleanupNotif = unsub;
       else unsub();
@@ -1803,7 +1831,14 @@ function CompanionAppInner() {
       window.removeEventListener('blur', refresh);
       window.removeEventListener('storage', refresh);
     };
-  }, [activeHostId, bootstrapping, hosts, locale, route, syncNotificationContext]);
+  }, [activeHostId, bootstrapping, hosts, locale, notificationRevision, route, syncNotificationContext]);
+
+  // After a new connection `runPendingPushResync` does it.
+  useEffect(() => {
+    if (bootstrapping) return;
+    void tellWorkerSessionNames();
+    sendPushChoices();
+  }, [bootstrapping, notificationRevision, sendPushChoices]);
 
   // Focus session reporting for stream filtering
   useEffect(() => {
@@ -1968,8 +2003,10 @@ function CompanionAppInner() {
       versions: mobileSessionStore.getAcpVersions(activeHostId),
       revision: activeHostRevision,
       unread: activeHostId ? unreadOn(activeHostId) : undefined,
+      muted: new Set(activeHostId ? mutedSessionIds(activeHostId) : []),
     }),
-    [acpSessions, terminals, attention, secretNotices, otherHostsAttention, activeHostLive, activeHostId, activeHostRevision, launchCatalog?.adapters, unreadOn],
+    // `notificationRevision` stands for the muted sessions.
+    [acpSessions, terminals, attention, secretNotices, otherHostsAttention, activeHostLive, activeHostId, activeHostRevision, launchCatalog?.adapters, unreadOn, notificationRevision],
   );
   const activeGone = activeHostDisabled || isRevoked(connectionStatus);
   const statusOf = useCallback((hostId: string) => (hostId === activeHostId
@@ -1999,6 +2036,7 @@ function CompanionAppInner() {
         activity: mobileSessionStore.getAcpActivity(hostId),
         revision: attentionRevisions[hostId] ?? 0,
         unread: unreadOn(hostId),
+        muted: new Set(mutedSessionIds(hostId)),
       }];
     });
     return buildAllHostsList(
@@ -2007,7 +2045,7 @@ function CompanionAppInner() {
     );
     // `listRevision` stands for the lists of the other computers.
   }, [allHosts, activeList, activeHost, activeHostId, activeGone, hosts, statusOf, labelOf, launchCatalog?.adapters,
-    attentionByHost, secretNoticesByHost, attentionRevisions, unreadOn, listRevision]);
+    attentionByHost, secretNoticesByHost, attentionRevisions, unreadOn, listRevision, notificationRevision]);
 
   /** What the page says about the computers while it lists all of them. */
   const allComputers = useMemo(() => {
