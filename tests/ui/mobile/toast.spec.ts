@@ -183,6 +183,8 @@ test('a tap where a message has just run out answers nothing', async ({ page }) 
 test('a message moves with a request that comes, with the message box and with the keyboard, in every frame', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  // The short replies give their room to the draft, so the box would not grow with the first lines.
+  await page.addInitScript(() => localStorage.setItem('cliora.mobile.quickReplies', '{"enabled":false,"items":null}'));
   await page.addInitScript(() => addEventListener('error', (event) => { (window as any).seen = event.message; }));
   await open(page, 'zh-CN', 'acp_respond_permission', { mockVisualViewport: true });
   await failAfterLeaving(page, 'zh-CN', () => row(page, 'acp-extra-2').click());

@@ -120,6 +120,35 @@ const addPictures = async (ui, testId, count) => {
   await ui.page.getByTestId(testId).setInputFiles(names.slice(0, count).map(name =>
     path.join(root, 'mobile-app/public/icons', name)));
 };
+/** Three files: one that arrived, one on its way and one whose line was lost. */
+const addFiles = async (ui, testId) => {
+  await ui.page.evaluate(() => {
+    const bridge = window.__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = (cmd, args) => {
+      const { method, params } = args?.request ?? {};
+      if (method === 'acp_attachment_upload' && params.name.endsWith('.csv')) {
+        return Promise.reject({ code: 'host_offline', message: 'offline', retryable: true });
+      }
+      if (method === 'acp_attachment_upload' && params.name.endsWith('.log') && params.offset > 500_000) return new Promise(() => {});
+      return invoke(cmd, args);
+    };
+  });
+  await ui.page.getByTestId(testId).setInputFiles([['notes.pdf', 48_000], ['measurements.csv', 90_000], ['build-server-2026-12-30.log', 1_400_000]]
+    .map(([name, size]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(size, 65) })));
+  await ui.page.locator('[data-kind="file"][data-state="failed"]').waitFor();
+  await ui.page.locator('[role="progressbar"][aria-valuenow="37"]').waitFor();
+};
+const selectReply = async (ui, testId) => {
+  await ui.see(testId);
+  await ui.page.getByTestId(testId).evaluate((root) => {
+    const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let last = null;
+    while (texts.nextNode()) if (texts.currentNode.data.trim().length > 20) last = texts.currentNode;
+    window.getSelection().setBaseAndExtent(last, 0, last, last.data.length);
+  });
+  await ui.see('selection-bar');
+};
 const openChat = (ui) => ui.tap('conversation-row-acp-main', 'pending-item-attn-1');
 const plan = [
   { content: 'Read the policy tests', priority: 'medium', status: 'completed' },
@@ -269,6 +298,23 @@ const scenes = [
     await addPictures(ui, 'composer-image-input', 3);
     await ui.see('composer-image-strip');
   } },
+  { name: 'chat-files', options: quiet, optional: true, open: async (ui) => {
+    await openChat(ui);
+    await ui.type('chat-composer-input', 'Why does the upload stop?');
+    await addPictures(ui, 'composer-image-input', 1);
+    await ui.see('composer-image-strip');
+    await addFiles(ui, 'composer-file-input');
+  } },
+  { name: 'chat-file-refused', options: quiet, optional: true, open: async (ui) => {
+    await openChat(ui);
+    await ui.page.getByTestId('composer-file-input').setInputFiles([['recording-of-the-whole-session.bin', 5_300_000], ['empty.txt', 0], ['notes.txt', 900]]
+      .map(([name, size]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(size, 65) })));
+    await ui.see('composer-image-problem');
+  } },
+  { name: 'chat-suggestions', options: { ...quiet, snapshot: { suggestions: [{ label: 'Fix the failing tests', prompt: 'Fix the failing tests' }] } }, optional: true, open: openChat },
+  { name: 'chat-recent', options: { ...quiet, historyPage: 4 }, optional: true, open: async (ui) => { await openChat(ui); await ui.path('composer-add-btn', 'composer-recent-btn'); } },
+  { name: 'chat-selection', options: quiet, optional: true, open: async (ui) => { await openChat(ui); await selectReply(ui, 'msg-agent-m-agent-1'); } },
+  { name: 'chat-selection-readonly', options: { ...quiet, permission: 'readonly' }, optional: true, open: async (ui) => { await openChat(ui); await selectReply(ui, 'msg-agent-m-agent-1'); } },
   { name: 'chat-photo-preview', options: quiet, open: async (ui) => {
     await openChat(ui);
     await addPictures(ui, 'composer-image-input', 2);
@@ -334,6 +380,17 @@ const scenes = [
     await ui.type('new-chat-prompt-input', 'Check the app icon at small sizes.');
     await addPictures(ui, 'new-chat-image-input', 1);
     await ui.see('new-chat-attachment-list');
+  } },
+  { name: 'new-chat-files', options: launcher, optional: true, open: async (ui) => {
+    await ui.tap('home-new-chat-fab');
+    await ui.type('new-chat-prompt-input', 'Why does the upload stop?');
+    await ui.page.getByTestId('new-chat-file-input').waitFor({ state: 'attached' });
+    await addFiles(ui, 'new-chat-file-input');
+  } },
+  { name: 'new-chat-attach', options: launcher, optional: true, open: async (ui) => {
+    await ui.tap('home-new-chat-fab');
+    await ui.page.getByTestId('new-chat-file-input').waitFor({ state: 'attached' });
+    await ui.tap('new-chat-attach-image-btn');
   } },
   { name: 'new-chat-options', options: launcher, scroll: true, open: (ui) => ui.path('home-new-chat-fab', 'new-chat-more-options-btn') },
   { name: 'new-chat-editor', options: { ...launcher, rpcResults: manyProjects }, open: async ui => {
@@ -402,6 +459,8 @@ const scenes = [
   { name: 'settings-notifications', options: settings, optional: true, scroll: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-notifications'); } },
   { name: 'settings-notifications-off', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-notifications', 'settings-notif-device'); } },
   { name: 'settings-appearance', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-appearance'); } },
+  { name: 'settings-quick-replies', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-quick-replies'); } },
+  { name: 'settings-quick-reply-edit', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-quick-replies', 'quick-reply-edit-1'); } },
   { name: 'settings-device', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.tap('settings-open-device'); } },
   { name: 'settings-backup', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-device', 'settings-backup-export'); } },
   { name: 'settings-restore', options: settings, optional: true, open: async (ui) => { await openSettings(ui); await ui.path('settings-open-device', 'settings-backup-restore'); } },

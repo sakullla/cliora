@@ -69,7 +69,7 @@ export function Message({
       onClick={onTap}
       data-testid={`msg-${own ? 'user' : 'agent'}-${message.id}`}
     >
-      <div className={own ? styles.bubble : undefined}>
+      <div className={own ? styles.bubble : undefined} data-quotable={own ? undefined : ''}>
         {images.length > 0 && (
           <div className={styles.images}>
             {images.map((image) => (

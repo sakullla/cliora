@@ -195,6 +195,8 @@ test('R2: media lazy load & lightbox, structured tool content, subagent history,
 });
 
 test('the header is one line, the idle message box is low, and actions of a message appear on demand', async ({ page }) => {
+  // Without the short replies the box is as low as it was before there were any.
+  await page.addInitScript(() => localStorage.setItem('cliora.mobile.quickReplies', '{"enabled":false,"items":null}'));
   await openChat(page);
   const header = page.getByTestId('chat-screen').locator('header');
   expect((await header.boundingBox())!.height).toBeLessThanOrEqual(52);
@@ -1008,6 +1010,8 @@ test('chat ACP upgrades: suggestions chips, background tasks stop, compaction su
   await page.getByTestId('composer-suggestion-0').click();
   await expect(composer).toHaveValue('Run npm test and fix any failing assertions');
   expect(await calls(page, 'acp_send_prompt')).toHaveLength(0);
+  // The caret is placed a frame after the text. Filling before that would append to the suggestion.
+  await expect(composer).toBeFocused();
 
   // 7. Slash menu keyboard navigation (ArrowDown + Enter)
   await composer.fill('/');
@@ -1201,3 +1205,187 @@ test('mermaid fenced block renders sanitized SVG, toggles source, opens fullscre
   await expect(badBlock.getByTestId('mermaid-source')).toContainText('A --> --> --> [');
   await assertNoHorizontalOverflow(page, 'mermaid-chat');
 });
+
+test('short replies fill the empty box in two taps, after the suggestions of the CLI, and never replace a draft', async ({ page }) => {
+  await openChat(page, { snapshot: { suggestions: [{ label: 'Fix the tests', prompt: 'Fix the failing tests' }] } });
+  const input = page.getByTestId('chat-composer-input');
+  const row = page.getByTestId('composer-suggestions');
+  await expect(row.getByRole('button')).toHaveText(['Fix the tests', '继续', '运行测试', '解释一下改动']);
+  await page.getByTestId('quick-reply-0').click();
+  await expect(input).toHaveValue('继续');
+  await expect(input).toBeFocused();
+  await expect(row).toHaveCount(0);
+  expect(await calls(page, 'acp_send_prompt')).toHaveLength(0);
+  await page.getByTestId('composer-send-btn').click();
+  await expect.poll(async () => (await calls(page, 'acp_send_prompt')).map((call: any) => call.params.text)).toEqual(['继续']);
+  await assertNoHorizontalOverflow(page, 'quick-replies');
+});
+
+test('short replies are absent while a turn runs', async ({ page }) => {
+  await openChat(page, { sessionState: 'running' });
+  await expect(page.getByTestId('composer-stop-btn')).toBeVisible();
+  await expect(page.getByTestId('composer-suggestions')).toHaveCount(0);
+});
+
+const own = (id: string, text: string) => ({ kind: 'message', id, role: 'user', text, truncated: false, turnId: id, subagent: null });
+
+test('recently sent messages go behind the draft, reach further back on request, and ArrowUp brings the last one', async ({ page }) => {
+  await openChat(page, { historyPage: 6, timeline: Array.from({ length: 26 }, (_, i) => own(`own-${i}`, `Message ${i}`)) });
+  const input = page.getByTestId('chat-composer-input');
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('Message 25');
+  await input.fill('My draft');
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('My draft');
+
+  await page.getByTestId('composer-add-btn').click();
+  await page.getByTestId('composer-recent-btn').click();
+  const rows = page.locator('[data-testid^="recent-message-"]');
+  await expect(rows).toHaveCount(6);
+  await expect(rows.first()).toHaveText('Message 25');
+  await page.getByTestId('recent-load-earlier').click();
+  await expect(rows).toHaveCount(12);
+  await page.getByTestId('recent-load-earlier').click();
+  await expect(rows).toHaveCount(18);
+  await page.getByTestId('recent-load-earlier').click();
+  // Twenty at most, and then there is nothing more to load.
+  await expect(rows).toHaveCount(20);
+  await expect(page.getByTestId('recent-load-earlier')).toHaveCount(0);
+  await rows.nth(1).click();
+  await expect(input).toHaveValue('My draft\nMessage 24');
+
+  // The list of commands keeps its own arrows.
+  await input.fill('/');
+  await expect(page.getByTestId('slash-menu')).toBeVisible();
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('/');
+  await expect(page.locator('[data-testid^="slash-cmd-"][aria-selected="true"]')).toHaveCount(1);
+});
+
+const agent = (id: string, text: string) => ({ kind: 'message', id, role: 'agent', text, truncated: false, turnId: 'turn-s', subagent: null });
+
+/** Selects from the first appearance of `from` to the end of `to` inside of an element, as a finger or mouse would. */
+const select = (page: Page, testId: string, from: string, to: string) => page.getByTestId(testId).evaluate((root, [first, last]) => {
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  const start = texts.find((node) => node.data.includes(first))!;
+  const end = texts.findLast((node) => node.data.includes(last))!;
+  window.getSelection()!.setBaseAndExtent(start, start.data.indexOf(first), end, end.data.indexOf(last) + last.length);
+}, [from, to]);
+const selected = (page: Page) => page.evaluate(() => window.getSelection()!.toString());
+
+test('selected lines of a reply are quoted alone, code keeps its indentation, and own messages offer nothing', async ({ page }) => {
+  await openChat(page, { timeline: [
+    own('ask', 'Only my own words'),
+    agent('two', 'First line\nSecond line\nThird line\n\nNext paragraph'),
+    agent('code', '```\nfn main() {\n    if ready {\n        run();\n    }\n}\n```'),
+  ] });
+  const input = page.getByTestId('chat-composer-input');
+  const bar = page.getByTestId('selection-bar');
+  await input.fill('Look:');
+  await select(page, 'msg-agent-two', 'Second', 'Third line');
+  await expect(bar).toBeVisible();
+  // Below the conversation, so it covers neither the text nor the menu of the system.
+  const barBox = (await bar.boundingBox())!;
+  const view = (await page.getByTestId('chat-scroll-container').boundingBox())!;
+  expect(barBox.y).toBeGreaterThanOrEqual(view.y + view.height - 1);
+  await page.getByTestId('selection-quote').click();
+  await expect(input).toHaveValue('Look:\n\n> Second line\n> Third line\n');
+  await expect(bar).toHaveCount(0);
+
+  await input.fill('');
+  await select(page, 'msg-agent-two', 'Third', 'Next paragraph');
+  await page.getByTestId('selection-quote').click();
+  await expect(input).toHaveValue('> Third line\n> \n> Next paragraph\n');
+
+  await input.fill('');
+  await select(page, 'msg-agent-code', '    if ready', 'run();');
+  await page.getByTestId('selection-quote').click();
+  await expect(input).toHaveValue('>     if ready {\n>         run();\n');
+
+  await select(page, 'msg-user-ask', 'Only', 'words');
+  await expect.poll(() => selected(page)).toBe('Only my own words');
+  await expect(bar).toHaveCount(0);
+});
+
+test('a touch that ends the selection before the tap still quotes it', async ({ page }) => {
+  await openChat(page, { timeline: [agent('two', 'First line\nSecond line')] });
+  await select(page, 'msg-agent-two', 'Second', 'line');
+  const quote = page.getByTestId('selection-quote');
+  await quote.dispatchEvent('pointerdown');
+  await page.evaluate(() => window.getSelection()!.removeAllRanges());
+  await quote.click();
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('> Second line\n');
+});
+
+test('the output of a step can be quoted from its sheet, and the sheet keeps its content meanwhile', async ({ page }) => {
+  const tool = (output: string) => ({
+    kind: 'tool', id: 'tool-out', callId: 'call-out', title: 'Run the tests', toolKind: 'execute', status: 'in_progress',
+    content: [], locations: [], rawInput: null, output: { text: output, error: false, truncated: false },
+    capabilities: [], turnId: 'turn-s', subagent: null, permission: null,
+  });
+  await openChat(page, { sessionState: 'running', timeline: [own('ask', 'Test it'), tool('ok 1\n  ok 2\nok 3')] });
+  await page.locator('[data-testid^="process-toggle-"]').last().click();
+  await page.getByTestId('process-step-tool-out').click();
+  const sheet = page.getByTestId('step-detail-sheet');
+  await expect(sheet).toContainText('ok 3');
+  await select(page, 'step-detail-sheet', '  ok 2', 'ok 3');
+  await expect(sheet.getByTestId('selection-bar')).toBeVisible();
+  await emit(page, 40, { kind: 'item', item: tool('ok 1\n  ok 2\nok 3\nok 4') });
+  // Long enough for the update to be drawn: nothing may change here.
+  await page.waitForTimeout(200);
+  await expect(sheet).not.toContainText('ok 4');
+  await page.getByTestId('selection-quote').click();
+  await expect(sheet).toContainText('ok 4');
+  await expect(page.getByTestId('chat-composer-input')).toHaveValue('>   ok 2\n> ok 3\n');
+});
+
+test('a selection survives a reply that goes on and scrolling far away, and the rest arrives when it ends', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: (text: string) => { (window as any).copied = text; return Promise.resolve(); },
+    } });
+  });
+  await openChat(page, { sessionState: 'running', longTimelineCount: 120, timeline: [agent('live', 'The first words of the reply')] });
+  const row = page.getByTestId('msg-agent-live');
+  await expect(row).toBeVisible();
+  await select(page, 'msg-agent-live', 'first', 'words');
+  await expect(page.getByTestId('selection-bar')).toBeVisible();
+  const before = await scrollTop(page);
+  for (let i = 1; i <= 5; i += 1) {
+    await emit(page, 200 + i, { kind: 'item', item: agent('live', `The first words of the reply${'\n\nMore text.'.repeat(i * 4)}`) });
+  }
+  await emit(page, 210, { kind: 'item', item: agent('after', 'Another reply below') });
+  await expect(page.getByTestId('msg-agent-after')).toHaveCount(1);
+  expect(await selected(page)).toBe('first words');
+  await expect(row).not.toContainText('More text.');
+  expect(Math.abs(await scrollTop(page) - before)).toBeLessThanOrEqual(1);
+
+  await page.getByTestId('chat-scroll-container').evaluate((el) => { el.scrollTop = 0; });
+  await expect(page.getByTestId('msg-user-m-user-1')).toBeVisible();
+  await expect(row).toHaveCount(1);
+  expect(await selected(page)).toBe('first words');
+  await page.getByTestId('selection-copy').click();
+  await expect(page.getByTestId('selection-bar')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).copied)).toBe('first words');
+  await page.getByTestId('chat-jump-bottom-btn').click();
+  await expect(row).toContainText('More text.');
+});
+
+for (const state of ['read-only', 'offline'] as const) {
+  test(`selected text can only be copied while the phone is ${state}`, async ({ page }) => {
+    await openChat(page, { timeline: [agent('two', 'First line\nSecond line')], permission: state === 'read-only' ? 'readonly' : 'control' });
+    if (state === 'offline') {
+      await page.evaluate(() => (window as any).__MOBILE_TEST__.emitEvent({ kind: 'connection_status_changed', payload: {
+        hostId: 'host-studio', hostName: 'Studio-Linux', state: 'host_offline', activeTransport: null, activeEndpoint: null,
+        permission: 'control', allowPersistentRules: false, sessionBindingId: null, reason: 'desktop_sleeping',
+        attemptCount: 0, lastConnectedAt: 1, routeAttempts: [],
+      } }));
+      await expect(page.getByTestId('chat-offline-strip')).toBeVisible();
+    }
+    await select(page, 'msg-agent-two', 'First', 'Second line');
+    await expect(page.getByTestId('selection-copy')).toBeVisible();
+    await expect(page.getByTestId('selection-quote')).toHaveCount(0);
+  });
+}

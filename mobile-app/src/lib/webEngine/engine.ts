@@ -34,6 +34,7 @@ import type {
   OverviewFetchResult,
   PairOutcome,
   PairingTicketPreview,
+  BackupPreferences,
   ProfileBackupExportResult,
   ProfileBackupImportResult,
   RemoteEvent,
@@ -545,7 +546,10 @@ export class WebCompanionEngine {
             String(args.wsUrl ?? ''),
           )) as T;
         case 'mobile_export_profile_backup':
-          return this.exportProfileBackup(String(args.passphrase ?? '')) as T;
+          return this.exportProfileBackup(
+            String(args.passphrase ?? ''),
+            args.preferences as BackupPreferences | undefined,
+          ) as T;
         case 'mobile_import_profile_backup':
           return (await this.importProfileBackup(
             String(args.payload ?? ''),
@@ -1114,8 +1118,8 @@ export class WebCompanionEngine {
     return this.store.storageStatus();
   }
 
-  exportProfileBackup(passphrase: string): ProfileBackupExportResult {
-    return this.store.exportProfileBackup(passphrase);
+  exportProfileBackup(passphrase: string, preferences?: BackupPreferences): ProfileBackupExportResult {
+    return this.store.exportProfileBackup(passphrase, preferences);
   }
 
   async importProfileBackup(

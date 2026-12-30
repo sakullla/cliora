@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MatchedText } from '@cliora/components/MatchedText';
-import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, useVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { acpCanForkAt, acpRetryTarget, type AcpRetryTarget } from '@cliora/features/sessions/acp/acpSummary';
 import { visibleMessageText } from '@cliora/features/sessions/acp/acpView';
 import { buildSegments, segmentOptions, type TimelineSegment } from '@cliora/features/sessions/acp/timelineModel';
@@ -79,6 +79,8 @@ type ChatTimelineProps = {
   hostId: string | null;
   snapshot: AcpSessionSnapshot;
   segments: readonly TimelineSegment[];
+  /** Rows with selected text: they stay in the document, however far the view is scrolled. */
+  heldKeys?: readonly string[] | null;
   scrollElementRef: React.RefObject<HTMLDivElement | null>;
   /** Where reading goes on. The list would start at its top otherwise and take the scroller there. */
   initialOffset: number;
@@ -150,7 +152,7 @@ function CompactionRow({
         <span className={styles.compactionRule} aria-hidden="true" />
       </div>
       {expanded && summary && (
-        <div className={styles.compactionSummary} data-testid={`compaction-summary-${item.id}`}>
+        <div className={styles.compactionSummary} data-quotable data-testid={`compaction-summary-${item.id}`}>
           <MarkdownProse text={summary} searchQuery={searchQuery} onToast={onToast} />
         </div>
       )}
@@ -162,6 +164,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   hostId,
   snapshot,
   segments,
+  heldKeys = null,
   scrollElementRef,
   initialOffset,
   historyPagination,
@@ -201,7 +204,16 @@ export const ChatTimeline = memo(function ChatTimeline({
     return map;
   }, [snapshot.media]);
 
-  const virtual = segments.length > VIRTUALIZE_THRESHOLD;
+  // Changing the kind of list draws every row anew, which would end a selection.
+  const wasVirtual = useRef(false);
+  const virtual = heldKeys ? wasVirtual.current : segments.length > VIRTUALIZE_THRESHOLD;
+  useLayoutEffect(() => {
+    wasVirtual.current = virtual;
+  });
+  const heldRows = useMemo(
+    () => (heldKeys ? segments.flatMap((segment, index) => (heldKeys.includes(segmentKey(segment)) ? [index] : [])) : []),
+    [heldKeys, segments],
+  );
   const virtualizer = useVirtualizer({
     count: virtual ? segments.length : 0,
     getScrollElement: () => scrollElementRef.current,
@@ -210,6 +222,9 @@ export const ChatTimeline = memo(function ChatTimeline({
     estimateSize: () => 96,
     overscan: 8,
     gap: ROW_GAP,
+    rangeExtractor: (range) => (heldRows.length
+      ? [...new Set([...defaultRangeExtractor(range), ...heldRows])].sort((a, b) => a - b)
+      : defaultRangeExtractor(range)),
     initialOffset,
     initialMeasurementsCache: measuredBySession.get(memoryKey) ?? [],
   });
@@ -367,7 +382,11 @@ export const ChatTimeline = memo(function ChatTimeline({
       return seg.items.map((tool) => <ToolLine key={tool.id} tool={tool} directory={snapshot.directory} onInspect={onInspectStep} />);
     }
     if (seg.kind === 'startup') {
-      return <MarkdownProse searchQuery={searchQuery} text={seg.items.map((item) => visibleMessageText(item).trim()).filter(Boolean).join('\n\n')} onToast={onToast} />;
+      return (
+        <div data-quotable>
+          <MarkdownProse searchQuery={searchQuery} text={seg.items.map((item) => visibleMessageText(item).trim()).filter(Boolean).join('\n\n')} onToast={onToast} />
+        </div>
+      );
     }
     return renderItem(seg.item);
   };
@@ -376,6 +395,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     <div
       className={index === activeMatch ? styles.matchActive : undefined}
       data-segment-index={index}
+      data-segment-key={segmentKey(seg)}
       data-search-active={index === activeMatch || undefined}
     >
       {renderSegment(seg)}

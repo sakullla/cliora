@@ -195,6 +195,7 @@
 }
 
 .problem {
+  white-space: pre-line;
   overflow-wrap: anywhere;
   color: var(--danger);
 }

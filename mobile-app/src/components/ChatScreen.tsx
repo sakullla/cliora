@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { resolveRetryDegradation, type AcpRetryTarget } from '@cliora/features/sessions/acp/acpSummary';
-import type { AcpSetting } from '@cliora/features/sessions/acp/composerModel';
+import { visibleMessageText } from '@cliora/features/sessions/acp/acpView';
+import { promptHistory, type AcpSetting } from '@cliora/features/sessions/acp/composerModel';
 import { clearDiffComments } from '@cliora/features/sessions/acp/diffCommentsModel';
 import { extractTurnOutline, type TurnOutlineItem } from '@cliora/features/sessions/acp/turnOutlineModel';
 import { acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
@@ -11,7 +12,7 @@ import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
 import { triggerHaptic } from '../lib/haptics';
-import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import { attachmentErrorCode, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import type { AcpHistoryPagination } from '../lib/mobileSessionStore';
 import { collectPendingEntries, requestMarks } from '../models/approvalModel';
 import {
@@ -26,6 +27,8 @@ import {
   type ReadingAnchor,
 } from '../models/companionModels';
 import { checkSubmission, composerDraft, sendRejected } from '../models/composerDraft';
+import { admitFiles, refusedFiles, removeFile, retryFile, startUploads, type DraftFileStore } from '../models/draftFiles';
+import { holdRows, quoteText } from '../models/quoteText';
 import { formatListTime, type HomeRow, type NextPendingTarget } from '../models/homeModel';
 import { appendDraftReference } from '../models/workspaceFilesModel';
 import type {
@@ -38,7 +41,8 @@ import { ApprovalDock } from './ApprovalDock';
 import { BottomSheet } from './BottomSheet';
 import { ChangesScreen } from './ChangesScreen';
 import { clearSessionNoteDrafts } from './changes/useNoteDraft';
-import { ChatComposer } from './ChatComposer';
+import { ChatComposer, MAX_RECENT_MESSAGES } from './ChatComposer';
+import { copyTextToClipboard } from './clipboard';
 import { buildChatSegments, ChatTimeline } from './ChatTimeline';
 import { WorkspaceFilesScreen } from './files/WorkspaceFilesScreen';
 import { BackgroundLine } from './chat/BackgroundLine';
@@ -53,7 +57,8 @@ import { SessionMenu } from './chat/SessionMenu';
 import { StepDetail, type InspectedStep } from './chat/StepDetail';
 import { TurnOutlineSheet } from './chat/TurnOutlineSheet';
 import { segmentKey, segmentSearchText } from './chat/timelineText';
-import { useTextSelected } from './chat/useTextSelected';
+import { SelectionBar } from './chat/SelectionBar';
+import { useSelectionActions, useTextSelection, type TextSelection } from './chat/useTextSelection';
 import { IconArrowDown, IconChevronDown, IconMoreHorizontal } from './Icons';
 import { ToolIcon } from './ToolIcon';
 import { Button, IconButton, PageHeader } from './ui';
@@ -98,6 +103,8 @@ type ChatScreenProps = {
   onOpenNextPending?: (row: HomeRow) => void;
   /** Timestamp (ms) of local offline read-only cache backing this view, or null when live. */
   offlineCacheAt?: number | null;
+  /** The computer takes files from this phone. False for an older one and until it answered. */
+  fileUpload?: boolean;
   /** The end of the conversation is in view. */
   onReachLatest?: () => void;
   renderChanges?: (props: ChatChangesSlotProps) => React.ReactNode;
@@ -110,6 +117,9 @@ type ChatScreenProps = {
   onBack: () => void;
   onToast: (message: string) => void;
 };
+
+/** The most that the actions for selected text can cover. */
+const SELECTION_BAR_ROOM_PX = 72;
 
 type ActiveSheet = null | 'menu' | 'queue' | 'plan' | 'outline';
 
@@ -159,6 +169,7 @@ function Conversation({
   nextPending = null,
   onOpenNextPending,
   offlineCacheAt = null,
+  fileUpload = false,
   onReachLatest,
   renderChanges,
   onLoadEarlierHistory,
@@ -227,7 +238,8 @@ function Conversation({
   const [searchAnchor, setSearchAnchor] = useState<string | null>(null);
   const [searchToken, setSearchToken] = useState(0);
   const [jumpTarget, setJumpTarget] = useState<{ index: number; token: number } | null>(null);
-  const textSelected = useTextSelected();
+  const selection = useTextSelection();
+  const selectionActions = useSelectionActions(selection);
 
   const draftStore = composerDraft(hostKey, snapshot.id);
   const draft = useSyncExternalStore(draftStore.subscribe, draftStore.read);
@@ -300,7 +312,17 @@ function Conversation({
 
   /* ---------- Rows and search ---------- */
 
-  const segments = useMemo(() => buildChatSegments(snapshot), [snapshot]);
+  const heldKeys = selection?.area === 'timeline' ? selection.keys : null;
+  const built = useMemo(() => buildChatSegments(snapshot), [snapshot]);
+  const shownSegments = useRef(built);
+  // New content waits in the rows in which text is selected, and arrives there as soon as the selection ends.
+  const segments = useMemo(
+    () => (heldKeys ? holdRows(shownSegments.current, built, heldKeys, segmentKey) : built),
+    [built, heldKeys],
+  );
+  useLayoutEffect(() => {
+    shownSegments.current = segments;
+  });
   const [readingTurn, setReadingTurn] = useState<string | null>(null);
   const hasTurns = snapshot.timeline.some(item => item.kind === 'message' && item.role === 'user' && !item.subagent);
   // Change stats scan the whole conversation, so compute them only while a menu needs them.
@@ -438,7 +460,7 @@ function Conversation({
     sessionId: snapshot.id,
     contentVersion,
     headKey: segmentKey(segments[0]),
-    frozen: searchOpen || textSelected,
+    frozen: searchOpen || selection !== null,
     initialScrollTop: firstPlace,
     onScrollPositionChange: (top) => {
       if (!chatPaneHiddenRef.current) readingPositions.set(readingKey, top);
@@ -510,10 +532,24 @@ function Conversation({
 
   /* ---------- Sending ---------- */
 
+  const fileStore = useMemo<DraftFileStore>(() => ({
+    read: () => draftStore.read().files,
+    write: (change) => draftStore.setDraftFiles(change),
+  }), [draftStore]);
+
+  /** Tells why the message was refused. Files that the computer no longer has are marked, to be uploaded again. */
+  const tellRefused = useCallback((err: unknown) => {
+    const again = refusedFiles(err);
+    if (again) draftStore.setDraftFiles((files) => files.map((file) => ({ ...file, state: 'failed', problem: again })));
+    const code = attachmentErrorCode(err);
+    onToast(code ? t(`chat.file.problem.${code}`) : errorText(err));
+  }, [draftStore, errorText, onToast, t]);
+
   const handleSend = useCallback(
-    async (text: string, attachments: RemoteAcpAttachment[]) => {
+    // `resent` is the text of an earlier turn, which leaves the draft alone.
+    async (text: string, attachments: RemoteAcpAttachment[], resent = false) => {
       if (sending || !capabilities.canWriteSession) return;
-      const sub = draftStore.begin(snapshot, false);
+      const sub = draftStore.begin(snapshot, false, resent ? text : undefined);
       if (!sub) return;
       setSending(true);
       try {
@@ -521,15 +557,15 @@ function Conversation({
         draftStore.finish(sub, 'consume');
         scrollToBottom('smooth');
       } catch (err) {
-        const rejected = sendRejected(normalizeCommandError(err).code);
+        const rejected = attachmentErrorCode(err) !== null || sendRejected(normalizeCommandError(err).code);
         draftStore.finish(sub, rejected ? 'release' : 'unknown');
         // An unknown result is asked about above the message box.
-        if (rejected) onToast(errorText(err));
+        if (rejected) tellRefused(err);
       } finally {
         setSending(false);
       }
     },
-    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, scrollToBottom, onToast, errorText],
+    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, scrollToBottom, tellRefused],
   );
 
   const handleQueueOrSteer = useCallback(
@@ -542,15 +578,15 @@ function Conversation({
         await remoteRpc.acpQueueAdd(snapshot.id, text, attachments, action, hostId);
         draftStore.finish(sub, 'consume');
       } catch (err) {
-        const rejected = sendRejected(normalizeCommandError(err).code);
+        const rejected = attachmentErrorCode(err) !== null || sendRejected(normalizeCommandError(err).code);
         draftStore.finish(sub, rejected ? 'release' : 'unknown');
         // An unknown result is asked about above the message box.
-        if (rejected) onToast(errorText(err));
+        if (rejected) tellRefused(err);
       } finally {
         setSending(false);
       }
     },
-    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, onToast, errorText],
+    [sending, capabilities.canWriteSession, draftStore, snapshot, hostId, tellRefused],
   );
 
   /** A message that was sent while a request waits brings the request back. */
@@ -585,9 +621,15 @@ function Conversation({
   }, [draftStore]);
 
   const quoteMessage = useCallback((text: string) => {
-    addToDraft(`${text.split('\n').map((line) => `> ${line}`).join('\n')}\n`);
+    addToDraft(quoteText(text));
     onToast(t('chat.quoted'));
   }, [addToDraft, onToast, t]);
+
+  const copySelection = async (selected: TextSelection) => {
+    const copied = await copyTextToClipboard(selected.text);
+    onToast(t(copied ? 'chat.copied' : 'common.copyFailed'));
+    if (copied) selectionActions.done();
+  };
 
   const handleRetryTurn = useCallback((target: AcpRetryTarget) => {
     if (!capabilities.canWriteSession || sending || Boolean(draftStore.read().submission)) return;
@@ -599,7 +641,7 @@ function Conversation({
       attachmentNames: target.attachmentNames,
     });
     if (plan.action === 'send') {
-      void handleSend(target.text, []);
+      void handleSend(target.text, [], true);
       return;
     }
     if (plan.action === 'refill_and_warn') {
@@ -694,6 +736,7 @@ function Conversation({
     setBusy(true);
     try {
       await remoteRpc.acpClose(snapshot.id, hostId);
+      for (const file of draftStore.read().files) removeFile(fileStore, file.id, hostId);
       draftStore.clear();
       clearSessionNoteDrafts(`${hostKey}::${snapshot.id}`);
       clearDiffComments(`${hostKey}::${snapshot.id}`);
@@ -809,7 +852,7 @@ function Conversation({
   const tailActivity = lastSegment?.kind === 'process' && !lastSegment.ended ? lastSegment.activity : null;
   const liveProcessAtBottom = Boolean(pinnedToBottom && lastSegment?.kind === 'process' && !lastSegment.ended);
   // A step that is open follows the work.
-  const step: InspectedStep | null = inspectedStep?.kind === 'tool'
+  const latestStep: InspectedStep | null = inspectedStep?.kind === 'tool'
     ? {
         kind: 'tool',
         item: snapshot.timeline.find((item) => item.kind === 'tool' && item.id === inspectedStep.item.id) as typeof inspectedStep.item
@@ -825,6 +868,44 @@ function Conversation({
             : inspectedStep;
         })()
       : inspectedStep;
+  // While text of the step is selected, its details stay as they were.
+  const shownStep = useRef({ step: latestStep, snapshot });
+  const inspected = selection?.area === 'step' && latestStep && shownStep.current.step
+    ? shownStep.current : { step: latestStep, snapshot };
+  useLayoutEffect(() => {
+    shownStep.current = inspected;
+  });
+  const { step } = inspected;
+
+  const recentMessages = useMemo(() => promptHistory(
+    snapshot.timeline.flatMap((item) => (item.kind === 'message' && item.role === 'user' && !item.subagent
+      ? [visibleMessageText(item)] : [])),
+    [],
+  ).slice(-MAX_RECENT_MESSAGES).reverse(), [snapshot.timeline]);
+  const elsewhere = Boolean(snapshot.hasSshOwner) || (snapshot.transport?.target ?? snapshot.connection?.target ?? 'local') !== 'local';
+
+  const selected = selectionActions.shown;
+  const selectionBar = selected && (
+    <SelectionBar
+      onPress={() => selectionActions.press(selected)}
+      onQuote={live && capabilities.canWriteSession ? () => {
+        quoteMessage(selected.text);
+        selectionActions.done();
+      } : undefined}
+      onCopy={() => void copySelection(selected)}
+    />
+  );
+  const timelineSelected = selected?.area === 'timeline';
+  // The actions take room below the conversation: a selection at its lower edge stays in view.
+  useLayoutEffect(() => {
+    const host = scrollRef.current;
+    const range = timelineSelected && window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+    if (!host || !range) return;
+    const box = range.getBoundingClientRect();
+    const view = host.getBoundingClientRect();
+    const hidden = box.bottom - view.bottom;
+    if (hidden > 0 && hidden < SELECTION_BAR_ROOM_PX) host.scrollTop += hidden;
+  }, [timelineSelected, scrollRef]);
 
   const chatPane = (
     <div
@@ -906,11 +987,12 @@ function Conversation({
       </div>
 
       <div className={styles.timelineHost} data-toast-room>
-        <div ref={scrollRef} className={styles.timelineScroll} data-testid="chat-scroll-container">
+        <div ref={scrollRef} className={styles.timelineScroll} data-selection-area="timeline" data-testid="chat-scroll-container">
           <ChatTimeline
             hostId={hostId}
             snapshot={snapshot}
             segments={segments}
+            heldKeys={heldKeys}
             scrollElementRef={scrollRef}
             initialOffset={firstPlace ?? 0}
             historyPagination={historyPagination}
@@ -1072,6 +1154,8 @@ function Conversation({
         );
       })()}
 
+      {timelineSelected && selectionBar}
+
       {!live ? (
         <div className={bars.ended} data-testid="chat-ended-bar">
           {capabilities.canControl ? (
@@ -1100,6 +1184,12 @@ function Conversation({
           capabilities={capabilities}
           draftText={draft.text}
           draftImages={draft.images}
+          draftFiles={draft.files}
+          fileSupport={!fileUpload ? 'no' : elsewhere ? 'session' : 'yes'}
+          recentMessages={recentMessages}
+          canLoadEarlier={Boolean(historyPagination?.hasMoreHistory)}
+          loadingEarlier={loadingEarlier}
+          hideReplies={timelineSelected}
           sending={sending || Boolean(draft.sending)}
           submissionLocked={Boolean(draft.submission)}
           stoppingSince={stoppingSince}
@@ -1108,6 +1198,15 @@ function Conversation({
           onDraftTextChange={draftStore.setDraftText}
           onAddImages={(added) => draftStore.setDraftImages((images) => [...images, ...added])}
           onRemoveImage={(id) => draftStore.setDraftImages((images) => images.filter((image) => image.id !== id))}
+          onAddFiles={(files, pictures) => {
+            const { added, refused } = admitFiles(files, pictures + fileStore.read().length);
+            fileStore.write((present) => [...present, ...added]);
+            startUploads(fileStore, hostId);
+            return { added: added.length, issues: refused.map((item) => ({ ...item, kind: 'file' as const })) };
+          }}
+          onRemoveFile={(id) => removeFile(fileStore, id, hostId)}
+          onRetryFile={(id) => retryFile(fileStore, id, hostId)}
+          onLoadEarlier={() => void loadEarlier()}
           onSend={(text, attachments) => handleSend(text, attachments).then(backToRequests)}
           onQueueOrSteer={(text, attachments, action) => handleQueueOrSteer(text, attachments, action).then(backToRequests)}
           onStop={stop}
@@ -1169,12 +1268,13 @@ function Conversation({
         onClose={() => setInspectedStep(null)}
         title={t(step?.kind === 'subagent' ? 'chat.subagentDetailTitle' : step?.kind === 'thought' ? 'chat.step.thought' : 'chat.stepDetailTitle')}
         testId="step-detail-sheet"
+        footer={selected?.area === 'step' ? selectionBar : undefined}
       >
         {step && (
           <StepDetail
             step={step}
             hostId={hostId}
-            snapshot={snapshot}
+            snapshot={inspected.snapshot}
             connected={capabilities.isConnected}
             capabilities={capabilities}
             onActionDone={refresh}

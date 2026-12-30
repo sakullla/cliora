@@ -272,6 +272,9 @@ pub struct ProfileBackupImportResult {
     pub identity: DeviceIdentitySummary,
     pub hosts: HostListResponse,
     pub imported_host_count: usize,
+    /// Settings of the shared frontend, passed on as they were exported. Absent in older backups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferences: Option<serde_json::Value>,
 }
 
 /// Storage persistence status surfaced by `mobile_storage_status`.
@@ -303,6 +306,9 @@ struct ProfileBackupPlaintext {
     active_host_id: Option<String>,
     #[serde(default)]
     hosts: Vec<StoredHostProfile>,
+    /// Opaque to the shell: the frontend checks it. Older versions ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preferences: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -745,6 +751,15 @@ impl MobileStore {
         &self,
         passphrase: &str,
     ) -> Result<ProfileBackupExportResult, StoreError> {
+        self.export_profile_backup_with(passphrase, None)
+    }
+
+    /// The same, with the settings that the frontend keeps in its own storage.
+    pub fn export_profile_backup_with(
+        &self,
+        passphrase: &str,
+        preferences: Option<serde_json::Value>,
+    ) -> Result<ProfileBackupExportResult, StoreError> {
         validate_export_passphrase(passphrase)?;
         let device = self.ensure_device_identity_record()?;
         let index = {
@@ -760,6 +775,7 @@ impl MobileStore {
             device,
             active_host_id: index.active_host_id,
             hosts,
+            preferences: preferences.filter(serde_json::Value::is_object),
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(&plaintext_struct)?);
         let payload =
@@ -870,6 +886,7 @@ impl MobileStore {
             identity,
             hosts,
             imported_host_count,
+            preferences: parsed.preferences.filter(serde_json::Value::is_object),
         })
     }
 }
@@ -1406,6 +1423,20 @@ mod tests {
         assert_eq!(imported.identity.device_name, "Field iPhone");
         assert_eq!(imported.hosts.active_host_id.as_deref(), Some(id_a.as_str()));
         assert_eq!(imported.hosts.hosts.len(), 2);
+        // A backup from before the frontend settings: importing it reports none.
+        assert_eq!(imported.preferences, None);
+        assert!(!serde_json::to_string(&imported).unwrap().contains("preferences"));
+
+        // Settings of the frontend come back exactly as they were exported.
+        let preferences = json!({ "quickReplies": { "enabled": false, "items": ["继续", "Run it"] } });
+        let with_settings = store1
+            .export_profile_backup_with("correct horse battery staple", Some(preferences.clone()))
+            .expect("export with settings");
+        let restored = store2
+            .import_profile_backup(&with_settings.payload, "correct horse battery staple")
+            .expect("import with settings");
+        assert_eq!(restored.preferences, Some(preferences));
+        assert_eq!(restored.imported_host_count, 2);
 
         let restored_a = store2.get_host(&id_a).unwrap().expect("host a");
         let restored_b = store2.get_host(&id_b).unwrap().expect("host b");

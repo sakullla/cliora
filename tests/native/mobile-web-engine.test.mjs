@@ -4384,6 +4384,17 @@ test('all remoteRpc helpers explicitly forward hostId, applyDiscoveredHostRoute 
         passphrase: 'strong-backup-passphrase',
       });
       assert.equal(imported.importedHostCount, 1);
+      // A backup without settings, as earlier versions wrote it, reports none.
+      assert.equal('preferences' in imported, false);
+      const preferences = { quickReplies: { enabled: false, items: ['继续'] } };
+      const withReplies = await memEngine.invoke('mobile_export_profile_backup', {
+        passphrase: 'strong-backup-passphrase', preferences,
+      });
+      const restored = await restoreEngine.invoke('mobile_import_profile_backup', {
+        payload: withReplies.payload, passphrase: 'strong-backup-passphrase',
+      });
+      assert.deepEqual(restored.preferences, preferences);
+      assert.equal(restored.importedHostCount, 1);
       assert.equal(imported.identity.deviceId, idBefore.deviceId);
       assert.equal(imported.identity.fingerprint, idBefore.fingerprint);
       assert.equal(imported.identity.deviceName, 'Travel iPad');

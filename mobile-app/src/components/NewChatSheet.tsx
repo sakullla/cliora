@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useErrorText } from '../i18n/errorText';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
-import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import { attachmentErrorCode, isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import { mobileSessionStore } from '../lib/mobileSessionStore';
 import { extractDirectoryBasename, type CapabilitySet } from '../models/companionModels';
 import {
@@ -38,16 +38,20 @@ import type {
 } from '../types/companion';
 import { ToolPicker } from './newchat/ToolPicker';
 import { DirectoryPicker } from './DirectoryPicker';
-import { IconBookOpen, IconChevronDown, IconComputer, IconFolder, IconImage, IconMaximize, IconMic, IconMicOff, IconSliders, IconX } from './Icons';
+import { IconBookOpen, IconChevronDown, IconComputer, IconFolder, IconImage, IconMaximize, IconMic, IconMicOff, IconPlus, IconSliders, IconX } from './Icons';
 import { OptionsPage } from './newchat/OptionsPage';
 import { PlacesPage } from './newchat/PlacesPage';
 import { PromptSheet } from './chat/PromptSheet';
 import { ResumePage } from './newchat/ResumePage';
 import { launchState } from './newchat/launchState';
 import { useDictation } from './newchat/useDictation';
+import { refusedFiles } from '../models/draftFiles';
 import { clipboardPictures } from '../models/draftPictures';
 import { DraftPictures } from './DraftPictures';
-import { useDraftImages } from './newchat/useDraftImages';
+import { useDraftAttachments } from './newchat/useDraftAttachments';
+import { useAttachmentText } from './chat/useAttachmentText';
+import { cameraAvailable } from './chat/camera';
+import { BottomSheet } from './BottomSheet';
 import { useWorktree } from './newchat/useWorktree';
 import { ToolIcon } from './ToolIcon';
 import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select, type SelectOption } from './ui';
@@ -66,7 +70,13 @@ type NewChatSheetProps = {
   hostId: string | null;
   computerName?: string;
   /** Set while home lists all computers: where else the session can start. */
-  computers?: { options: SelectOption<string>[]; onPick: (hostId: string) => void } | null;
+  computers?: {
+    options: SelectOption<string>[];
+    onPick: (hostId: string) => void;
+    takesFiles: (hostId: string) => boolean | undefined;
+  } | null;
+  /** Whether this computer takes files. Undefined until it answered. */
+  fileUpload?: boolean;
   catalog: LaunchCatalogPayload | null;
   capabilities: CapabilitySet;
   initialResume?: InitialResumeTarget | null;
@@ -128,6 +138,7 @@ export function NewChatSheet({
   hostId,
   computerName,
   computers = null,
+  fileUpload,
   catalog,
   capabilities,
   initialResume = null,
@@ -145,7 +156,8 @@ export function NewChatSheet({
   // The draft. `choice` is null until something is picked: then the last launch of this host decides.
   const [text, setText] = useState(() => loadLaunchDraft(hostId).text);
   const [choice, setChoice] = useState<LauncherMruRecord | null>(() => loadLaunchDraft(hostId).choice);
-  const images = useDraftImages(hostId);
+  const attachments = useDraftAttachments(hostId);
+  const attachmentText = useAttachmentText();
 
   const [resume, setResume] = useState<HistorySession | null>(null);
   const [resumeMode, setResumeMode] = useState<RemoteLaunchInteraction | null>(null);
@@ -155,6 +167,7 @@ export function NewChatSheet({
   const [expanded, setExpanded] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [promptsOpen, setPromptsOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
   const host = hostId ?? '';
   const { starting: submitting, problem, finished } = launchState.use(host);
   /** Changing something settles a failure. That a session may be running stays until the person has looked. */
@@ -164,6 +177,8 @@ export function NewChatSheet({
   }, [host]);
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+  const uploadRef = useRef<HTMLInputElement | null>(null);
   const insertion = useRef<{ draft: string; start: number; end: number } | null>(null);
   const insertPrompt = (body: string) => {
     const selection = insertion.current;
@@ -278,12 +293,19 @@ export function NewChatSheet({
     clearNotice();
     setToolsOpen(false);
     setPromptsOpen(false);
+    setAttachOpen(false);
     setSettings([]);
     resetWorktree();
   }, [open, initialResume, stopDictation, clearNotice, resetWorktree]);
 
+  // Files wait until the computer is there and has said that it takes them, also those that came from another one.
+  const { files, startWaiting } = attachments;
+  useEffect(() => {
+    if (fileUpload && capabilities.isConnected && files.some((file) => file.state === 'waiting')) startWaiting();
+  }, [fileUpload, capabilities.isConnected, files, startWaiting]);
+
   // What was picked belongs to what was typed: an empty page starts from the last launch again.
-  const hasDraft = Boolean(text.trim()) || images.images.length > 0 || images.processing;
+  const hasDraft = Boolean(text.trim()) || attachments.count > 0 || attachments.processing;
   useEffect(() => {
     if (!open && !hasDraft) setChoice(null);
   }, [open, hasDraft]);
@@ -311,7 +333,7 @@ export function NewChatSheet({
 
   // An offer to start without some options is about what was sent. Leaving the page is not a change.
   const draftKey = JSON.stringify([
-    choice, resume?.id, interaction, settings, yoloFor, text, images.images.map((item) => item.id),
+    choice, resume?.id, interaction, settings, yoloFor, text, attachments.images.map((item) => item.id),
     worktree.choice, worktree.existingPath, worktree.base, worktree.branch,
   ]);
   const seenDraft = useRef<string | null>(null);
@@ -372,7 +394,7 @@ export function NewChatSheet({
       saveLaunchDraft(next, { ...draft, text: draft.text.trim() ? `${draft.text.trimEnd()}\n\n${text}` : text });
       saveLaunchDraft(hostId, { text: '', choice: null });
     }
-    images.moveTo(next);
+    attachments.moveTo(next, computerName || t('common.local'), computers?.takesFiles(next));
     computers?.onPick(next);
   };
   const switchInteraction = (mode: RemoteLaunchInteraction) => {
@@ -398,17 +420,19 @@ export function NewChatSheet({
     adapter: tool ?? null,
     toolId: tool?.id ?? '',
     hasLocation: Boolean(directory),
-    attachmentCount: images.images.length,
+    attachmentCount: attachments.count,
     worktreeChoice: worktree.choice,
     isGitRepo: !worktree.error?.final,
     resumeSession: resume,
     resumeIsRemote: isRemoteHistorySession(resume),
     resumeFollowUpPrompt: text,
   });
-  const imagesRefused = Boolean(resume) && images.images.length > 0;
+  const imagesRefused = Boolean(resume) && attachments.count > 0;
+  const sendsFiles = files.length > 0 && !resume && interaction === 'acp';
+  const filesRefused = sendsFiles && (targetId !== 'local' || fileUpload === false);
   const canStart =
     capabilities.canLaunchNormal && ready && Boolean(hostId) && !submitting && canSubmit && !imagesRefused
-    && !images.processing && problem?.kind !== 'unknown';
+    && !attachments.processing && !filesRefused && attachments.filesReady && problem?.kind !== 'unknown';
 
   /** `basic` leaves out what an older desktop does not know. */
   const start = async (basic = false) => {
@@ -437,9 +461,7 @@ export function NewChatSheet({
           presetId: picked.presetId || null,
           permMode,
           initialPrompt: text,
-          attachments: images.images.map((item) => ({
-            type: 'image', mime_type: item.mimeType, data_base64: item.dataBase64,
-          })),
+          attachments: attachments.forRequest(),
           acpInitialSettings: settings,
           catalogEntry: toolConfig,
         });
@@ -463,16 +485,26 @@ export function NewChatSheet({
       }
       // Written here as well: after a host switch this page is gone and its effects do not run.
       saveLaunchDraft(hostId, { text: '', choice: null });
-      images.clear();
+      attachments.sent();
       launchState.set(host, { starting: false, problem: null, finished: launchState.get(host).finished + 1 });
       onLaunched(result);
     } catch (err) {
       const failure = normalizeCommandError(err);
+      const fileCode = attachmentErrorCode(err);
+      const again = refusedFiles(err);
+      if (again) attachments.markRefused(again);
+      // An earlier start whose answer was lost has used them: there may be a session already.
+      if (fileCode === 'attachment_already_sent') {
+        launchState.set(host, { starting: false, problem: { kind: 'unknown' } });
+        return;
+      }
       launchState.set(host, {
         starting: false,
         problem: !basic && isUnsupportedHostMethodError(err) && hasExtendedLaunchFields(request)
           ? { kind: 'compat' }
-          : launchOutcomeUnknown(failure) ? { kind: 'unknown' } : { kind: 'failed', text: errorText(err) },
+          : launchOutcomeUnknown(failure) ? { kind: 'unknown' } : {
+            kind: 'failed', text: fileCode ? t(`chat.file.problem.${fileCode}`) : errorText(err),
+          },
       });
     }
   };
@@ -620,7 +652,7 @@ export function NewChatSheet({
       id: 'blocker', text: blockerText(blocker)!,
       action:
         blocker.code === 'pty_attachments_unsupported' || blocker.action === 'clear_attachments'
-          ? [t('launch.guard.clearImages'), images.clear]
+          ? [t(files.length ? 'newChat.clearAttachments' : 'launch.guard.clearImages'), attachments.clear]
           : blocker.action === 'switch_to_acp'
             ? [t('launch.guard.switchToAcp'), () => switchInteraction('acp')]
             : blocker.action === 'switch_to_pty'
@@ -634,13 +666,32 @@ export function NewChatSheet({
   if (worktree.error && !worktree.error.final && capabilities.isConnected) {
     notices.push({ id: 'worktree-check', text: worktree.error.text, action: [t('common.retry'), worktree.retry] });
   }
-  if (images.processing) {
-    notices.push({ id: 'images-processing', text: t('newChat.imagesProcessing'), action: [t('common.cancel'), images.cancel] });
+  if (filesRefused) {
+    notices.push({
+      id: 'files-refused', text: t(targetId !== 'local' ? 'newChat.filesRemote' : 'newChat.filesOldHost'),
+      action: [t('newChat.clearFiles'), attachments.clearFiles],
+    });
+  }
+  if (attachments.left) {
+    const { computer, names } = attachments.left;
+    notices.push({
+      id: 'attachments-left', text: t('newChat.attachmentsLeft', { computer, names: attachmentText.names(names) }),
+      tone: 'warning', dismiss: { run: attachments.dismissLeft },
+    });
+  }
+  if (attachments.processing) {
+    notices.push({ id: 'images-processing', text: t('newChat.imagesProcessing'), action: [t('common.cancel'), attachments.cancel] });
   }
   if (imagesRefused && blocker?.code !== 'pty_attachments_unsupported') {
-    notices.push({ id: 'images', text: t('newChat.imagesResume'), action: [t('launch.guard.clearImages'), images.clear] });
+    notices.push({ id: 'images', text: t('newChat.imagesResume'), action: [
+      t(files.length ? 'newChat.clearAttachments' : 'launch.guard.clearImages'), attachments.clear,
+    ] });
   }
-  if (images.error) notices.push({ id: 'attach', text: images.error, tone: 'problem', dismiss: { run: images.dismissError } });
+  if (attachments.issues.length) {
+    notices.push({
+      id: 'attach', text: attachmentText.issues(attachments.issues), tone: 'problem', dismiss: { run: attachments.dismissIssues },
+    });
+  }
   if (dictation.notice) {
     notices.push({ id: 'voice-notice', text: dictation.notice, tone: 'problem', dismiss: { run: clearNotice } });
   }
@@ -664,6 +715,18 @@ export function NewChatSheet({
           : undefined,
     });
   }
+
+  /** With pictures as the only kind there is nothing to choose. */
+  const choosesKind = Boolean(fileUpload) || cameraAvailable();
+  const pick = (input: HTMLInputElement, add: (picked: File[]) => Promise<void>) => {
+    const picked = Array.from(input.files ?? []);
+    input.value = '';
+    if (picked.length) void add(picked);
+  };
+  const attachThen = (input: { current: HTMLInputElement | null }) => () => {
+    setAttachOpen(false);
+    input.current?.click();
+  };
 
   const computer = computerName || t('common.local');
   const where = resume ? extractDirectoryBasename(resume.cwd) : place?.name ?? extractDirectoryBasename(directory);
@@ -716,7 +779,8 @@ export function NewChatSheet({
                 role={notice.tone === 'problem' ? 'alert' : 'status'}
                 data-testid={`new-chat-${notice.id}`}
               >
-                <span>{notice.text}</span>
+                {/* One reason per line when several files were not taken. */}
+                <span style={{ whiteSpace: 'pre-line' }}>{notice.text}</span>
                 {notice.action && (
                   <button
                     type="button"
@@ -757,7 +821,15 @@ export function NewChatSheet({
               </div>
             )}
           </div>
-          <DraftPictures launch images={images.images} disabled={submitting || images.processing} onRemove={images.remove} />
+          <DraftPictures
+            launch
+            images={attachments.images}
+            files={files}
+            disabled={submitting || attachments.processing}
+            onRemove={attachments.removePicture}
+            onRemoveFile={attachments.removeFile}
+            onRetryFile={attachments.retryFile}
+          />
           {computers && hostId && !resume && (
             <div className={styles.computerPick}>
               <span>{t('newChat.computer')}</span>
@@ -766,7 +838,7 @@ export function NewChatSheet({
                 value={hostId}
                 options={computers.options}
                 onChange={pickComputer}
-                disabled={submitting || images.processing}
+                disabled={submitting || attachments.processing}
                 testId="new-chat-computer"
               />
             </div>
@@ -780,20 +852,35 @@ export function NewChatSheet({
                   accept="image/*"
                   multiple
                   hidden
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    event.target.value = '';
-                    if (files.length) void images.add(files);
-                  }}
+                  onChange={(event) => pick(event.target, attachments.addPictures)}
                   data-testid="new-chat-image-input"
                 />
+                <input
+                  ref={cameraRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  hidden
+                  onChange={(event) => pick(event.target, attachments.addPictures)}
+                  data-testid="new-chat-camera-input"
+                />
+                {fileUpload && targetId === 'local' && (
+                  <input
+                    ref={uploadRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(event) => pick(event.target, attachments.addFiles)}
+                    data-testid="new-chat-file-input"
+                  />
+                )}
                 <IconButton
-                  label={t('launch.attachImage')}
-                  onClick={() => fileRef.current?.click()}
-                  disabled={submitting || images.processing}
+                  label={t(choosesKind ? 'chat.add' : 'launch.attachImage')}
+                  onClick={() => (choosesKind ? setAttachOpen(true) : fileRef.current?.click())}
+                  disabled={submitting || attachments.processing}
                   testId="new-chat-attach-image-btn"
                 >
-                  <IconImage size={20} />
+                  {choosesKind ? <IconPlus size={20} /> : <IconImage size={20} />}
                 </IconButton>
               </>
             )}
@@ -921,7 +1008,7 @@ export function NewChatSheet({
               const files = clipboardPictures(event.clipboardData);
               if (!files.length) return;
               event.preventDefault();
-              void images.add(files);
+              void attachments.addPictures(files);
             }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -949,6 +1036,19 @@ export function NewChatSheet({
             }
           }} />
       )}
+      <BottomSheet open={attachOpen} onClose={() => setAttachOpen(false)} title={t('chat.add')} testId="new-chat-attach-sheet">
+        <ListGroup>
+          {cameraAvailable() && (
+            <ListRow title={t('chat.add.photo')} onClick={attachThen(cameraRef)} testId="new-chat-attach-photo" />
+          )}
+          <ListRow title={t('chat.add.image')} onClick={attachThen(fileRef)} testId="new-chat-attach-picture" />
+          {fileUpload && (targetId === 'local' ? (
+            <ListRow title={t('chat.add.upload')} end={t('chat.add.uploadNote')} onClick={attachThen(uploadRef)} testId="new-chat-attach-file" />
+          ) : (
+            <ListRow title={t('chat.add.upload')} note={t('newChat.filesRemote')} wrapNote testId="new-chat-attach-file-unavailable" />
+          ))}
+        </ListGroup>
+      </BottomSheet>
       <PromptSheet
         launch
         connected={capabilities.isConnected}

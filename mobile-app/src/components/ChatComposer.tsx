@@ -9,16 +9,21 @@ import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionSnapshot } from '@cliora/types/
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { formatCompactImageSize } from '../lib/imageAttachmentCompressor';
 import { useComposerPicker } from './chat/useComposerPicker';
-import { clipboardPictures, pictureErrorKey, readPictures, type DraftImage } from '../models/draftPictures';
+import type { DraftFile } from '../models/draftFiles';
+import { clipboardPictures, isPicture, readPictures, type DraftImage } from '../models/draftPictures';
+import { appendToDraft } from '../models/quickReplies';
 import type { CapabilitySet } from '../models/companionModels';
 import type { RemoteAcpAttachment } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
 import { DraftPictures } from './DraftPictures';
 import { PromptSheet } from './chat/PromptSheet';
 import { SessionSettings } from './chat/SettingRow';
+import { useAttachmentText, type AttachmentIssue } from './chat/useAttachmentText';
+import { useQuickReplies } from './chat/useQuickReplies';
 import { useVoiceDictation } from './chat/useVoiceDictation';
 import { IconArrowUp, IconChevronRight, IconMic, IconPlus, IconX } from './Icons';
-import { IconButton, ListGroup, ListRow } from './ui';
+import { Button, IconButton, ListGroup, ListRow } from './ui';
+import { cameraAvailable } from './chat/camera';
 import styles from './ChatComposer.module.css';
 
 type ChatComposerProps = {
@@ -29,6 +34,15 @@ type ChatComposerProps = {
   capabilities: CapabilitySet;
   draftText: string;
   draftImages: readonly DraftImage[];
+  draftFiles: readonly DraftFile[];
+  /** `session`: the computer takes files, but this session runs on another machine. `no`: the computer is too old. */
+  fileSupport: 'yes' | 'session' | 'no';
+  /** Own messages of the loaded part, newest first. */
+  recentMessages: readonly string[];
+  canLoadEarlier: boolean;
+  loadingEarlier: boolean;
+  /** Something else is offered in the place of the short replies. */
+  hideReplies: boolean;
   sending: boolean;
   /** The result of the last send is not known yet. */
   submissionLocked: boolean;
@@ -40,6 +54,11 @@ type ChatComposerProps = {
   onDraftTextChange: (next: string | ((draft: string) => string)) => void;
   onAddImages: (items: DraftImage[]) => void;
   onRemoveImage: (id: string) => void;
+  /** Takes the files that fit beside `pictures` pictures and says what is wrong with the others. */
+  onAddFiles: (files: readonly File[], pictures: number) => { added: number; issues: AttachmentIssue[] };
+  onRemoveFile: (id: string) => void;
+  onRetryFile: (id: string) => void;
+  onLoadEarlier: () => void;
   onSend: (text: string, attachments: RemoteAcpAttachment[]) => Promise<void>;
   onQueueOrSteer: (text: string, attachments: RemoteAcpAttachment[], action?: TurnAction) => Promise<void>;
   onStop: () => Promise<void>;
@@ -49,6 +68,7 @@ type ChatComposerProps = {
   onToast: (message: string) => void;
 };
 
+export const MAX_RECENT_MESSAGES = 20;
 const FORCE_STOP_GRACE_MS = 3000;
 const MAX_INPUT_PX = 132;
 
@@ -60,6 +80,12 @@ export function ChatComposer({
   capabilities,
   draftText,
   draftImages,
+  draftFiles,
+  fileSupport,
+  recentMessages,
+  canLoadEarlier,
+  loadingEarlier,
+  hideReplies,
   sending,
   submissionLocked,
   stoppingSince,
@@ -68,6 +94,10 @@ export function ChatComposer({
   onDraftTextChange,
   onAddImages,
   onRemoveImage,
+  onAddFiles,
+  onRemoveFile,
+  onRetryFile,
+  onLoadEarlier,
   onSend,
   onQueueOrSteer,
   onStop,
@@ -79,6 +109,10 @@ export function ChatComposer({
   const { t } = useMobileI18n();
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+  const uploadRef = useRef<HTMLInputElement | null>(null);
+  const attachmentText = useAttachmentText();
+  const replies = useQuickReplies();
   const composingRef = useRef(false);
 
   const [caret, setCaret] = useState(draftText.length);
@@ -86,7 +120,7 @@ export function ChatComposer({
   caretRef.current = caret;
   const insertion = useRef<{ draft: string; at: number } | null>(null);
   const [composing, setComposing] = useState(false);
-  const [sheet, setSheet] = useState<'add' | 'prompts' | null>(null);
+  const [sheet, setSheet] = useState<'add' | 'prompts' | 'recent' | null>(null);
   const [steerChosen, setSteerChosen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -129,6 +163,17 @@ export function ChatComposer({
     placeCaret(caretAfter, focus);
   }, [onDraftTextChange, placeCaret]);
 
+  /** Fills in a short reply or an earlier message. What is already written stays in front of it. */
+  const append = useCallback((text: string) => {
+    let end = 0;
+    onDraftTextChange((draft) => {
+      const next = appendToDraft(draft, text);
+      end = next.length;
+      return next;
+    });
+    placeCaret(end, true);
+  }, [onDraftTextChange, placeCaret]);
+
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
@@ -165,7 +210,7 @@ export function ChatComposer({
   const pictures = snapshot.agent?.promptCapabilities?.image !== false;
   const batch = useRef<object | null>(null);
   const [reading, setReading] = useState(false);
-  const [imageProblem, setImageProblem] = useState<ReturnType<typeof pictureErrorKey> | null>(null);
+  const [imageProblem, setImageProblem] = useState<string | null>(null);
   const cancelPictures = () => {
     batch.current = null;
     setReading(false);
@@ -175,45 +220,65 @@ export function ChatComposer({
     return () => { batch.current = null; };
   }, [hostId, snapshot.id, pictures, writable]);
 
-  const addPictureFiles = async (picked: readonly File[]) => {
+  /** `beside` is what the same choice added as files, `issues` what was already wrong with it. */
+  const addPictureFiles = async (picked: readonly File[], beside = 0, issues: AttachmentIssue[] = []) => {
     if (!picked.length || batch.current || !writable || sending || submissionLocked) return;
     if (!pictures) {
-      setImageProblem('acp.attachError.capability_unsupported');
+      setImageProblem(t('acp.attachError.capability_unsupported'));
       return;
     }
     const mine = {};
     batch.current = mine;
     setReading(true);
     setImageProblem(null);
-    const result = await readPictures(draftImages, picked, () => batch.current === mine);
+    const result = await readPictures(
+      draftImages, picked, () => batch.current === mine, draftFiles.length + beside,
+    );
     if (!result || batch.current !== mine) return;
     cancelPictures();
-    setImageProblem(result.problem ? pictureErrorKey(result.problem) : null);
+    setImageProblem(attachmentText.issues([
+      ...issues, ...result.refused.map((item) => ({ ...item, kind: 'picture' as const })),
+    ]) || null);
     if (result.added.length) onAddImages(result.added);
     if (result.compressed) onToast(t('chat.imageCompressed', { size: formatCompactImageSize(result.compressed) }));
   };
 
-  const addPictures = async (list: FileList | null) => {
-    const picked = Array.from(list ?? []);
-    if (fileRef.current) fileRef.current.value = '';
+  const addPictures = async (input: HTMLInputElement) => {
+    const picked = Array.from(input.files ?? []);
+    input.value = '';
     await addPictureFiles(picked);
+  };
+
+  /** A picture that was picked as a file is still shown to the agent as one. */
+  const addFiles = async (input: HTMLInputElement) => {
+    const picked = Array.from(input.files ?? []);
+    input.value = '';
+    if (!picked.length || batch.current || !writable || sending || submissionLocked) return;
+    const images = pictures ? picked.filter(isPicture) : [];
+    const { added, issues } = onAddFiles(picked.filter((file) => !images.includes(file)), draftImages.length);
+    setImageProblem(attachmentText.issues(issues) || null);
+    if (images.length) await addPictureFiles(images, added, issues);
   };
 
   /* ---------- Send and stop ---------- */
 
   const steerable = runningAlternative(snapshot, writable) === 'guide';
   const steer = steerable && steerChosen;
-  const hasContent = draftText.trim().length > 0 || draftImages.length > 0;
+  const hasContent = draftText.trim().length > 0 || draftImages.length > 0 || draftFiles.length > 0;
   const unsupported = !pictures && draftImages.length > 0;
-  const canSend = writable && hasContent && !sending && !submissionLocked && !reading && !unsupported;
+  const canSend = writable && hasContent && !sending && !submissionLocked && !reading && !unsupported
+    && draftFiles.every((file) => file.state === 'ready');
 
   const send = async () => {
     if (!canSend || batch.current) return;
-    const attachments = draftImages.map((image) => ({
-      type: 'image' as const,
-      mime_type: image.mimeType,
-      data_base64: image.dataBase64,
-    }));
+    const attachments: RemoteAcpAttachment[] = [
+      ...draftImages.map((image) => ({
+        type: 'image' as const,
+        mime_type: image.mimeType,
+        data_base64: image.dataBase64,
+      })),
+      ...draftFiles.map((file) => ({ type: 'uploaded' as const, upload_id: file.id })),
+    ];
     if (!turnActive) return onSend(draftText, attachments);
     const action = steer
       ? turnAction(snapshot, writable, 'guide', snapshot.foreground?.actionTurnId, false) ?? undefined
@@ -248,9 +313,11 @@ export function ChatComposer({
   const queued = snapshot.queue?.items?.length ?? 0;
   const modeChoice = turnActive && hasContent && steerable;
   const queueSummary = t(snapshot.queue?.paused ? 'chat.queuedPaused' : 'chat.queued', { count: queued });
-  const visibleSuggestions = !turnActive && writable && !sending && !submissionLocked && !reading && !hasContent
-    ? (snapshot.suggestions ?? [])
-    : [];
+  const offerReplies = !turnActive && writable && !sending && !submissionLocked && !reading && !hasContent
+    && !hideReplies && !voice.listening;
+  const visibleSuggestions = offerReplies ? (snapshot.suggestions ?? []) : [];
+  const visibleReplies = offerReplies && replies.enabled ? replies.items : [];
+  const canAttach = !reading && !sending && !submissionLocked;
   const placeholder = !capabilities.isConnected ? t('chat.composerOffline') : t('chat.composerPlaceholder');
   const stopButton = (
     <button
@@ -270,11 +337,11 @@ export function ChatComposer({
     <div className={styles.wrap} data-testid="chat-composer">
       {picker.panel}
       <div className={styles.extras}>
-        {visibleSuggestions.length > 0 && (
+        {visibleSuggestions.length + visibleReplies.length > 0 && (
           <div
             className={styles.suggestions}
             role="group"
-            aria-label={t('chat.suggestionsLabel')}
+            aria-label={t(visibleSuggestions.length > 0 ? 'chat.suggestionsLabel' : 'chat.quickReplies')}
             data-swipe-back-ignore="true"
             data-testid="composer-suggestions"
           >
@@ -283,10 +350,21 @@ export function ChatComposer({
                 key={`${index}:${suggestion.label}`}
                 type="button"
                 className={styles.suggestionChip}
-                onClick={() => setDraft(suggestion.prompt, suggestion.prompt.length, true)}
+                onClick={() => append(suggestion.prompt)}
                 data-testid={`composer-suggestion-${index}`}
               >
                 {visibleControls(suggestion.label)}
+              </button>
+            ))}
+            {visibleReplies.map((reply, index) => (
+              <button
+                key={`reply:${index}:${reply}`}
+                type="button"
+                className={styles.suggestionChip}
+                onClick={() => append(reply)}
+                data-testid={`quick-reply-${index}`}
+              >
+                {visibleControls(reply)}
               </button>
             ))}
           </div>
@@ -317,7 +395,7 @@ export function ChatComposer({
           </div>
         ) : (imageProblem || unsupported) && (
           <div className={`${styles.state} ${styles.problem}`} role="alert" data-testid="composer-image-problem">
-            <span>{t(imageProblem ?? 'acp.attachError.capability_unsupported')}</span>
+            <span>{imageProblem ?? t('acp.attachError.capability_unsupported')}</span>
             {!unsupported && (
               <IconButton label={t('common.close')} onClick={() => setImageProblem(null)}><IconX size={16} /></IconButton>
             )}
@@ -348,10 +426,20 @@ export function ChatComposer({
         </div>
       )}
       <div className={styles.box}>
-        <DraftPictures images={draftImages} disabled={reading || sending || submissionLocked} onRemove={id => {
-          setImageProblem(null);
-          onRemoveImage(id);
-        }} />
+        <DraftPictures
+          images={draftImages}
+          files={draftFiles}
+          disabled={reading || sending || submissionLocked}
+          onRemove={id => {
+            setImageProblem(null);
+            onRemoveImage(id);
+          }}
+          onRemoveFile={id => {
+            setImageProblem(null);
+            onRemoveFile(id);
+          }}
+          onRetryFile={onRetryFile}
+        />
         <div className={styles.line}>
           <IconButton label={t('chat.add')} disabled={!writable} onClick={() => {
             const at = inputRef.current?.selectionStart ?? caretRef.current;
@@ -401,8 +489,13 @@ export function ChatComposer({
               if (picker.keyDown(event)) return;
               if (event.key === 'Tab' && !event.shiftKey && visibleSuggestions.length > 0) {
                 event.preventDefault();
-                const first = visibleSuggestions[0].prompt;
-                setDraft(first, first.length, true);
+                append(visibleSuggestions[0].prompt);
+                return;
+              }
+              if (event.key === 'ArrowUp' && !draftText && recentMessages.length > 0
+                && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                event.preventDefault();
+                append(recentMessages[0]);
                 return;
               }
               if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -439,12 +532,41 @@ export function ChatComposer({
         accept="image/*"
         multiple
         hidden
-        onChange={(event) => void addPictures(event.target.files)}
+        onChange={(event) => void addPictures(event.target)}
         data-testid="composer-image-input"
       />
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        onChange={(event) => void addPictures(event.target)}
+        data-testid="composer-camera-input"
+      />
+      {fileSupport === 'yes' && (
+        <input
+          ref={uploadRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => void addFiles(event.target)}
+          data-testid="composer-file-input"
+        />
+      )}
       <BottomSheet open={sheet === 'add'} onClose={() => setSheet(null)} title={t('chat.add')} testId="composer-add-sheet">
         <ListGroup>
-          {pictures && !reading && !sending && !submissionLocked && <ListRow title={t('chat.add.image')} onClick={addThen(() => fileRef.current?.click())} testId="composer-attach-btn" />}
+          {canAttach && pictures && cameraAvailable() && (
+            <ListRow title={t('chat.add.photo')} onClick={addThen(() => cameraRef.current?.click())} testId="composer-photo-btn" />
+          )}
+          {canAttach && pictures && <ListRow title={t('chat.add.image')} onClick={addThen(() => fileRef.current?.click())} testId="composer-attach-btn" />}
+          {canAttach && fileSupport === 'yes' && (
+            <ListRow title={t('chat.add.upload')} end={t('chat.add.uploadNote')} onClick={addThen(() => uploadRef.current?.click())} testId="composer-upload-btn" />
+          )}
+          {canAttach && fileSupport === 'session' && (
+            <ListRow title={t('chat.add.upload')} note={t('chat.add.uploadLocalOnly')} wrapNote testId="composer-upload-unavailable" />
+          )}
+          <ListRow title={t('chat.add.recent')} onClick={() => setSheet('recent')} testId="composer-recent-btn" />
           <ListRow title={t('chat.add.prompt')} onClick={() => setSheet('prompts')} testId="composer-prompts-btn" />
           {(snapshot.commands?.length ?? 0) > 0 && (
             <ListRow title={t('chat.add.command')} end="/" onClick={addThen(() => picker.show('slash'))} testId="composer-command-btn" />
@@ -466,6 +588,25 @@ export function ChatComposer({
           )}
         </ListGroup>
         <SessionSettings settings={settings} disabled={!capabilities.canControl} onChange={onChangeSetting} />
+      </BottomSheet>
+      <BottomSheet open={sheet === 'recent'} onClose={() => setSheet(null)} title={t('chat.add.recent')} testId="composer-recent-sheet">
+        {recentMessages.length > 0 ? (
+          <ListGroup>
+            {recentMessages.map((message, index) => (
+              <ListRow
+                key={`${index}:${message.slice(0, 40)}`}
+                title={visibleControls(message)}
+                onClick={addThen(() => append(message))}
+                testId={`recent-message-${index}`}
+              />
+            ))}
+          </ListGroup>
+        ) : <p className={styles.state}>{t('chat.recentEmpty')}</p>}
+        {canLoadEarlier && recentMessages.length < MAX_RECENT_MESSAGES && (
+          <Button block disabled={loadingEarlier} onClick={onLoadEarlier} data-testid="recent-load-earlier">
+            {t(loadingEarlier ? 'common.loading' : 'chat.loadEarlier')}
+          </Button>
+        )}
       </BottomSheet>
       <PromptSheet
         open={sheet === 'prompts'}

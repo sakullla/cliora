@@ -21,6 +21,7 @@ import type {
   MobileStorageStatus,
   OfflineOverviewCache,
   OverviewSnapshotPayload,
+  BackupPreferences,
   ProfileBackupExportResult,
   ProfileBackupImportResult,
 } from '../../types/companion.ts';
@@ -465,7 +466,7 @@ export class WebMobileStore {
     };
   }
 
-  exportProfileBackup(passphrase: string): ProfileBackupExportResult {
+  exportProfileBackup(passphrase: string, preferences?: BackupPreferences | null): ProfileBackupExportResult {
     const device = this.ensureDeviceIdentityRecord();
     const index = this.loadHostsIndex();
     const exportedAt = unixNowSecs();
@@ -496,6 +497,7 @@ export class WebMobileStore {
       },
       ...(index.activeHostId ? { active_host_id: index.activeHostId } : {}),
       hosts,
+      ...(preferences ? { preferences } : {}),
     };
 
     const payload = encryptProfileBackupBytes(utf8ToBytes(JSON.stringify(plaintext)), passphrase);
@@ -519,6 +521,7 @@ export class WebMobileStore {
       };
       active_host_id?: unknown;
       hosts?: unknown[];
+      preferences?: unknown;
     };
     try {
       parsed = JSON.parse(bytesToUtf8(decrypted)) as typeof parsed;
@@ -652,6 +655,8 @@ export class WebMobileStore {
       identity: this.deviceIdentitySummary(),
       hosts: this.listHosts(),
       importedHostCount: hostIds.length,
+      ...(parsed.preferences && typeof parsed.preferences === 'object'
+        ? { preferences: parsed.preferences as BackupPreferences } : {}),
     };
   }
 }

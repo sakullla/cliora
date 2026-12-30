@@ -8,6 +8,13 @@
   padding: var(--space-3) var(--space-4) var(--space-6);
 }
 
+/* Selected text is what was said, without the words of the controls around it. */
+.timeline button,
+.timeline :global([data-no-select]) {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .earlier {
   align-self: center;
   min-height: var(--touch-min);

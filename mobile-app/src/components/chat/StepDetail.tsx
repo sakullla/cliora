@@ -30,7 +30,16 @@ type StepDetailProps = {
   onToast: (message: string) => void;
 };
 
-export function StepDetail({
+/** The text of a step can be selected and quoted like a reply. */
+export function StepDetail(props: StepDetailProps) {
+  return (
+    <div className={styles.selectable} data-selection-area="step" data-quotable>
+      <StepContent {...props} />
+    </div>
+  );
+}
+
+function StepContent({
   step,
   hostId,
   snapshot,

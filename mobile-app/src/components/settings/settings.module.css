@@ -279,3 +279,21 @@ textarea.field {
 .hidden {
   display: none;
 }
+
+.replyRow {
+  display: flex;
+  align-items: center;
+}
+
+.replyRow > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.field.replyField {
+  font-family: inherit;
+}
+
+.addReply {
+  margin-top: var(--space-4);
+}

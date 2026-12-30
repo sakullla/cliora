@@ -15,7 +15,7 @@ import type {
   ProfileBackupImportResult,
 } from '../types/companion';
 import { InstallEntry } from './InstallEntry';
-import { IconComputer, IconContrast, IconLanguage, IconNotification, IconPhone } from './Icons';
+import { IconComputer, IconContrast, IconLanguage, IconEdit, IconNotification, IconPhone } from './Icons';
 import { useMobileTheme } from './MobileThemeProvider';
 import { AppearancePage } from './settings/AppearancePage';
 import { ChoicePage } from './settings/ChoicePage';
@@ -23,6 +23,8 @@ import { DevicePage } from './settings/DevicePage';
 import { HostPage } from './settings/HostPage';
 import { HostsPage } from './settings/HostsPage';
 import { NotificationsPage } from './settings/NotificationsPage';
+import { QuickRepliesPage } from './settings/QuickRepliesPage';
+import { useQuickReplies } from './chat/useQuickReplies';
 import styles from './settings/settings.module.css';
 import { ListGroup, ListRow, Page, PageHeader } from './ui';
 
@@ -63,6 +65,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
   const { at, onOpenPage, hosts, activeHostId, connectionStatus, connectionStatusByHost, identity, onBack } = props;
   const { t, locale, setLocale } = useMobileI18n();
   const { themePreference, setThemePreference } = useMobileTheme();
+  const quickReplies = useQuickReplies();
   const [permission, setPermission] = useState<NotificationPermission | null>(null);
   const [storage, setStorage] = useState<MobileStorageStatus | null>(null);
 
@@ -156,6 +159,8 @@ export function SettingsScreen(props: SettingsScreenProps) {
             testId="settings-lang"
           />
         );
+      case 'quickReplies':
+        return <QuickRepliesPage onBack={onBack} />;
       case 'device':
         return <DevicePage {...props} storageRisk={storageRisk} />;
       default: {
@@ -197,6 +202,13 @@ export function SettingsScreen(props: SettingsScreenProps) {
                 end={LANGUAGES[locale]}
                 onClick={() => onOpenPage({ page: 'language' })}
                 testId="settings-open-language"
+              />
+              <ListRow
+                icon={<IconEdit size={21} />}
+                title={t('settings.quickReplies')}
+                end={quickReplies.enabled ? quickReplies.items.length : t('settings.off')}
+                onClick={() => onOpenPage({ page: 'quickReplies' })}
+                testId="settings-open-quick-replies"
               />
             </ListGroup>
             <ListGroup inset rowsClassName={styles.settingRows}>

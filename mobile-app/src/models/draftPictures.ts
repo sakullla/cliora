@@ -23,39 +23,47 @@ export function clipboardPictures(data: DataTransfer) {
     .filter((file): file is File => file !== null);
 }
 
-/** Share validation and the encoded budget between new chats and replies. Decode one photo at a time. */
-export async function readPictures(before: readonly DraftImage[], files: readonly File[], current: () => boolean) {
+/** Formats that are sent as pictures. Everything else that is picked as a file is sent as one. */
+export const isPicture = (file: File) => SUPPORTED_IMAGE_MIME_TYPES.has(file.type.toLowerCase());
+
+/**
+ * Share validation and the encoded budget between new chats and replies. Decode one photo at a time. `others` counts
+ * the files of the same draft. What is refused is named with its reason.
+ */
+export async function readPictures(
+  before: readonly DraftImage[], files: readonly File[], current: () => boolean, others = 0,
+) {
   const added: DraftImage[] = [];
-  let problem: ImageProblem | null = null;
+  const refused: Array<{ name: string; problem: ImageProblem }> = [];
   let encoded = before.reduce((sum, item) => sum + item.dataBase64.length, 0);
   let compressed = 0;
   for (const file of files) {
     if (!current()) return null;
     // Safari can turn HEIC into a JPEG. The size limit applies to the outgoing file after compression.
-    if (before.length + added.length >= MAX_IMAGE_ATTACHMENTS) {
-      problem = 'too_many';
-      break;
+    const refuse = (problem: ImageProblem) => refused.push({ name: file.name, problem });
+    const count = before.length + others + added.length;
+    if (count >= MAX_IMAGE_ATTACHMENTS) {
+      refuse('too_many');
+      continue;
     }
     if (!SUPPORTED_IMAGE_MIME_TYPES.has(file.type.toLowerCase()) && !isHeicImageFile(file)) {
-      problem = 'unsupported_mime';
+      refuse('unsupported_mime');
       continue;
     }
     if (!file.size) {
-      problem = 'read_failed';
+      refuse('read_failed');
       continue;
     }
     const image = await processImageAttachmentFile(file, encoded)
       .catch(() => ({ ok: false, code: 'read_failed' } as const));
     if (!current()) return null;
     if (!image.ok) {
-      problem = image.code;
+      refuse(image.code);
       continue;
     }
-    const ready = validateImageAttachment(
-      { mimeType: image.mimeType, size: image.compressedSize }, before.length + added.length,
-    );
+    const ready = validateImageAttachment({ mimeType: image.mimeType, size: image.compressedSize }, count);
     if (!ready.ok) {
-      problem = ready.code;
+      refuse(ready.code);
       continue;
     }
     encoded += image.dataBase64.length;
@@ -68,5 +76,5 @@ export async function readPictures(before: readonly DraftImage[], files: readonl
       size: image.compressedSize,
     });
   }
-  return { added, problem, compressed };
+  return { added, refused, compressed };
 }

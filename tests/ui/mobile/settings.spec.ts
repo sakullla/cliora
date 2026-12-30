@@ -1148,3 +1148,118 @@ test('a browser that never ends push does not keep the phone switch waiting', as
   await expect(device).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('mobile-toast')).toContainText('浏览器没有回应');
 });
+
+test('short replies are edited, sorted, limited to twelve and turned off, and stay after a restart', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  await openSettings(page);
+  await expect(page.getByTestId('settings-open-quick-replies')).toContainText('3');
+  await page.getByTestId('settings-open-quick-replies').click();
+  const rows = page.locator('[data-testid^="quick-reply-edit-"]');
+  const field = page.getByTestId('quick-reply-input');
+  await expect(rows).toHaveText(['继续', '运行测试', '解释一下改动']);
+  await expect(page.getByTestId('settings-screen')).toContainText('不要保存密码或密钥');
+  await page.getByTestId('quick-reply-down-0').click();
+  await expect(rows).toHaveText(['运行测试', '继续', '解释一下改动']);
+  await rows.nth(2).click();
+  await page.getByTestId('quick-reply-delete').click();
+  await rows.nth(0).click();
+  await field.fill('  跑一遍测试  ');
+  await page.getByTestId('quick-reply-save').click();
+  await expect(rows).toHaveText(['跑一遍测试', '继续']);
+  const add = page.getByTestId('quick-reply-add');
+  await add.click();
+  await field.fill('   ');
+  await expect(page.getByTestId('quick-reply-save')).toBeDisabled();
+  for (let i = 3; i <= 12; i += 1) {
+    if (i > 3) await add.click();
+    await field.fill(`Reply ${i}`);
+    await page.getByTestId('quick-reply-save').click();
+    await expect(rows).toHaveCount(i);
+  }
+  await expect(add).toBeDisabled();
+  await assertNoHorizontalOverflow(page, 'quick replies');
+  await page.reload();
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.locator('[data-testid^="quick-reply-"]')).toHaveCount(12);
+  await page.goBack();
+  await openSettings(page, 'settings-open-quick-replies', 'quick-replies-toggle');
+  await back(page);
+  await expect(page.getByTestId('settings-open-quick-replies')).toContainText('已关闭');
+  await back(page);
+  await page.getByTestId('conversation-row-acp-main').click();
+  await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+  await expect(page.getByTestId('composer-suggestions')).toHaveCount(0);
+});
+
+test('a backup brings the short replies back, and the native shell is given the same ones', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: (text: string) => { (window as any).copied = text; return Promise.resolve(); },
+    } });
+  });
+  await openPairedPwa(page);
+  const kept = JSON.stringify({ enabled: true, items: ['Ship it', '继续'] });
+  await page.evaluate((value) => localStorage.setItem('cliora.mobile.quickReplies', value), kept);
+  await page.reload();
+  await openSettings(page, 'settings-open-device', 'settings-backup-export');
+  await page.getByTestId('backup-passphrase-input').fill('StrongPass#2026');
+  await page.getByTestId('backup-export-btn').click();
+  await page.getByTestId('backup-copy-btn').click();
+  const exported: string = await page.evaluate(() => (window as any).copied);
+  expect(exported).not.toContain('Ship it');
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await openSettings(page, 'settings-open-device', 'settings-backup-restore');
+  await page.getByTestId('backup-import-input').fill(exported);
+  await page.getByTestId('backup-passphrase-input').fill('StrongPass#2026');
+  await page.getByTestId('backup-import-btn').click();
+  await expect(page.getByTestId('backup-restore-sheet')).toHaveCount(0);
+  await back(page);
+  await page.getByTestId('settings-open-quick-replies').click();
+  await expect(page.locator('[data-testid^="quick-reply-edit-"]')).toHaveText(['Ship it', '继续']);
+});
+
+for (const [name, preferences, expected] of [
+  ['with replies', { quickReplies: { enabled: true, items: ['From the backup'] } }, ['From the backup']],
+  ['of an earlier version', undefined, ['Mine']],
+] as const) {
+  test(`the native shell passes the short replies through: a backup ${name}`, async ({ page }) => {
+    await installBridge(page, { pendingMode: 'none' });
+    await page.addInitScript((restored) => {
+      localStorage.setItem('cliora.mobile.quickReplies', JSON.stringify({ enabled: true, items: ['Mine'] }));
+      const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+      const invoke = bridge.invoke;
+      bridge.invoke = async (cmd: string, args: any) => {
+        if (cmd === 'mobile_export_profile_backup') {
+          (window as any).exportedWith = args;
+          return { format: 'cliora-mobile-backup-v1', payload: '{}', hostCount: 1, exportedAt: 1 };
+        }
+        if (cmd === 'mobile_import_profile_backup') {
+          return {
+            identity: await invoke('mobile_get_device_identity', {}), hosts: await invoke('mobile_list_hosts', {}),
+            importedHostCount: 1, ...(restored ? { preferences: restored } : {}),
+          };
+        }
+        return invoke(cmd, args);
+      };
+    }, preferences);
+    await page.goto(baseUrl);
+    await openSettings(page, 'settings-open-device', 'settings-backup-export');
+    await page.getByTestId('backup-passphrase-input').fill('StrongPass#2026');
+    await page.getByTestId('backup-export-btn').click();
+    await expect(page.getByTestId('backup-export-done')).toBeVisible();
+    expect(await page.evaluate(() => (window as any).exportedWith)).toEqual({
+      passphrase: 'StrongPass#2026', preferences: { quickReplies: { enabled: true, items: ['Mine'] } },
+    });
+    await closeSheet(page, 'backup-export-sheet');
+    await page.getByTestId('settings-backup-restore').click();
+    await page.getByTestId('backup-import-input').fill('{}');
+    await page.getByTestId('backup-passphrase-input').fill('StrongPass#2026');
+    await page.getByTestId('backup-import-btn').click();
+    await expect(page.getByTestId('backup-restore-sheet')).toHaveCount(0);
+    await back(page);
+    await page.getByTestId('settings-open-quick-replies').click();
+    await expect(page.locator('[data-testid^="quick-reply-edit-"]')).toHaveText([...expected]);
+  });
+}

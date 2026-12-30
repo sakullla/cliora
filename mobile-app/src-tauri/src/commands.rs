@@ -503,11 +503,13 @@ pub async fn mobile_apply_discovered_host_route(
 pub fn mobile_export_profile_backup(
     state: State<'_, MobileAppState>,
     passphrase: String,
+    preferences: Option<serde_json::Value>,
 ) -> Result<ProfileBackupExportResult, CommandError> {
     state
         .manager
-        .export_profile_backup(&passphrase)
-        .map_err(Into::into)
+        .store()
+        .export_profile_backup_with(&passphrase, preferences)
+        .map_err(|err| ClientError::Store(err).into())
 }
 
 #[tauri::command]

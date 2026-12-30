@@ -9,6 +9,7 @@ import {
   setOfflineSessionCacheEnabled,
   subscribeOfflineSessionCache,
 } from '../../lib/offlineSessionCache';
+import { parseQuickReplies, quickReplies } from '../../models/quickReplies';
 import type { ProfileBackupExportResult } from '../../types/companion';
 import { BottomSheet } from '../BottomSheet';
 import { copyTextToClipboard } from '../clipboard';
@@ -140,6 +141,9 @@ export function DevicePage({
       >
         <RestoreForm
           onRestored={async (result) => {
+            // A backup of an earlier version has none, and those of this phone stay.
+            const replies = parseQuickReplies(result.preferences?.quickReplies);
+            if (replies) quickReplies.set(replies);
             await onBackupImported?.(result);
             setSheet(null);
             onToast(t('settings.backupImported', { count: result.importedHostCount }));
@@ -183,7 +187,7 @@ function ExportForm({ onToast }: { onToast: (message: string) => void }) {
     if (passphrase.trim().length < MIN_PASSPHRASE) return setError(t('settings.backupPassphraseTooShort'));
     setBusy(true);
     try {
-      setBackup(await mobileApi.exportProfileBackup(passphrase));
+      setBackup(await mobileApi.exportProfileBackup(passphrase, { quickReplies: quickReplies.read() }));
     } catch (err) {
       setError(errorText(err));
     } finally {

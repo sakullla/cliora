@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isUnclosedMermaidFence, MAX_MATH_SOURCE_LENGTH, type KatexRenderFn } from '@cliora/lib/mathGuard';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { highlightCodeAsync, type HighlightRun } from '../lib/codeHighlight';
@@ -11,6 +11,7 @@ import {
 } from '../models/companionModels';
 import { copyTextToClipboard } from './clipboard';
 import { MermaidBlock } from './chat/MermaidBlock';
+import { whenUnselected } from './chat/useTextSelection';
 import { IconCheck, IconCopy, IconWrapText } from './Icons';
 import styles from './MarkdownProse.module.css';
 
@@ -160,17 +161,21 @@ function CodeBlock({
     [code],
   );
 
+  const preRef = useRef<HTMLPreElement | null>(null);
   useEffect(() => {
     if (!language || !code) {
       setHighlighted(null);
       return;
     }
     let cancelled = false;
+    let stopWaiting = () => {};
     void highlightCodeAsync(code, language).then((runs) => {
-      if (!cancelled) setHighlighted({ code, language, runs });
+      // The colors replace the text nodes, which would end a selection in them.
+      if (!cancelled) stopWaiting = whenUnselected(preRef.current, () => setHighlighted({ code, language, runs }));
     });
     return () => {
       cancelled = true;
+      stopWaiting();
     };
   }, [code, language]);
 
@@ -197,7 +202,7 @@ function CodeBlock({
     <div className={styles.codeBlock} data-swipe-back-ignore="true">
       {hasHeader ? (
         <div className={styles.codeHead}>
-          <span className={styles.codeLangLabel}>{language}</span>
+          <span className={styles.codeLangLabel} data-no-select>{language}</span>
           <div className={styles.codeActions}>
             {canWrap && (
               <button
@@ -233,6 +238,7 @@ function CodeBlock({
         </button>
       )}
       <pre
+        ref={preRef}
         className={`${styles.codePre} ${hasHeader ? styles.codePreWithHead : ''} ${wrapped ? styles.codePreWrap : ''}`}
         data-wrapped={wrapped || undefined}
       >

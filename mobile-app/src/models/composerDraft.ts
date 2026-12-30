@@ -1,3 +1,4 @@
+import type { DraftFile } from './draftFiles';
 import type { DraftImage } from './draftPictures';
 import type { AcpSessionSnapshot } from '../types/companion';
 import {
@@ -10,7 +11,6 @@ import {
 
 export const MOBILE_DRAFT_STATE_PREFIX = 'cliora.mobile.draftState.';
 
-type DraftFile = { id: string; name: string; path: string };
 type Submission = {
   text: string;
   fromQueuePanel: boolean;
@@ -152,7 +152,7 @@ export function purgeHostComposerDrafts(
   return removed;
 }
 
-// Keep image bytes and file paths in memory across session remounts. Persist
+// Keep image bytes and files in memory across session remounts. Persist
 // only opaque attachment IDs so a process restart cannot send a partial draft.
 function createComposerDraft(host: string, session: string) {
   const key = MOBILE_DRAFT_STATE_PREFIX + JSON.stringify([host, session]);
@@ -212,7 +212,8 @@ function createComposerDraft(host: string, session: string) {
     clear: () => update({ ...empty, sending: false, submission: undefined }),
     begin(snapshot: AcpSessionSnapshot, fromQueuePanel = false, directReview?: string) {
       if (draft.submission || (!fromQueuePanel && !directReview &&
-        (draft.missing.length || draft.images.some(item => !item.dataBase64)))) return;
+        (draft.missing.length || draft.images.some(item => !item.dataBase64)
+          || draft.files.some(file => ['waiting', 'uploading', 'failed'].includes(file.state))))) return;
       const text = directReview ?? (fromQueuePanel ? draft.queueText : draft.text);
       const submission: Submission = {
         text, fromQueuePanel,

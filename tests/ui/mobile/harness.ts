@@ -71,6 +71,8 @@ export type HarnessOptions = {
   hostBPending?: boolean;
   /** Conversations of hostB with their own names. Without it hostB answers like hostA. */
   hostBSessions?: number;
+  /** The desktop sends this many items of a conversation at a time; earlier ones have to be asked for. */
+  historyPage?: number;
   /** Fields of the main session snapshot, for example `plans` or `plan`. */
   snapshot?: Record<string, unknown>;
   /** Items after the built-in timeline of the main session. */
@@ -1367,14 +1369,13 @@ export function createHarness(opts: HarnessOptions) {
                     });
                   }
                 }
+                const total = session.timeline.length;
+                const end = params.before_seq ? params.before_seq - 1 : total;
+                const from = opts.historyPage ? Math.max(0, end - opts.historyPage) : 0;
+                session.timeline = session.timeline.slice(from, end);
                 return {
                   kind: 'acp_snapshot',
-                  payload: {
-                    session,
-                    has_more_history: false,
-                    oldest_seq: 1,
-                    total_items: session.timeline.length,
-                  },
+                  payload: { session, has_more_history: from > 0, oldest_seq: from + 1, total_items: total },
                 };
               }
               case 'acp_respond_permission': {

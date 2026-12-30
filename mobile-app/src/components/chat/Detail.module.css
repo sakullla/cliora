@@ -167,3 +167,9 @@
 .entry + .entry {
   margin-top: var(--space-4);
 }
+
+.selectable button,
+.selectable :global([data-no-select]) {
+  user-select: none;
+  -webkit-user-select: none;
+}

@@ -403,7 +403,12 @@ export type ProfileBackupImportResult = {
   identity: DeviceIdentitySummary;
   hosts: HostListResponse;
   importedHostCount: number;
+  /** As they were exported and not checked. Missing in a backup of an earlier version. */
+  preferences?: BackupPreferences | null;
 };
+
+/** Settings of this phone inside a backup. Both runtimes only pass them on; an earlier version ignores them. */
+export type BackupPreferences = { quickReplies?: unknown };
 
 /** Mirrors `mobile-app/src-tauri/src/storage.rs::MobileStorageStatus`. */
 export type MobileStorageStatus = {

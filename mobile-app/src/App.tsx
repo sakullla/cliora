@@ -1942,6 +1942,11 @@ function CompanionAppInner() {
     const features = featuresByHost[hostId];
     return features ? hostSupports({ features }, 'reply_marker') : readState.knowsMarkers(hostId);
   }, [featuresByHost]);
+  /** Undefined until the computer answered. */
+  const takesFiles = (hostId: string | null) => {
+    const features = hostId ? featuresByHost[hostId] : undefined;
+    return features && hostSupports({ features }, 'attachment_upload');
+  };
   const unreadOn = useCallback((hostId: string) => {
     if (!tellsNews(hostId)) return undefined;
     const unread = readState.unreadOf(hostId);
@@ -2540,7 +2545,9 @@ function CompanionAppInner() {
                     : t('home.switchOffline'),
                 })),
                 onPick: (hostId) => void handleSelectHost(hostId),
+                takesFiles,
               } : null}
+              fileUpload={takesFiles(activeHostId)}
               catalog={launchCatalog}
               capabilities={capabilities}
               initialResume={route.screen === 'newChat' ? route.resume : null}
@@ -2591,6 +2598,7 @@ function CompanionAppInner() {
                 nextPending={nextPending}
                 onOpenNextPending={(row) => void handleOpenRow(row)}
                 offlineCacheAt={offlineCacheAt}
+                fileUpload={takesFiles(activeHostId) === true}
                 onLoadEarlierHistory={loadEarlierHistory}
                 onRefreshSnapshot={refreshAcpSnapshot}
                 onApplySnapshot={(updated) => {

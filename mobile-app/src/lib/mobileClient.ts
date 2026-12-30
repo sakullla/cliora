@@ -21,6 +21,7 @@ import type {
   AcpWorktreeFileDiff,
   ActionAckPayload,
   AttentionItem,
+  BackupPreferences,
   BatchPermissionDecision,
   CommandError,
   CompanionEvent,
@@ -754,9 +755,10 @@ export const mobileApi = {
       wsUrl,
     }),
 
-  exportProfileBackup: (passphrase: string) =>
+  exportProfileBackup: (passphrase: string, preferences?: BackupPreferences) =>
     callNative<ProfileBackupExportResult>('mobile_export_profile_backup', {
       passphrase,
+      ...(preferences ? { preferences } : {}),
     }),
 
   importProfileBackup: (payload: string, passphrase: string) =>

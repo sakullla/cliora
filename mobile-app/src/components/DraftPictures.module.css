@@ -74,7 +74,53 @@
 .remove:disabled { opacity: 0.45; }
 .remove:active:not(:disabled) { color: var(--danger); background: var(--row-hover); }
 
+.file {
+  flex: 1;
+  min-width: 0;
+  max-width: 220px;
+  min-height: 52px;
+  display: grid;
+  align-content: center;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+.item:only-child .file { max-width: none; }
+
+.fileName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+
+.fileProblem {
+  min-width: 140px;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
+
+.progress {
+  height: 3px;
+  margin-top: var(--space-1);
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+}
+
+.progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width var(--fast) var(--ease);
+}
+
 @container conversation (max-height: 520px) {
+  .file { min-height: var(--touch-min); }
   .list { padding-top: var(--space-1); }
   .preview img {
     width: var(--touch-min);

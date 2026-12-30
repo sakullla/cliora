@@ -89,8 +89,8 @@ export const launchZh = {
   'newChat.searchHistory': '搜索历史会话',
   'newChat.noHistory': '没有可以继续的历史会话',
   'newChat.listening': '正在听写…',
-  'newChat.imagesTerminal': '终端不支持图片。',
-  'newChat.imagesResume': '继续历史会话时不能附带图片。',
+  'newChat.imagesTerminal': '终端不支持图片和文件。',
+  'newChat.imagesResume': '继续历史会话时不能附带图片和文件。',
   'newChat.outcomeUnknown': '电脑没有回应，会话可能已经启动。请先查看会话列表，再决定是否重试。',
   'newChat.lookForSession': '查看会话',
   'newChat.startedElsewhere': '会话已启动',
@@ -108,6 +108,11 @@ export const launchZh = {
   'newChat.target': '在 {{computer}} 上启动',
   'newChat.computer': '启动电脑',
   'newChat.draftLength': '{{count}} 字符',
+  'newChat.clearAttachments': '移除附件',
+  'newChat.clearFiles': '移除文件',
+  'newChat.filesRemote': 'SSH 主机上的会话不支持文件。',
+  'newChat.filesOldHost': '电脑上的 Cliora 版本不支持接收文件，请升级，或移除文件后启动。',
+  'newChat.attachmentsLeft': '以下附件放不下，仍在 {{computer}} 的草稿中：{{names}}',
 } as const;
 
 export const launchEn: Record<keyof typeof launchZh, string> = {
@@ -199,8 +204,8 @@ export const launchEn: Record<keyof typeof launchZh, string> = {
   'newChat.searchHistory': 'Search past sessions',
   'newChat.noHistory': 'No past session to continue',
   'newChat.listening': 'Listening…',
-  'newChat.imagesTerminal': 'A terminal session takes no images.',
-  'newChat.imagesResume': 'A past session cannot be continued with images.',
+  'newChat.imagesTerminal': 'A terminal session takes no images or files.',
+  'newChat.imagesResume': 'A past session cannot be continued with images or files.',
   'newChat.outcomeUnknown': 'The computer did not answer. The session may have started: check the list of sessions before you try again.',
   'newChat.lookForSession': 'View sessions',
   'newChat.startedElsewhere': 'Session started',
@@ -218,4 +223,9 @@ export const launchEn: Record<keyof typeof launchZh, string> = {
   'newChat.target': 'Start on {{computer}}',
   'newChat.computer': 'Start on',
   'newChat.draftLength': 'Characters · {{count}}',
+  'newChat.clearAttachments': 'Remove attachments',
+  'newChat.clearFiles': 'Remove files',
+  'newChat.filesRemote': 'A session on an SSH host takes no files.',
+  'newChat.filesOldHost': 'Cliora on the computer is too old to receive files. Upgrade it, or start without them.',
+  'newChat.attachmentsLeft': 'These did not fit and are still in the draft of {{computer}}: {{names}}',
 };

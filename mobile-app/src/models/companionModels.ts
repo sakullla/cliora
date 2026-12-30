@@ -676,6 +676,7 @@ export type SettingsPage =
   | { page: 'notifications' }
   | { page: 'appearance' }
   | { page: 'language' }
+  | { page: 'quickReplies' }
   | { page: 'device' };
 
 export type ScreenRoute<Resume = unknown> =
