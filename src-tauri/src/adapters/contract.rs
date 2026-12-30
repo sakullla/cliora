@@ -2561,6 +2561,12 @@ pub trait CliAdapter: Sync {
         })
     }
     fn launch_args(&self, session: Option<&str>, mode: LaunchMode) -> Result<Vec<String>, String>;
+    /// Optional global flags for a terminal CLI that constructs a separate environment
+    /// for its own tools. Only resolved, non-secret user entries are eligible for argv.
+    /// The caller places these before any subcommand, session id or prompt.
+    fn terminal_environment_args(&self, _public_entries: &[(&str, &str)]) -> Vec<String> {
+        Vec::new()
+    }
     /// Command-line form of a terminal launch's initial prompt. Most CLIs read
     /// a trailing positional argument as the first interactive turn; a CLI that
     /// rejects positional prompts names its own flag here. ACP launches never

@@ -1,6 +1,26 @@
 use super::*;
 use std::collections::HashMap;
 
+#[test]
+fn terminal_adapter_only_receives_public_entries_after_environment_resolution() {
+    let registry = Registry::builtins();
+    let env = ResolvedUserEnvironment {
+        variables: vec![
+            ("SAMPLE_STAGE".into(), "sandbox".into()),
+            ("SAMPLE_REGION".into(), "never-on-argv".into()),
+        ],
+        secret_keys: ["SAMPLE_REGION".to_owned()].into_iter().collect(),
+        ..ResolvedUserEnvironment::default()
+    };
+    let adapter = registry.get("codex").unwrap();
+    let flags = env.terminal_args(adapter);
+    assert_eq!(flags, adapter.terminal_environment_args(&[("SAMPLE_STAGE", "sandbox")]));
+    assert!(!flags.is_empty());
+    assert!(!flags.join(" ").contains("never-on-argv"));
+    assert!(env.terminal_args(registry.get("grok").unwrap()).is_empty());
+    assert!(ResolvedUserEnvironment::default().terminal_args(adapter).is_empty());
+}
+
 fn sample(terminal: TerminalId) -> LaunchPlan {
     LaunchPlan {
         resume_native_id: None,

@@ -924,6 +924,19 @@ pub struct ResolvedUserEnvironment {
     pub group_ids: Vec<String>,
 }
 
+impl ResolvedUserEnvironment {
+    /// Keep secret entries on the existing process-environment channel. Adapters
+    /// never receive their values when constructing copyable terminal arguments.
+    fn terminal_args(&self, adapter: &dyn crate::adapters::CliAdapter) -> Vec<String> {
+        let public: Vec<_> = self.variables.iter()
+            .filter(|(key, _)| !self.secret_keys.contains(key))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        if public.is_empty() { return Vec::new(); }
+        adapter.terminal_environment_args(&public)
+    }
+}
+
 /// Reserved internal keys that user environment variables may never override.
 pub(crate) fn reserved_environment_keys() -> Vec<String> {
     vec![
@@ -1490,6 +1503,7 @@ fn remote_terminal_plan(
         };
         (new_session(), directory.to_owned(), request.mode, None)
     };
+    let starting_cli = login.is_none() && (!recover || resume);
     let mut launch_args = if recover && !resume {
         Vec::new()
     } else if let Some(args) = login {
@@ -1521,6 +1535,9 @@ fn remote_terminal_plan(
         )
         .map_err(|error| LaunchPlanError::new(LaunchStage::Configuration, error))?
     };
+    if starting_cli {
+        launch_args.splice(0..0, resolved_user_env.terminal_args(adapter));
+    }
     let build_remote_command = |user_env: &[(String, String)]| -> Result<String, LaunchPlanError> {
         if windows {
             if recover && !resume {
@@ -3428,6 +3445,9 @@ fn plan_with_stage_at(
             args
         }
     };
+    if interaction == InteractionMode::Terminal && launch_form == LaunchForm::Terminal {
+        cli_args.splice(0..0, resolved_user_env.terminal_args(adapter));
+    }
     // Workbench tabs are restored after a restart. Naming a new conversation
     // up front keeps tabs opened in the same directory from becoming
     // indistinguishable in history; CLIs without a verified flag keep matching.

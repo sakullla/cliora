@@ -6,6 +6,7 @@ pub mod history;
 pub(crate) mod plugins;
 pub(crate) mod settings;
 mod configuration;
+mod shell_environment;
 pub(crate) mod usage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -661,6 +662,9 @@ impl CliAdapter for Codex {
             args.extend(["resume".into(), id.into()]);
         }
         Ok(args)
+    }
+    fn terminal_environment_args(&self, public_entries: &[(&str, &str)]) -> Vec<String> {
+        shell_environment::arguments(public_entries)
     }
     fn secret_shell_identity_environment(&self) -> Option<&'static str> {
         Some("CODEX_THREAD_ID")
