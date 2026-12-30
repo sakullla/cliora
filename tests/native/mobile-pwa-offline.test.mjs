@@ -34,6 +34,7 @@ import {
   isWakeLockSupported,
   setWakeLockPreference,
 } from '../../mobile-app/src/lib/wakeLock.ts';
+import { WebCompanionEngine } from '../../mobile-app/src/lib/webEngine/engine.ts';
 import { saveSessionDraft } from '../../mobile-app/src/models/companionModels.ts';
 import { saveUnsavedNote } from '../../mobile-app/src/components/changes/useNoteDraft.ts';
 
@@ -892,4 +893,27 @@ test('R9: MobileSessionStore hydrates offline cache without regressing live stat
 
   store.deleteHostCache('host-1');
   assert.equal(store.isLiveHydratedSession('host-1', 'acp-1'), false);
+});
+
+test('reading the list of another computer does not swallow the reminder of its new request', () => {
+  const values = new Map();
+  const engine = new WebCompanionEngine({ storage: {
+    getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key),
+  } });
+  try {
+    const reminded = [];
+    engine.dispatchLocalNotification = (_title, _body, kind, sessionId, _sessionKind, hostId) => reminded.push([hostId, kind, sessionId]);
+    engine.activeHostId = 'here';
+    const attention = [{ item_id: 'r1', kind: 'approval', session_id: 's', session_kind: 'acp', pending_count: 1 }];
+    for (const hostId of ['here', 'there']) {
+      engine.applyRpcResponseSideEffects(hostId, { kind: 'workbench_summary', payload: {
+        host_id: hostId, acp_sessions: [], pty_sessions: [], pty_grids: [], attention, secret_notices: [],
+      } });
+      engine.handleAttentionUpdatedNotification(hostId, attention, []);
+      engine.handleAttentionUpdatedNotification(hostId, attention, []);
+    }
+    assert.deepEqual(reminded, [['there', 'approval', 's']]);
+  } finally {
+    engine.dispose?.();
+  }
 });

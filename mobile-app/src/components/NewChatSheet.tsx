@@ -50,7 +50,7 @@ import { DraftPictures } from './DraftPictures';
 import { useDraftImages } from './newchat/useDraftImages';
 import { useWorktree } from './newchat/useWorktree';
 import { ToolIcon } from './ToolIcon';
-import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select } from './ui';
+import { Button, IconButton, ListGroup, ListRow, Page, PageHeader, Select, type SelectOption } from './ui';
 import styles from './NewChatSheet.module.css';
 
 export type InitialResumeTarget = {
@@ -65,6 +65,8 @@ type NewChatSheetProps = {
   open: boolean;
   hostId: string | null;
   computerName?: string;
+  /** Set while home lists all computers: where else the session can start. */
+  computers?: { options: SelectOption<string>[]; onPick: (hostId: string) => void } | null;
   catalog: LaunchCatalogPayload | null;
   capabilities: CapabilitySet;
   initialResume?: InitialResumeTarget | null;
@@ -125,6 +127,7 @@ export function NewChatSheet({
   open,
   hostId,
   computerName,
+  computers = null,
   catalog,
   capabilities,
   initialResume = null,
@@ -360,6 +363,17 @@ export function NewChatSheet({
     change({
       targetId: id, locationKind: 'project', projectId: null, workspaceId: null, repositoryId: null, directory: null,
     });
+  };
+  /** What was written goes along. Project and tool belong to the computer that is left. */
+  const pickComputer = (next: string) => {
+    stopDictation();
+    if (text.trim()) {
+      const draft = loadLaunchDraft(next);
+      saveLaunchDraft(next, { ...draft, text: draft.text.trim() ? `${draft.text.trimEnd()}\n\n${text}` : text });
+      saveLaunchDraft(hostId, { text: '', choice: null });
+    }
+    images.moveTo(next);
+    computers?.onPick(next);
   };
   const switchInteraction = (mode: RemoteLaunchInteraction) => {
     setYoloFor(null);
@@ -744,6 +758,19 @@ export function NewChatSheet({
             )}
           </div>
           <DraftPictures launch images={images.images} disabled={submitting || images.processing} onRemove={images.remove} />
+          {computers && hostId && !resume && (
+            <div className={styles.computerPick}>
+              <span>{t('newChat.computer')}</span>
+              <Select
+                label={t('newChat.computer')}
+                value={hostId}
+                options={computers.options}
+                onChange={pickComputer}
+                disabled={submitting || images.processing}
+                testId="new-chat-computer"
+              />
+            </div>
+          )}
           <div className={styles.bar}>
             {interaction === 'acp' && !resume && (
               <>

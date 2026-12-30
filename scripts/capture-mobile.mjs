@@ -64,6 +64,22 @@ const openUsage = async ui => {
   await ui.path('home-more-btn', 'home-more-btn-overview');
   await ui.see('overview-trend');
 };
+/** Results that came while nobody looked, on both computers. */
+const finishSome = async (ui) => {
+  await ui.see('conversation-row-acp-extra-2');
+  await ui.page.evaluate(() => {
+    const { finishReply } = window.__MOBILE_TEST__;
+    finishReply('acp-extra-2', { text: 'Done.' });
+    finishReply('acp-extra-5', { outcome: 'failed' });
+    finishReply('acp-extra-1', { text: 'Done.', hostId: 'host-macmini' });
+  });
+  await ui.see('unread-dot');
+};
+const twoComputers = { ...quiet, extraSessions: 6, hostBSessions: 5, hostBPermission: 'control' };
+const showAll = async (ui) => {
+  await ui.path('host-switcher-pill', 'host-switch-all');
+  await ui.see('conversation-row-host-macmini-acp-extra-1');
+};
 const busyHome = { ...CLI, extraSessions: 19, extraWaiting: 1 };
 const launcher = { ...quiet, includeRemoteAndWorktree: true, allowPersistentRules: true };
 const manyProjects = {
@@ -189,10 +205,23 @@ const settings = {
 const scenes = [
   { name: 'home', options: { ...busyHome, includeSecretNotice: true } },
   { name: 'home-quiet', options: { ...quiet, extraSessions: 6 } },
+  { name: 'home-unread', options: { ...quiet, extraSessions: 6 }, optional: true, open: finishSome },
+  { name: 'home-all', options: twoComputers, optional: true, open: async (ui) => { await showAll(ui); await finishSome(ui); } },
+  { name: 'home-all-offline', options: twoComputers, optional: true, open: async (ui) => {
+    await showAll(ui);
+    await ui.page.evaluate(() => window.__MOBILE_TEST__.emitEvent({ kind: 'connection_status_changed', payload: {
+      hostId: 'host-macmini', hostName: 'MacMini-Build', state: 'host_offline', activeTransport: null, activeEndpoint: null,
+      permission: 'control', allowPersistentRules: false, sessionBindingId: null, reason: 'desktop_sleeping',
+      attemptCount: 0, lastConnectedAt: 1, routeAttempts: [],
+    } }));
+    await ui.see('home-computer-host-macmini');
+  } },
   { name: 'home-empty', options: { ...quiet, emptyUntilRestored: true, noTerminals: true }, open: (ui) => ui.see('home-empty-sessions') },
   { name: 'home-offline', options: { ...quiet, initialOffline: true } },
   { name: 'home-readonly', options: { ...busyHome, permission: 'readonly' } },
   { name: 'home-unpaired', options: { paired: false } },
+  { name: 'hosts-switch-all', options: twoComputers, optional: true, open: async (ui) => { await showAll(ui); await ui.tap('host-switcher-pill'); } },
+  { name: 'new-chat-computer', options: twoComputers, optional: true, open: async (ui) => { await showAll(ui); await ui.tap('home-new-chat-fab'); await ui.see('new-chat-computer'); } },
   { name: 'hosts-switch', options: busyHome, open: (ui) => ui.tap('host-switcher-pill') },
   { name: 'pairing', options: { paired: false }, open: (ui) => ui.tap('home-pair-desktop-btn') },
   {

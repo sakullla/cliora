@@ -2475,7 +2475,9 @@ export class WebCompanionEngine {
         const st = response.payload;
         this.store.updateHostName(hostId, st.host_name);
         this.store.updateHostPolicy(hostId, st.permission, st.allow_persistent_rules);
-        if (slot) {
+        // Every status event makes the app read its list again, so one without news is not sent.
+        if (slot && (slot.status.hostName !== st.host_name || slot.status.permission !== st.permission
+          || Boolean(slot.status.allowPersistentRules) !== Boolean(st.allow_persistent_rules))) {
           this.setSlotStatus(slot, {
             ...slot.status,
             hostName: st.host_name,
@@ -2493,7 +2495,7 @@ export class WebCompanionEngine {
           snap.pty_grids ?? [],
           now,
         );
-        this.seedSeenAttention(hostId, snap.attention, snap.secret_notices);
+        this.seedFromList(hostId, snap.attention, snap.secret_notices);
         break;
       }
       case 'workbench_summary': {
@@ -2504,7 +2506,7 @@ export class WebCompanionEngine {
           summary.pty_grids ?? [],
           now,
         );
-        this.seedSeenAttention(hostId, summary.attention, summary.secret_notices);
+        this.seedFromList(hostId, summary.attention, summary.secret_notices);
         break;
       }
       case 'acp_sessions': {
@@ -2548,6 +2550,18 @@ export class WebCompanionEngine {
       default:
         break;
     }
+  }
+
+  /**
+   * The list of the computer in use shows its requests, so they need no reminder. The list of another computer is
+   * read beside it, perhaps before its `attention_updated` is here: that one still has to remind.
+   */
+  private seedFromList(
+    hostId: string,
+    items: readonly AttentionItem[] | undefined,
+    secretNotices: readonly SecretApprovalReadonlyNotice[] | undefined,
+  ): void {
+    if (hostId === this.currentActiveHostId()) this.seedSeenAttention(hostId, items, secretNotices);
   }
 
   private seedSeenAttention(

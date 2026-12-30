@@ -16,6 +16,8 @@ import {
 } from '../models/launcherModels.ts';
 import { notificationKinds } from './notificationPreferences.ts';
 import { clearHostOfflineSessionCache } from './offlineSessionCache.ts';
+import { forgetLaunchHost } from '../models/homeScope.ts';
+import { readState } from '../models/readState.ts';
 
 export type PurgeHostLocalDataOptions = {
   /** Clear composer text drafts and attachment metadata for this host. Default: true. */
@@ -28,6 +30,8 @@ export type PurgeHostLocalDataOptions = {
   notifications?: boolean;
   /** Clear per-host offline read-only session snapshot cache (leaves overview cache intact). Default: true. */
   offlineCache?: boolean;
+  /** Clear what was read on this phone, and this host as the place of the last launch. Default: true. */
+  readState?: boolean;
   /** Optional storage override (for unit tests). */
   storage?: DraftStorageLike | null;
 };
@@ -39,6 +43,7 @@ export type PurgeHostLocalDataResult = {
   launcherKeys: number;
   notificationKeys: number;
   offlineSessionCache: number;
+  readState: number;
 };
 
 function resolveStorage(storage?: DraftStorageLike | null): DraftStorageLike | null {
@@ -84,6 +89,7 @@ export function purgeHostLocalData(
   let launcherKeys = 0;
   let notificationKeys = 0;
   let offlineSessionCache = 0;
+  let readMarks = 0;
 
   if (options.drafts !== false) {
     composerDrafts = purgeHostComposerDrafts(hostKey, options.storage);
@@ -114,6 +120,11 @@ export function purgeHostLocalData(
     offlineSessionCache = clearHostOfflineSessionCache(hostKey, options.storage);
   }
 
+  if (options.readState !== false) {
+    readMarks = readState.clear(hostKey, options.storage);
+    forgetLaunchHost(hostKey, options.storage);
+  }
+
   return {
     composerDrafts,
     unsavedDiffNotes,
@@ -121,5 +132,6 @@ export function purgeHostLocalData(
     launcherKeys,
     notificationKeys,
     offlineSessionCache,
+    readState: readMarks,
   };
 }

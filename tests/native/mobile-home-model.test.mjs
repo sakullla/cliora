@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { groupAttention } from '../../mobile-app/src/models/companionModels.ts';
-import { buildHomeList, buildQuotaList, formatListTime, homeSessionTitle, matchesRow, pendingDetail } from '../../mobile-app/src/models/homeModel.ts';
+import { buildAllHostsList, buildHomeList, buildQuotaList, formatListTime, homeSessionTitle, matchesRow, pendingDetail } from '../../mobile-app/src/models/homeModel.ts';
 import { MobileSessionStore } from '../../mobile-app/src/lib/mobileSessionStore.ts';
 
 const session = (id, extra = {}) => ({
@@ -160,4 +160,27 @@ test('quota: failures, then what runs out, then the rest; unsupported CLIs are o
   assert.deepEqual(list.attention.map((row) => row.usedPercent), [null, 95, 80]);
   assert.deepEqual(list.rest.map((row) => [row.item.name, row.tightest.id]), [['fine', '1']]);
   assert.deepEqual(list.unsupported, ['none']);
+});
+
+test('all computers: equal ids stay apart, order goes by activity, and each computer keeps its own state', () => {
+  const at = (minute) => ({ info: { title: 'Same name', updatedAt: `2026-01-01T00:0${minute}:00Z` } });
+  const base = { terminals: [], attention: [], live: true };
+  const list = buildAllHostsList(
+    { hostName: 'Studio', input: { ...base, otherHosts: [], sessions: [session('a', at(1)), session('b', at(3))], unread: new Set(['acp|a']) } },
+    [
+      { ...base, hostId: 'h2', hostName: 'Mac', sessions: [session('a', at(2)), session('w', { state: 'auth_required' })],
+        attention: groupAttention([item('a2', 'approval'), item('s', 'secret_desktop_only')]) },
+      { ...base, hostId: 'h3', hostName: 'Old', live: false, sessions: [session('a', { ...at(4), state: 'running' })] },
+    ],
+  );
+  assert.deepEqual(list.recent.map((row) => [row.hostLabel, row.sessionId, row.unread, row.running, row.offline]), [
+    ['Old', 'a', false, false, true], ['Studio', 'b', false, false, false],
+    ['Mac', 'a', false, false, false], ['Studio', 'a', true, false, false],
+  ]);
+  const rows = [...list.recent, ...list.needsYou];
+  assert.equal(new Set(rows.map((row) => row.key)).size, rows.length);
+  assert.deepEqual(list.needsYou.map((row) => [row.otherHost.hostId, row.sessionId, row.need]),
+    [['h2', 'a2', 'approval'], ['h2', 'w', 'auth']]);
+  assert.equal(list.secrets[0].hostName, 'Mac');
+  assert.equal(buildAllHostsList(null, []).recent.length, 0);
 });

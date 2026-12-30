@@ -35,11 +35,12 @@ import { ToolIcon } from './ToolIcon';
 import { Button, IconButton, ListGroup, ListRow, MoreMenu, Page, PageHeader, Select } from './ui';
 import styles from './HomeScreen.module.css';
 
-type RecentFilter = 'all' | 'chat' | 'terminal' | 'running' | 'ended';
+type RecentFilter = 'all' | 'unread' | 'chat' | 'terminal' | 'running' | 'ended';
 export type HomePosition = { filter: RecentFilter; scroll: number; requests: string[] };
 
 function inRecentFilter(row: HomeRow, filter: RecentFilter) {
   switch (filter) {
+    case 'unread': return row.unread;
     case 'chat': return row.kind === 'acp';
     case 'terminal': return row.kind === 'pty';
     case 'running': return row.running;
@@ -48,7 +49,30 @@ function inRecentFilter(row: HomeRow, filter: RecentFilter) {
   }
 }
 
+/** A computer of the list of all computers that is not in step now. */
+export type ComputerNotice = {
+  hostId: string;
+  name: string;
+  state: 'offline' | 'reconnecting' | 'revoked' | 'disabled' | 'failed';
+  /** When what the list shows of it was last in step, in milliseconds. */
+  at: number | null;
+};
+
+export type AllComputers = {
+  online: boolean;
+  /** Something may still arrive, so an empty list is no answer yet. */
+  loading: boolean;
+  notices: ComputerNotice[];
+  canStart: boolean;
+  readOnly: boolean;
+  onRetry: (notice: ComputerNotice) => void;
+};
+
 type HomeScreenProps = {
+  /** Set while the list holds the sessions of every computer. */
+  all: AllComputers | null;
+  /** Null when no listed computer can tell what is new. */
+  onMarkAllRead: (() => void) | null;
   positions: Map<string, HomePosition>;
   pwaInstall: PwaInstall;
   bootstrapping: boolean;
@@ -127,7 +151,9 @@ export function HomeScreen(props: HomeScreenProps) {
   const [sheet, setSheet] = useState<'archived' | 'remote' | null>(null);
 
   const hostId = activeHost?.hostId ?? null;
-  const [filter, setFilter] = useState<RecentFilter>(() => hostId ? props.positions.get(hostId)?.filter ?? 'all' : 'all');
+  const { all } = props;
+  const place = all ? '*' : hostId;
+  const [filter, setFilter] = useState<RecentFilter>(() => place ? props.positions.get(place)?.filter ?? 'all' : 'all');
   const disabled = activeHost?.enabled === false;
   const reason = classifyConnectionReason(connectionStatus.reason, {
     routeAttempts: connectionStatus.routeAttempts,
@@ -135,9 +161,11 @@ export function HomeScreen(props: HomeScreenProps) {
   }).code;
   const revoked = reason === 'revoked';
   const state = disabled ? 'disabled' : connectionStatus.state;
-  const online = !revoked && state === 'connected';
+  const online = all ? all.online : !revoked && state === 'connected';
   const live = !revoked && !disabled && state !== 'host_offline';
-  const reconnecting = useLasting(Boolean(activeHost) && live && state === 'reconnecting', 1500);
+  const reconnecting = useLasting(all
+    ? all.notices.some((notice) => notice.state === 'reconnecting')
+    : Boolean(activeHost) && live && state === 'reconnecting', 1500);
 
   useEffect(() => setSheet(null), [hostId]);
 
@@ -148,6 +176,7 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const filterOptions = [
     { value: 'all', label: t('home.filterAll') },
+    { value: 'unread', label: t('home.unread') },
     { value: 'chat', label: t('home.filterChats') },
     { value: 'terminal', label: t('home.filterTerminals') },
     { value: 'running', label: t('home.filterRunning') },
@@ -156,7 +185,8 @@ export function HomeScreen(props: HomeScreenProps) {
   const shown = list.recent.filter(row => inRecentFilter(row, filter));
   const choices = filterOptions.flatMap(option => {
     const count = option.value === 'all' ? list.recent.length : list.recent.filter(row => inRecentFilter(row, option.value)).length;
-    if (option.value !== 'all' && option.value !== filter && (count === 0 || count === list.recent.length)) return [];
+    if (option.value !== 'all' && option.value !== filter && (count === 0
+      || (option.value !== 'unread' && count === list.recent.length))) return [];
     return [{ ...option, note: t('home.recentCount', { count }) }];
   });
   const waiting = list.needsYou.reduce((total, item) => total + item.count, list.secrets.length);
@@ -170,19 +200,19 @@ export function HomeScreen(props: HomeScreenProps) {
     position.current.filter = filter;
     position.current.requests = requestKeys;
     const scroller = scrollRef.current;
-    if (!hostId || !scroller || restored.current || syncState === 'pending') return;
+    if (!place || !scroller || restored.current || syncState === 'pending') return;
     restored.current = true;
-    const saved = props.positions.get(hostId);
+    const saved = props.positions.get(place);
     if (saved && !requestKeys.some(key => !saved.requests.includes(key))) scroller.scrollTop = saved.scroll;
   });
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     return () => {
-      if (hostId && scroller && restored.current) {
-        props.positions.set(hostId, { ...position.current, scroll: scroller.scrollTop });
+      if (place && scroller && restored.current) {
+        props.positions.set(place, { ...position.current, scroll: scroller.scrollTop });
       }
     };
-  }, [hostId, props.positions]);
+  }, [place, props.positions]);
 
   function changeFilter(next: RecentFilter) {
     setFilter(next);
@@ -223,7 +253,7 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const connectionLine = !activeHost ? null
+  const connectionLine = !activeHost || all ? null
     : revoked ? { text: t('home.revoked'), action: t('conn.pairAgain'), run: props.onOpenPair, id: 'inline-pair-again-btn' }
       : disabled ? { text: t('home.disabled'), action: t('conn.enableHost'), run: props.onEnableActiveHost, id: 'inline-enable-host-btn' }
         : state === 'host_offline' ? {
@@ -249,12 +279,13 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
   const needsYou = waiting > 0;
-  const offlineCacheTime = !online && props.offlineCacheAt
+  const offlineCacheTime = !all && !online && props.offlineCacheAt
     ? formatListTime(props.offlineCacheAt, Date.now(), locale, t('home.yesterday'))
     : '';
   const showOfflineCacheLine = Boolean(offlineCacheTime && (list.recent.length > 0 || needsYou));
-  const loading = props.bootstrapping || (syncState === 'pending' && !connectionLine && !showOfflineCacheLine);
+  const loading = props.bootstrapping || (all ? all.loading : syncState === 'pending' && !connectionLine && !showOfflineCacheLine);
 
+  const computerName = all ? t('home.allComputers') : activeHost?.hostName;
   const header = (
     <PageHeader
       title={(
@@ -262,12 +293,12 @@ export function HomeScreen(props: HomeScreenProps) {
           type="button"
           className={styles.host}
           onClick={props.onOpenHostSwitcher}
-          aria-label={[activeHost?.hostName, t(online ? 'home.switchOnline' : 'home.switchOffline'), t('home.switchHostTitle')].filter(Boolean).join(' · ')}
+          aria-label={[computerName, t(online ? 'home.switchOnline' : 'home.switchOffline'), t('home.switchHostTitle')].filter(Boolean).join(' · ')}
           aria-haspopup="dialog"
           data-testid="host-switcher-pill"
         >
-          <span className={styles.dot} data-conn-state={revoked ? 'revoked' : state} aria-hidden="true" />
-          <span className={styles.hostName}>{activeHost?.hostName ?? t('home.addHost')}</span>
+          <span className={styles.dot} data-conn-state={all ? (all.online ? 'connected' : 'host_offline') : revoked ? 'revoked' : state} aria-hidden="true" />
+          <span className={styles.hostName}>{computerName ?? t('home.addHost')}</span>
           <IconChevronDown size={16} />
         </button>
       )}
@@ -278,6 +309,11 @@ export function HomeScreen(props: HomeScreenProps) {
             groups={[{
               actions: [
                 { id: 'search', label: t('home.search'), onSelect: props.onOpenSearch },
+                ...(props.onMarkAllRead ? [{
+                  id: 'read', label: t('home.markAllRead'),
+                  disabled: ![...list.needsYou, ...list.recent, ...list.archived].some((item) => item.unread),
+                  onSelect: props.onMarkAllRead,
+                }] : []),
                 { id: 'overview', label: t('overview.title'), onSelect: props.onOpenOverview },
                 ...(online ? [{
                   id: 'refresh', label: t('common.refresh'),
@@ -344,6 +380,24 @@ export function HomeScreen(props: HomeScreenProps) {
             actionTestId={connectionLine.id}
           />
         )}
+        {all?.notices.map((notice) => {
+          const { hostId: id, name, state: kind, at } = notice;
+          if (kind === 'reconnecting' && !reconnecting) return null;
+          const time = at ? formatListTime(at, Date.now(), locale, t('home.yesterday')) : '';
+          return (
+            <StatusLine
+              key={id}
+              text={[
+                t(`home.computer.${kind}`, { name }),
+                kind !== 'revoked' && kind !== 'disabled' && time && t('home.syncedAt', { time }),
+              ].filter(Boolean).join(' · ')}
+              action={t(kind === 'revoked' ? 'conn.pairAgain' : kind === 'disabled' ? 'conn.enableHost' : 'common.retry')}
+              onAction={() => all.onRetry(notice)}
+              testId={`home-computer-${id}`}
+              actionTestId={`home-computer-${id}-action`}
+            />
+          );
+        })}
         {showOfflineCacheLine && (
           <StatusLine
             text={t('home.offlineCache', { time: offlineCacheTime })}
@@ -369,13 +423,13 @@ export function HomeScreen(props: HomeScreenProps) {
             <p>{t('home.noMatches')}</p>
             <Button onClick={() => changeFilter('all')} data-testid="home-clear-filter">{t('home.resetFilter')}</Button>
           </div>
-        ) : !needsYou && !connectionLine ? (
+        ) : !needsYou && !connectionLine && !all?.notices.length ? (
           <div className={styles.empty} data-testid="home-empty-sessions">
             <IconBrandLeaf size={48} />
             <h2>{t('home.noConversations')}</h2>
             <p className={styles.quiet}>{t('home.emptyHint')}</p>
           </div>
-        ) : !needsYou && state === 'host_offline' && !revoked && !disabled && (
+        ) : !all && !needsYou && state === 'host_offline' && !revoked && !disabled && (
           <div className={styles.empty} data-testid="home-offline-help">
             <CompanionGraphic offline />
             <p className={styles.quiet}>{t('home.offlineHelp')}</p>
@@ -387,13 +441,13 @@ export function HomeScreen(props: HomeScreenProps) {
 
       {activeHost && (
         <div className={styles.footer}>
-          {props.capabilities.isReadOnly && !revoked ? (
+          {(all ? all.readOnly : props.capabilities.isReadOnly && !revoked) ? (
             <p className={styles.quiet} data-testid="home-readonly-note">{t('home.readonly')}</p>
           ) : (
             <Button
               variant={props.quietNewChat ? undefined : 'primary'}
               block
-              disabled={!props.capabilities.canLaunchNormal}
+              disabled={all ? !all.canStart : !props.capabilities.canLaunchNormal}
               onClick={props.onOpenNewChat}
               data-testid="home-new-chat-fab"
             >

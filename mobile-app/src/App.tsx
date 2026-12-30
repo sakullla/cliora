@@ -1,14 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { acpIsLive } from '@cliora/features/sessions/acpSession';
 import { useEdgeSwipeBack } from './hooks/useEdgeSwipeBack';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { useErrorText } from './i18n/errorText';
-import { MobileI18nProvider, useMobileI18n } from './i18n/mobileI18n';
+import { MobileI18nProvider, useMobileI18n, type MobileMessageKey } from './i18n/mobileI18n';
 import { useBackHistoryBridge } from './lib/backNavigation';
 import { purgeHostLocalData } from './lib/hostLocalCleanup';
 import {
   checkPairingOrigin,
+  hostSupports,
   consumePendingHashPairing,
   isUnsupportedHostMethodError,
   isWebCompanionRuntime,
@@ -27,6 +28,7 @@ import {
   useAcpSessionSnapshot,
   useHostOfflineCacheAt,
   usePtySessionList,
+  useSessionListRevision,
   type AcpHistoryPaginationInput,
 } from './lib/mobileSessionStore';
 import { notificationEnabled, notificationKinds } from './lib/notificationPreferences';
@@ -44,10 +46,12 @@ import {
 import { useScreenWakeLock } from './lib/wakeLock';
 import {
   buildPinnedAttentionList,
+  classifyConnectionReason,
   DEFAULT_DOCUMENT_TITLE,
   deriveCapabilities,
   formatUnreadDocumentTitle,
   groupAttention,
+  isLanOnlyEndpoints,
   newChatRoute,
   parentRoute,
   routeAfterHostSwitch,
@@ -57,7 +61,17 @@ import {
   type ReadingAnchor,
   type ScreenRoute as AppRoute,
 } from './models/companionModels';
-import { buildHomeList, findNextPendingRow, homeSessionTitle, type HomeRow, type HostAttention } from './models/homeModel';
+import {
+  buildAllHostsList,
+  buildHomeList,
+  findNextPendingRow,
+  homeSessionTitle,
+  type HomeRow,
+  type HostAttention,
+  type OtherHostInput,
+} from './models/homeModel';
+import { loadHomeScope, loadLaunchHost, saveHomeScope, saveLaunchHost, type HomeScope } from './models/homeScope';
+import { readState } from './models/readState';
 import { loadLaunchDraft, saveLaunchDraft } from './models/launcherModels';
 import type {
   AcpSessionSnapshot,
@@ -84,7 +98,8 @@ import type {
 } from './types/companion';
 import { ChatScreen } from './components/ChatScreen';
 import { SearchScreen, type SearchState } from './components/home/SearchScreen';
-import { HomeScreen, type HomePosition } from './components/HomeScreen';
+import { useHostSummaries } from './components/home/useHostSummaries';
+import { HomeScreen, type ComputerNotice, type HomePosition } from './components/HomeScreen';
 import { HostSwitcherSheet } from './components/HostSwitcherSheet';
 import {
   IconChevronLeft,
@@ -137,20 +152,45 @@ const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
 
 type ScreenRoute = AppRoute<InitialResumeTarget>;
 
+const isRevoked = (status: ConnectionStatus | null | undefined) =>
+  Boolean(status?.reason?.toLowerCase().includes('revoked'));
+
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  useEffect(() => {
+    const follow = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', follow);
+    return () => document.removeEventListener('visibilitychange', follow);
+  }, []);
+  return visible;
+}
+
 const OFFLINE_SNAPSHOT_PERSIST_THROTTLE_MS = 1_000;
 
 function ConnectedChat({
   hostId,
   sessionId,
   loadingLabel,
+  onReading,
   ...rest
 }: {
   hostId: string | null;
   sessionId: string;
   loadingLabel: string;
-} & Omit<React.ComponentProps<typeof ChatScreen>, 'hostId' | 'snapshot' | 'historyPagination'>) {
+  /** The latest content was on the screen. From then on, whatever arrives while the page is open is read too. */
+  onReading: (sessionId: string) => void;
+} & Omit<React.ComponentProps<typeof ChatScreen>, 'hostId' | 'snapshot' | 'historyPagination' | 'onReachLatest'>) {
   const snapshot = useAcpSessionSnapshot(hostId, sessionId);
   const historyPagination = useAcpHistoryPagination(hostId, sessionId);
+  const visible = usePageVisible();
+  const [reached, setReached] = useState<string | null>(null);
+  const reachLatest = useCallback(() => setReached(sessionId), [sessionId]);
+  useEffect(() => {
+    if (!hostId || !visible || reached !== sessionId || snapshot?.id !== sessionId
+      || !mobileSessionStore.isLiveHydratedSession(hostId, sessionId)) return;
+    readState.sessionSeen(hostId, snapshot);
+    onReading(sessionId);
+  }, [hostId, sessionId, snapshot, visible, reached, onReading]);
   const isRevoked = Boolean(rest.connectionStatus.reason?.toLowerCase().includes('revoked'));
   const offlineCacheAt = rest.offlineCacheAt ?? null;
   const connState = rest.connectionStatus.state;
@@ -266,6 +306,7 @@ function ConnectedChat({
       hostId={hostId}
       snapshot={snapshot}
       historyPagination={historyPagination}
+      onReachLatest={reachLatest}
       {...rest}
     />
   );
@@ -377,6 +418,26 @@ function CompanionAppInner() {
   const terminals = usePtySessionList(activeHostId);
   const offlineCacheAt = useHostOfflineCacheAt(activeHostId);
   const [ptyRefresh, setPtyRefresh] = useState(0);
+
+  const pageVisible = usePageVisible();
+  const [scope, setScope] = useState<HomeScope>(() => loadHomeScope());
+  /** Home lists the sessions of every computer. The one in use changes behind it with what is opened. */
+  const allHosts = scope === 'all' && hosts.length > 1;
+  const allHostsRef = useRef(allHosts);
+  allHostsRef.current = allHosts;
+  const changeScope = useCallback((next: HomeScope) => {
+    saveHomeScope(next);
+    setScope(next);
+    setSearch(null);
+    allHostsRef.current = next === 'all' && hostsRef.current.length > 1;
+  }, []);
+  const listRevision = useSessionListRevision();
+  const readRevision = useSyncExternalStore(readState.subscribe, readState.getRevision, readState.getRevision);
+  /** The conversation in which everything new is seen as it arrives. */
+  const [readingId, setReadingId] = useState<string | null>(null);
+  /** What each connected desktop says it can do. Missing until it answered. */
+  const [featuresByHost, setFeaturesByHost] = useState<Record<string, string[]>>({});
+  const askedFeaturesRef = useRef(new Map<string, string>());
 
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -536,7 +597,7 @@ function CompanionAppInner() {
     ++workbenchReqRef.current;
     ++catalogRequestRef.current;
     setHandoffUnavailable(false);
-    setSearch(null);
+    if (!allHostsRef.current) setSearch(null);
     setRoute(routeAfterHostSwitch);
     setWorktreeRefreshTokens({});
     setWorktreeDiffCounts({});
@@ -618,6 +679,21 @@ function CompanionAppInner() {
       setAttention([]);
       setSecretNotices([]);
     }
+  }, []);
+
+  /** Compares the summary that was just stored with what this phone has read. */
+  const noteSummary = useCallback((hostId: string) => {
+    readState.observe(hostId, mobileSessionStore.getAcpSummaries(hostId), mobileSessionStore.getPtySessionList(hostId));
+  }, []);
+  /** A terminal is news only when it ends. */
+  const noteTerminal = useCallback((hostId: string, sessionId: string) => {
+    const session = mobileSessionStore.getPtySession(hostId, sessionId);
+    if (session) readState.observe(hostId, [], [session]);
+  }, []);
+  useEffect(() => {
+    const follow = (event: StorageEvent) => readState.reload(event.key);
+    window.addEventListener('storage', follow);
+    return () => window.removeEventListener('storage', follow);
   }, []);
 
   const syncHostAttention = useCallback(async (hostId: string) => {
@@ -822,6 +898,7 @@ function CompanionAppInner() {
             attention: nextAttn,
             secret_notices: nextSecrets,
           });
+          noteSummary(hid);
           saveOfflineWorkbenchSummary(hid, {
             acpSummaries: summary.acp_sessions ?? [],
             ptySessions: summary.pty_sessions ?? [],
@@ -883,8 +960,75 @@ function CompanionAppInner() {
         if (loadingWorkbenchRef.current === req) loadingWorkbenchRef.current = null;
       }
     },
-    [hydrateOfflineCacheIfNeeded, refreshAcpSnapshot, settleDoubt],
+    [hydrateOfflineCacheIfNeeded, noteSummary, refreshAcpSnapshot, settleDoubt],
   );
+
+  /**
+   * The list of a computer beside the one in use. Its waiting requests come with `attention_updated` alone: an
+   * answer that was on its way meanwhile must not bring back an older state of them.
+   */
+  const readOtherHost = useCallback(async (hostId: string): Promise<{ full: boolean }> => {
+    const wanted = () => hostsRef.current.some((host) => host.hostId === hostId && host.enabled !== false)
+      && connByHostRef.current[hostId]?.state === 'connected' && activeHostIdRef.current !== hostId;
+    try {
+      const summary = await remoteRpc.workbenchSummary(hostId);
+      if (!wanted()) return { full: false };
+      if (summary.host_id !== hostId || !Array.isArray(summary.acp_sessions)) throw new Error('wrong_summary');
+      mobileSessionStore.applyWorkbenchSummary(hostId, summary);
+      noteSummary(hostId);
+      saveOfflineWorkbenchSummary(hostId, {
+        acpSummaries: summary.acp_sessions, ptySessions: summary.pty_sessions ?? [], syncedAt: Date.now(),
+      });
+      dropRequestMarks(hostId, new Set(summary.acp_sessions.map(({ id }) => id)));
+      return { full: false };
+    } catch (err) {
+      if (!isUnsupportedHostMethodError(err)) throw err;
+      const snap = await remoteRpc.workbenchSnapshot(hostId);
+      if (!wanted()) return { full: true };
+      if (snap.host_id !== hostId || !Array.isArray(snap.acp_sessions)) throw new Error('wrong_summary');
+      mobileSessionStore.applyWorkbenchSnapshot(hostId, snap);
+      return { full: true };
+    }
+  }, [noteSummary]);
+  const homeVisible = pageVisible && !bootstrapping
+    && (route.screen === 'home' || (viewportWidth >= 900 && !railCollapsed));
+  const connectedOthers = useMemo(() => hosts.filter((host) => host.hostId !== activeHostId && host.enabled !== false
+    && connectionStatusByHost[host.hostId]?.state === 'connected').map((host) => host.hostId),
+  [hosts, activeHostId, connectionStatusByHost]);
+  const { request: readOther, failed: failedOthers } = useHostSummaries(
+    connectedOthers, allHosts && homeVisible, readOtherHost,
+  );
+
+  // What is known of the other computers from before, until they answer and while they are away.
+  useEffect(() => {
+    if (!allHosts) return;
+    for (const { hostId, enabled } of hosts) {
+      const cache = mobileSessionStore.getHostCache(hostId);
+      if (hostId === activeHostId || enabled === false || isRevoked(connectionStatusByHost[hostId])
+        || cache?.synced || cache?.offlineCacheAt) continue;
+      hydrateOfflineCacheIfNeeded(hostId);
+    }
+  }, [allHosts, hosts, activeHostId, connectionStatusByHost, hydrateOfflineCacheIfNeeded]);
+
+  // An older desktop names no features, and what it cannot do is not offered.
+  useEffect(() => {
+    for (const hostId of [
+      ...(activeHostId && connectionStatus.hostId === activeHostId && connectionStatus.state === 'connected' ? [activeHostId] : []),
+      ...(allHosts ? connectedOthers : []),
+    ]) {
+      const status = hostId === activeHostId ? connectionStatus : connectionStatusByHost[hostId];
+      const binding = status?.sessionBindingId ?? 'connected';
+      if (askedFeaturesRef.current.get(hostId) === binding) continue;
+      askedFeaturesRef.current.set(hostId, binding);
+      remoteRpc.hostStatus(hostId).then(
+        (answer) => setFeaturesByHost((prev) => ({ ...prev, [hostId]: answer.features ?? [] })),
+        () => {
+          // Asked again with the next change of the connection.
+          if (askedFeaturesRef.current.get(hostId) === binding) askedFeaturesRef.current.delete(hostId);
+        },
+      );
+    }
+  }, [activeHostId, allHosts, connectedOthers, connectionStatus, connectionStatusByHost]);
 
   // A desktop can accept connections before its workbench has restored conversations.
   // Recheck an empty list a bounded number of times, without polling idle hosts forever.
@@ -984,6 +1128,62 @@ function CompanionAppInner() {
     [handleHostRevokedCleanup, loadWorkbench, showToast, switchHostScopedState, updateHostConnectionStatus],
   );
 
+  /** For the person who picks one computer: home shows that one, connected or not. */
+  const chooseHost = useCallback((hostId: string) => {
+    changeScope('current');
+    if (hostId !== activeHostIdRef.current) void handleSelectHost(hostId);
+  }, [changeScope, handleSelectHost]);
+
+  /**
+   * Makes a computer the one in use to open something on it. Only when it answers: otherwise everything stays as
+   * it is and a message says why.
+   */
+  const openingRef = useRef(0);
+  const reachHost = useCallback(async (hostId: string): Promise<boolean> => {
+    const before = activeHostIdRef.current;
+    if (hostId === before) return true;
+    const host = hostsRef.current.find((item) => item.hostId === hostId);
+    if (!host) {
+      showToast(t('notif.hostNotFound'));
+      return false;
+    }
+    const opening = ++openingRef.current;
+    const from = routeRef.current;
+    const refuse = (reason: string) => {
+      showToast(t('home.openFailed', { name: host.hostName, reason }));
+      return false;
+    };
+    const reasonOf = (status: ConnectionStatus | null) => {
+      const { code } = classifyConnectionReason(status?.reason, {
+        routeAttempts: status?.routeAttempts, lanOnly: isLanOnlyEndpoints(host.endpoints),
+      });
+      return t(code === 'revoked' ? 'home.revoked' : code === 'unknown' || code === 'host_offline'
+        ? 'conn.host_offline.title' : `conn.reason.${code}` as MobileMessageKey);
+    };
+    if (host.enabled === false) return refuse(t('home.disabled'));
+    if (connByHostRef.current[hostId]?.state !== 'connected') {
+      showToast(t('home.connecting', { name: host.hostName }));
+      let status: ConnectionStatus | null = null;
+      let problem: string | null = null;
+      try {
+        status = await mobileApi.connect(hostId);
+        updateHostConnectionStatus(status);
+        if (isRevoked(status)) handleHostRevokedCleanup(hostId);
+      } catch (err) {
+        problem = errorText(err);
+      }
+      // Meanwhile the person went elsewhere.
+      if (opening !== openingRef.current || activeHostIdRef.current !== before || routeRef.current !== from) return false;
+      if (status?.state !== 'connected') return refuse(problem ?? reasonOf(status));
+      closeToast();
+    }
+    const { status } = await handleSelectHost(hostId);
+    if (activeHostIdRef.current !== hostId) return false;
+    if (status?.state === 'connected') return true;
+    if (before && hostsRef.current.some((item) => item.hostId === before)) void handleSelectHost(before);
+    return refuse(reasonOf(status));
+  }, [closeToast, errorText, handleHostRevokedCleanup, handleSelectHost, showToast, t, updateHostConnectionStatus]);
+
   const navigateFromNotification = useCallback(
     async (notif: LocalNotificationRoute) => {
       const targetHostId = notif.hostId?.trim() || activeHostIdRef.current || '';
@@ -993,7 +1193,9 @@ function CompanionAppInner() {
           showToast(t('notif.hostNotFound'));
           return;
         }
-        await handleSelectHost(targetHostId);
+        // At the start of the app no computer is in use yet, and there is nothing to stay with.
+        if (activeHostIdRef.current === null) await handleSelectHost(targetHostId);
+        else if (!(await reachHost(targetHostId))) return;
       }
       if (activeHostIdRef.current !== targetHostId) return;
       if (notif.sessionId && notif.sessionKind === 'pty') {
@@ -1005,7 +1207,7 @@ function CompanionAppInner() {
         setRoute({ screen: 'home' });
       }
     },
-    [handleSelectHost, refreshAcpSnapshot, showToast, t],
+    [handleSelectHost, reachHost, refreshAcpSnapshot, showToast, t],
   );
 
   const navNotifRef = useRef(navigateFromNotification);
@@ -1356,6 +1558,7 @@ function CompanionAppInner() {
           const ev = event.payload.event;
           if (ev.event === 'pty_created' || ev.event === 'pty_state') {
             mobileSessionStore.upsertPtySession(hid, ev.data.session);
+            noteTerminal(hid, ev.data.session.id);
             break;
           }
           if (ev.event === 'pty_output') {
@@ -1364,6 +1567,7 @@ function CompanionAppInner() {
           }
           if (ev.event === 'pty_exit') {
             mobileSessionStore.markPtyExited(hid, ev.data.session_id, ev.data.exit_code);
+            noteTerminal(hid, ev.data.session_id);
             break;
           }
           if (ev.event === 'pty_grid_changed') {
@@ -1384,6 +1588,7 @@ function CompanionAppInner() {
             const changed = listed(items) !== listed(before);
             const asked = requests(items) !== requests(before);
             if (!isActive || asked) markAttentionHeard(hid, asked);
+            if (!isActive) readOther(hid);
             // Home receives lightweight activity even when desktop focus filtering
             // omits all ACP events. An empty attention list may still signal a new chat.
             if (isActive) {
@@ -1520,6 +1725,8 @@ function CompanionAppInner() {
     hydrateOfflineCacheIfNeeded,
     loadWorkbench,
     markAttentionHeard,
+    noteTerminal,
+    readOther,
     refreshAcpSnapshot,
     runPendingPushResync,
     switchHostScopedState,
@@ -1730,12 +1937,24 @@ function CompanionAppInner() {
     && connectionStatus.state !== 'host_offline'
     && !(connectionStatus.reason && connectionStatus.reason.toLowerCase().includes('revoked'));
   const activeHostRevision = (activeHostId && attentionRevisions[activeHostId]) || 0;
-  const homeList = useMemo(
-    () => buildHomeList({
+  const openAcpId = route.screen === 'chat' && readingId === route.sessionId ? route.sessionId : null;
+  const tellsNews = useCallback((hostId: string) => {
+    const features = featuresByHost[hostId];
+    return features ? hostSupports({ features }, 'reply_marker') : readState.knowsMarkers(hostId);
+  }, [featuresByHost]);
+  const unreadOn = useCallback((hostId: string) => {
+    if (!tellsNews(hostId)) return undefined;
+    const unread = readState.unreadOf(hostId);
+    const open = hostId === activeHostId && openAcpId && `acp|${openAcpId}`;
+    return open && unread.has(open) ? new Set([...unread].filter((key) => key !== open)) : unread;
+    // `readRevision` stands for the contents of `readState`.
+  }, [tellsNews, activeHostId, openAcpId, readRevision]);
+  const activeList = useMemo(
+    () => ({
       sessions: acpSessions,
       terminals,
       adapterCatalog: launchCatalog?.adapters,
-      hasBeginning: id => mobileSessionStore.isLiveHydratedSession(activeHostId, id)
+      hasBeginning: (id: string) => mobileSessionStore.isLiveHydratedSession(activeHostId, id)
         && !mobileSessionStore.getAcpHistoryPagination(activeHostId, id).hasMoreHistory,
       attention: activeHostLive ? groupAttention(buildPinnedAttentionList(attention, secretNotices, 'local')) : [],
       otherHosts: otherHostsAttention,
@@ -1743,9 +1962,85 @@ function CompanionAppInner() {
       activity: mobileSessionStore.getAcpActivity(activeHostId),
       versions: mobileSessionStore.getAcpVersions(activeHostId),
       revision: activeHostRevision,
+      unread: activeHostId ? unreadOn(activeHostId) : undefined,
     }),
-    [acpSessions, terminals, attention, secretNotices, otherHostsAttention, activeHostLive, activeHostId, activeHostRevision, launchCatalog?.adapters],
+    [acpSessions, terminals, attention, secretNotices, otherHostsAttention, activeHostLive, activeHostId, activeHostRevision, launchCatalog?.adapters, unreadOn],
   );
+  const activeGone = activeHostDisabled || isRevoked(connectionStatus);
+  const statusOf = useCallback((hostId: string) => (hostId === activeHostId
+    ? connectionStatus : connectionStatusByHost[hostId] ?? null), [activeHostId, connectionStatus, connectionStatusByHost]);
+  /** Two computers may have the same name. */
+  const labelOf = useCallback((host: HostProfileSummary) => (
+    hosts.filter((item) => item.hostName.trim().toLowerCase() === host.hostName.trim().toLowerCase()).length > 1
+      ? `${host.hostName} ${host.hostFingerprint.slice(-4)}` : host.hostName), [hosts]);
+  const homeList = useMemo(() => {
+    if (!allHosts) return buildHomeList(activeList);
+    const others = hosts.flatMap<OtherHostInput>((host) => {
+      const { hostId } = host;
+      const status = statusOf(hostId);
+      const cache = mobileSessionStore.getHostCache(hostId);
+      if (hostId === activeHostId || host.enabled === false || isRevoked(status)) return [];
+      const live = status?.state === 'connected' || (status?.state === 'reconnecting' && Boolean(cache?.synced));
+      return [{
+        hostId,
+        hostName: labelOf(host),
+        sessions: mobileSessionStore.getAcpSessionList(hostId),
+        terminals: mobileSessionStore.getPtySessionList(hostId),
+        adapterCatalog: catalogCacheRef.current.get(hostId)?.data.adapters ?? launchCatalog?.adapters,
+        attention: live ? groupAttention(buildPinnedAttentionList(
+          attentionByHost[hostId] ?? [], secretNoticesByHost[hostId] ?? [], 'local',
+        )) : [],
+        live,
+        activity: mobileSessionStore.getAcpActivity(hostId),
+        revision: attentionRevisions[hostId] ?? 0,
+        unread: unreadOn(hostId),
+      }];
+    });
+    return buildAllHostsList(
+      activeHost && !activeGone ? { hostName: labelOf(activeHost), input: { ...activeList, otherHosts: [] } } : null,
+      others,
+    );
+    // `listRevision` stands for the lists of the other computers.
+  }, [allHosts, activeList, activeHost, activeHostId, activeGone, hosts, statusOf, labelOf, launchCatalog?.adapters,
+    attentionByHost, secretNoticesByHost, attentionRevisions, unreadOn, listRevision]);
+
+  /** What the page says about the computers while it lists all of them. */
+  const allComputers = useMemo(() => {
+    if (!allHosts) return null;
+    const enabled = hosts.filter((host) => host.enabled !== false);
+    const connected = enabled.filter((host) => statusOf(host.hostId)?.state === 'connected');
+    const readOnly = (host: HostProfileSummary) => (statusOf(host.hostId)?.permission ?? host.permission) === 'readonly';
+    const notices = hosts.flatMap<ComputerNotice>((host) => {
+      const { hostId } = host;
+      const status = statusOf(hostId);
+      const failed = hostId === activeHostId ? syncState === 'failed' : failedOthers.has(hostId);
+      const state = host.enabled === false ? (enabled.length ? null : 'disabled')
+        : isRevoked(status) ? 'revoked'
+          : status?.state === 'reconnecting' ? 'reconnecting'
+            : status?.state !== 'connected' ? 'offline' : failed ? 'failed' : null;
+      if (!state) return [];
+      const at = mobileSessionStore.getHostOfflineCacheAt(hostId) ?? mobileSessionStore.getLastSyncAt(hostId);
+      return [{ hostId, name: labelOf(host), state, at }];
+    });
+    return {
+      online: connected.length > 0,
+      loading: connected.some((host) => !mobileSessionStore.hasHostCache(host.hostId)
+        && !notices.some((notice) => notice.hostId === host.hostId)),
+      notices,
+      canStart: connected.some((host) => !readOnly(host)),
+      readOnly: connected.length > 0 && connected.every(readOnly),
+    };
+  }, [allHosts, hosts, statusOf, labelOf, activeHostId, syncState, failedOthers, listRevision]);
+
+  const listedHosts = allHosts ? hosts.map((host) => host.hostId) : activeHostId ? [activeHostId] : [];
+  const markAllRead = listedHosts.some(tellsNews) ? () => listedHosts.forEach((id) => readState.markAllRead(id)) : null;
+
+  // The end of a terminal that is on the screen has been seen.
+  const openTerminal = route.screen === 'pty' ? terminals.find((item) => item.id === route.sessionId) : undefined;
+  const terminalEnded = openTerminal && !openTerminal.running ? openTerminal.id : null;
+  useEffect(() => {
+    if (activeHostId && terminalEnded && pageVisible) readState.terminalSeen(activeHostId, terminalEnded);
+  }, [activeHostId, terminalEnded, pageVisible, readRevision]);
 
   const nextPending = useMemo(
     () => (route.screen === 'chat'
@@ -1848,6 +2143,7 @@ function CompanionAppInner() {
         mobileSessionStore.deleteHostCache(hostId);
         purgeHostLocalData(hostId);
         catalogCacheRef.current.delete(hostId);
+        askedFeaturesRef.current.delete(hostId);
         dropRequestMarks(hostId);
         window.clearTimeout(heardRef.current.get(hostId)?.timer);
         heardRef.current.delete(hostId);
@@ -1896,20 +2192,30 @@ function CompanionAppInner() {
 
   const handleOpenRow = useCallback(
     async (row: HomeRow) => {
-      if (row.otherHost) {
-        await handleSelectHost(row.otherHost.hostId);
-        if (activeHostIdRef.current !== row.otherHost.hostId) return;
-      }
+      if (row.otherHost && !(await reachHost(row.otherHost.hostId))) return;
       if (row.kind === 'pty') setRoute({ screen: 'pty', sessionId: row.sessionId });
       else await handleOpenSession(row.sessionId);
     },
-    [handleSelectHost, handleOpenSession],
+    [reachHost, handleOpenSession],
   );
 
   const goBack = useCallback(() => setRoute(parentRoute), []);
   const openNewChat = useCallback((resume: InitialResumeTarget | null = null) => {
     setRoute((current) => newChatRoute(current, resume));
   }, []);
+  /** From the list of all computers a session starts where the last one did, and the page offers the others. */
+  const openNewChatFromHome = () => {
+    if (allHosts) {
+      const usable = hosts.filter((host) => host.enabled !== false && !isRevoked(statusOf(host.hostId)));
+      const connected = usable.filter((host) => statusOf(host.hostId)?.state === 'connected'
+        && (statusOf(host.hostId)?.permission ?? host.permission) !== 'readonly');
+      const last = loadLaunchHost();
+      const target = usable.find((host) => host.hostId === last)
+        ?? connected.find((host) => host.hostId === activeHostId) ?? connected[0];
+      if (target && target.hostId !== activeHostId) void handleSelectHost(target.hostId);
+    }
+    openNewChat();
+  };
 
   const handleAttachRemote = async (entry: RemoteSessionIndexEntry) => {
     setAttachingId(entry.remoteSessionId);
@@ -1927,6 +2233,7 @@ function CompanionAppInner() {
   const handleLaunched = async (result: LaunchResult, startedOn: 'newChat' | 'home') => {
     const hostId = activeHostId;
     if (!hostId) return;
+    if (startedOn === 'newChat') saveLaunchHost(hostId);
     const { sessionId } = result;
     const here = () => activeHostIdRef.current === hostId;
     const open = () => (result.interaction === 'terminal'
@@ -1935,9 +2242,7 @@ function CompanionAppInner() {
       label: t('newChat.openStarted'),
       run: async () => {
         if (!here()) {
-          if (!hostsRef.current.some((host) => host.hostId === hostId)) return showToast(t('notif.hostNotFound'));
-          await handleSelectHost(hostId);
-          if (!here()) return;
+          if (!(await reachHost(hostId))) return;
         }
         open();
       },
@@ -2031,7 +2336,10 @@ function CompanionAppInner() {
   const handleTerminalClosed = useCallback(
     (sessionId: string) => {
       const hid = activeHostIdRef.current;
-      if (hid) mobileSessionStore.markPtyExited(hid, sessionId, null);
+      if (hid) {
+        mobileSessionStore.markPtyExited(hid, sessionId, null);
+        readState.terminalSeen(hid, sessionId);
+      }
       setRoute({ screen: 'home' });
       void loadWorkbench({ silent: true });
     },
@@ -2048,7 +2356,18 @@ function CompanionAppInner() {
 
   const renderHomeScreen = (railMode: boolean) => (
     <HomeScreen
-      key={activeHostId}
+      key={allHosts ? '*' : activeHostId}
+      all={allComputers && {
+        ...allComputers,
+        onRetry: ({ hostId, state }) => {
+          if (state === 'revoked') openPairing();
+          else if (state === 'disabled') void handleToggleHostEnabled(hostId, true);
+          else if (state !== 'failed') void handleConnectHost(hostId);
+          else if (hostId === activeHostId) refreshConversations();
+          else readOther(hostId);
+        },
+      }}
+      onMarkAllRead={markAllRead}
       positions={homePositions.current}
       pwaInstall={bootstrapping || pairSheetOpen || route.screen !== 'home' ? null : pwaInstall}
       bootstrapping={bootstrapping}
@@ -2076,13 +2395,16 @@ function CompanionAppInner() {
       onOpenSettings={() => setRoute({ screen: 'settings', at: SETTINGS_ROOT })}
       onOpenPair={() => openPairing()}
       onRetryConnect={() => void handleConnectHost(activeHostId)}
-      onRefreshConversations={refreshConversations}
+      onRefreshConversations={() => {
+        connectedOthers.forEach(readOther);
+        if (!allHosts || connectionStatus.state === 'connected') refreshConversations();
+      }}
       onEnableActiveHost={() => {
         if (activeHostId) void handleToggleHostEnabled(activeHostId, true);
       }}
       onOpenRow={(row) => void handleOpenRow(row)}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
-      onOpenNewChat={() => openNewChat()}
+      onOpenNewChat={openNewChatFromHome}
       homeList={homeList}
       offlineCacheAt={offlineCacheAt}
       // A page beside the list may have a primary button of its own.
@@ -2136,8 +2458,8 @@ function CompanionAppInner() {
 
             {route.screen === 'home' && !searching && showWideRail && (
               <WideHome
-                name={activeHost?.hostName}
-                online={activeHostLive}
+                name={allHosts ? t('home.allComputers') : activeHost?.hostName}
+                online={allComputers?.online ?? activeHostLive}
                 list={homeList}
                 onSearch={() => setSearch({ query: '', toolId: 'all' })}
               />
@@ -2147,6 +2469,7 @@ function CompanionAppInner() {
               <SearchScreen
                 key={`search-${activeHostId}`}
                 hostId={activeHostId}
+                historyOf={allHosts ? activeHost?.hostName ?? '' : null}
                 online={connectionStatus.state === 'connected' && !activeHostDisabled}
                 canResume={capabilities.canControl}
                 sessions={acpSessions}
@@ -2183,7 +2506,7 @@ function CompanionAppInner() {
                 connectionStatus={connectionStatus}
                 connectionStatusByHost={connectionStatusByHost}
                 onBack={goBack}
-                onSelectHost={(hid) => void handleSelectHost(hid)}
+                onSelectHost={chooseHost}
                 onConnectHost={handleConnectHost}
                 onDisconnectHost={handleDisconnectHost}
                 onToggleHostEnabled={handleToggleHostEnabled}
@@ -2208,6 +2531,16 @@ function CompanionAppInner() {
               open={route.screen === 'newChat'}
               hostId={activeHostId}
               computerName={activeHost?.hostName}
+              computers={allHosts ? {
+                options: hosts.filter((host) => host.enabled !== false || host.hostId === activeHostId).map((host) => ({
+                  value: host.hostId,
+                  label: labelOf(host),
+                  note: statusOf(host.hostId)?.state === 'connected'
+                    ? (statusOf(host.hostId)?.permission ?? host.permission) === 'readonly' ? t('home.readonlyShort') : undefined
+                    : t('home.switchOffline'),
+                })),
+                onPick: (hostId) => void handleSelectHost(hostId),
+              } : null}
               catalog={launchCatalog}
               capabilities={capabilities}
               initialResume={route.screen === 'newChat' ? route.resume : null}
@@ -2244,6 +2577,7 @@ function CompanionAppInner() {
                 sessionId={route.sessionId}
                 sessionTitle={homeSessionTitle(homeList, 'acp', route.sessionId)}
                 loadingLabel={t('common.loading')}
+                onReading={setReadingId}
                 connectionStatus={connectionStatus}
                 secretNotices={secretNotices}
                 capabilities={capabilities}
@@ -2290,7 +2624,9 @@ function CompanionAppInner() {
           connectionStatus={connectionStatus}
           connectionStatusByHost={connectionStatusByHost}
           attentionCountByHost={attentionCountByHost}
-          onSelectHost={(hid) => void handleSelectHost(hid)}
+          all={allHosts}
+          onSelectAll={() => changeScope('all')}
+          onSelectHost={chooseHost}
           onAddHost={() => openPairing()}
           onClose={() => setHostSwitcherOpen(false)}
         />

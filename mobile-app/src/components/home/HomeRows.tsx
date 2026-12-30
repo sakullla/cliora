@@ -37,12 +37,12 @@ export function SessionRow({ row, detail, adapterCatalog, current, query = '', o
   ].filter(Boolean).join(' · ');
 
   const location = <MatchedText text={place} query={query} />;
+  const computer = row.hostLabel ?? (row.need ? row.otherHost?.hostName : null);
   let note = location;
   if (row.need) {
     const words = t(NEED_TEXT[row.need][row.count > 1 ? 1 : 0], { count: row.count });
     note = (
       <>
-        {row.otherHost && `${row.otherHost.hostName} · `}
         <span className={row.need === 'failure' ? styles.failed : styles.waiting}>{words}</span>
         {detail ? `${t('home.need.colon')}${detail}` : place && <> · {location}</>}
       </>
@@ -53,17 +53,25 @@ export function SessionRow({ row, detail, adapterCatalog, current, query = '', o
     note = <>{t('wb.state.closed')}{place && <> · {location}</>}</>;
   }
 
+  const time = formatListTime(row.time, Date.now(), locale, t('home.yesterday'));
   const button = (
     <ListRow
       icon={<ToolIcon toolId={row.toolId} size={32} />}
-      title={<MatchedText text={title} query={query} />}
-      note={note}
-      end={formatListTime(row.time, Date.now(), locale, t('home.yesterday')) || undefined}
+      title={row.unread ? (
+        <span className={styles.unread}>
+          <span className={styles.spoken}>{t('home.unread')} </span>
+          <MatchedText text={title} query={query} />
+        </span>
+      ) : <MatchedText text={title} query={query} />}
+      note={computer ? <><MatchedText text={computer} query={query} />{(row.need || row.running || row.ended || place) && ' · '}{note}</> : note}
+      end={row.unread
+        ? <>{time}<span className={styles.unreadDot} data-testid="unread-dot" aria-hidden="true" /></>
+        : time || undefined}
       current={current}
       onClick={() => onOpen(row)}
-      testId={row.otherHost
+      testId={row.otherHost && row.attentionId
         ? `pending-cross-host-${row.otherHost.hostId}-${row.attentionId}`
-        : `${row.kind === 'pty' ? 'terminal' : 'conversation'}-row-${row.sessionId}`}
+        : `${row.kind === 'pty' ? 'terminal' : 'conversation'}-row-${row.otherHost ? `${row.otherHost.hostId}-` : ''}${row.sessionId}`}
     />
   );
   return row.need && !row.otherHost && row.attentionId

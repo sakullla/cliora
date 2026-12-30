@@ -98,6 +98,8 @@ type ChatScreenProps = {
   onOpenNextPending?: (row: HomeRow) => void;
   /** Timestamp (ms) of local offline read-only cache backing this view, or null when live. */
   offlineCacheAt?: number | null;
+  /** The end of the conversation is in view. */
+  onReachLatest?: () => void;
   renderChanges?: (props: ChatChangesSlotProps) => React.ReactNode;
   onLoadEarlierHistory: (sessionId: string) => Promise<boolean>;
   onRefreshSnapshot: (sessionId: string, requireFresh?: boolean) => Promise<AcpSessionSnapshot | null>;
@@ -157,6 +159,7 @@ function Conversation({
   nextPending = null,
   onOpenNextPending,
   offlineCacheAt = null,
+  onReachLatest,
   renderChanges,
   onLoadEarlierHistory,
   onRefreshSnapshot,
@@ -486,6 +489,9 @@ function Conversation({
     anchorRef.current = latest;
     readingAnchors.set(readingKey, latest);
   }, [pinnedToBottom, snapshot.timeline, readingKey, readingAnchors]);
+  useEffect(() => {
+    if (pinnedToBottom && !chatPaneHidden) onReachLatest?.();
+  }, [pinnedToBottom, chatPaneHidden, onReachLatest]);
   const unreadCount = useMemo(
     () => (pinnedToBottom ? 0 : unreadReplies(snapshot.timeline ?? [], anchorRef.current).length),
     [pinnedToBottom, snapshot.timeline],

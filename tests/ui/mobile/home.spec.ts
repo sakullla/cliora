@@ -1098,3 +1098,274 @@ test('a hidden command comes back after a summary failed, without another word o
   await expect(row).not.toContainText('cargo test');
   await expect(row).toContainText('cargo test --lib', { timeout: 8000 });
 });
+
+/** A turn ends on a desktop while nobody looks. */
+const finish = (page: Page, sessionId: string, options: Record<string, unknown> = {}) =>
+  page.evaluate(([id, rest]) => (window as any).__MOBILE_TEST__.finishReply(id, rest), [sessionId, options] as const);
+const dots = (page: Page) => page.getByTestId('home-screen').getByTestId('unread-dot');
+const summaryReads = (page: Page, hostId: string) => page.evaluate((id) => (window as any).__MOBILE_TEST__.getRpcLog()
+  .filter((call: any) => call.method === 'workbench_summary' && call.hostId === id).length, hostId);
+async function showAll(page: Page) {
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switch-all').click();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('全部电脑');
+}
+
+async function leaveSettings(page: Page) {
+  const home = page.getByTestId('home-screen');
+  await expect(async () => {
+    if (await home.count() === 0) await page.getByTestId('settings-back-btn').click({ timeout: 1000 });
+    await expect(home).toBeVisible({ timeout: 300 });
+  }).toPass();
+}
+
+test('a result is unread until its conversation was opened, also after a reload', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', extraSessions: 20 });
+  await page.goto(baseUrl);
+  const main = page.getByTestId('conversation-row-acp-main');
+  await expect(page.getByTestId('conversation-row-acp-extra-20')).toBeVisible();
+  await expect(dots(page)).toHaveCount(0);
+  const before = await page.getByTestId(/^conversation-row-/).evaluateAll((rows) => rows.map((row) => row.getAttribute('data-testid')));
+
+  await finish(page, 'acp-main', { text: 'All tests pass now.' });
+  await finish(page, 'acp-extra-2', { outcome: 'failed' });
+  await finish(page, 'acp-extra-5', { outcome: 'cancelled' });
+  await expect(dots(page)).toHaveCount(2);
+  await expect(main).toHaveAccessibleName(/未读/);
+  await expect(main.getByText('Authz Refactor')).toHaveCSS('font-weight', '700');
+  expect(await page.getByTestId(/^conversation-row-/).evaluateAll((rows) => rows.map((row) => row.getAttribute('data-testid')))).toEqual(before);
+  await expect(page).toHaveTitle('Cliora');
+
+  await page.getByTestId('home-filter').click();
+  await page.getByTestId('home-filter-unread').click();
+  await expect(page.getByTestId(/^conversation-row-/)).toHaveCount(2);
+  await main.click();
+  await expect(page.getByTestId('chat-screen')).toContainText('All tests pass now.');
+  await page.goBack();
+  await expect(main).toHaveCount(0);
+  await expect(dots(page)).toHaveCount(1);
+
+  // The marks are on the phone. The desktop of this test starts over with the page, so only the record is compared.
+  const record = await page.evaluate(() => localStorage.getItem('cliora.mobile.readState.v1.host-studio')!);
+  const marks = Object.values(JSON.parse(record) as Record<string, { id: string; unread: boolean }>);
+  expect(marks.filter((mark) => mark.unread).map((mark) => mark.id)).toEqual(['acp-extra-2']);
+  await more(page, 'read');
+  await expect(dots(page)).toHaveCount(0);
+  await expect(page.getByTestId('home-clear-filter')).toBeVisible();
+});
+
+test('unread marks survive a restart of the phone app and go with the computer', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', extraSessions: 2 });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toBeVisible();
+  await finish(page, 'acp-extra-1', { text: 'Done.' });
+  await expect(dots(page)).toHaveCount(1);
+  // Offline after the restart: the list and its marks come from the phone.
+  await page.addInitScript(() => {
+    const bridge = (window as any).__CLIORA_MOBILE_BRIDGE__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'mobile_send_rpc') throw { code: 'host_offline', message: 'offline', retryable: true };
+      const answer = await invoke(cmd, args);
+      return answer?.state === 'connected' ? { ...answer, state: 'host_offline', reason: 'desktop_sleeping' } : answer;
+    };
+  });
+  await page.reload();
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toBeVisible();
+  await expect(dots(page)).toHaveCount(1);
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId('settings-host-host-studio').click();
+  await page.getByTestId('settings-host-remove').click();
+  await page.getByTestId('settings-remove-confirm').click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora.mobile.readState.v1.host-studio'))).toBeNull();
+});
+
+test('renaming and a terminal that still runs are no news, a terminal that ends is', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none' });
+  await page.goto(baseUrl);
+  const terminal = page.getByTestId('terminal-row-pty-hidden');
+  await expect(terminal).toBeVisible();
+  const emit = (event: unknown) => page.evaluate((data) => (window as any).__MOBILE_TEST__.emitEvent({
+    kind: 'remote_event', payload: { host_id: 'host-studio', seq: 1, event: data },
+  }), event);
+  await emit({ event: 'session_meta_updated', data: { session_id: 'acp-main', custom_title: 'Renamed', archived: false } });
+  await emit({ event: 'pty_output', data: { session_id: 'pty-hidden', offset: 0, data_base64: 'aGk=' } });
+  await expect(page.getByTestId('conversation-row-acp-main')).toContainText('Renamed');
+  await expect(dots(page)).toHaveCount(0);
+  await emit({ event: 'pty_exit', data: { session_id: 'pty-hidden', exit_code: 0 } });
+  await expect(terminal.getByTestId('unread-dot')).toBeVisible();
+  await terminal.click();
+  await expect(page.getByTestId('terminal-screen')).toBeVisible();
+  await page.goBack();
+  await expect(terminal).toBeVisible();
+  await expect(dots(page)).toHaveCount(0);
+});
+
+test('an older desktop offers nothing about unread sessions', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', extraSessions: 3, legacyHost: true });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toBeVisible();
+  await finish(page, 'acp-extra-1', { text: 'Done.' });
+  await page.evaluate(() => (window as any).__MOBILE_TEST__.emitEvent({ kind: 'remote_event', payload: {
+    host_id: 'host-studio', seq: 1, event: { event: 'pty_exit', data: { session_id: 'pty-hidden', exit_code: 0 } } } }));
+  await expect(page.getByTestId('terminal-row-pty-hidden')).toContainText('已结束');
+  await expect(dots(page)).toHaveCount(0);
+  await page.getByTestId('home-filter').click();
+  await expect(page.getByTestId('home-filter-all')).toBeVisible();
+  await expect(page.getByTestId('home-filter-unread')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByTestId('home-more-btn').click();
+  await expect(page.getByTestId('home-more-btn-search')).toBeVisible();
+  await expect(page.getByTestId('home-more-btn-read')).toHaveCount(0);
+});
+
+test('all computers: ten sessions of each in one list, remembered, and each goes on by itself', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', noTerminals: true, extraSessions: 9, hostBSessions: 10 });
+  await page.goto(baseUrl);
+  const rows = page.getByTestId(/^conversation-row-/);
+  await expect(rows).toHaveCount(10);
+  // One computer in view: the others are not read.
+  expect(await summaryReads(page, 'host-macmini')).toBe(0);
+  await showAll(page);
+  await expect(rows).toHaveCount(20);
+  await expect(page.getByTestId('conversation-row-acp-extra-1')).toContainText('Studio-Linux');
+  const far = page.getByTestId('conversation-row-host-macmini-acp-extra-1');
+  await expect(far).toContainText('MacMini-Build');
+  await assertNoHorizontalOverflow(page, 'all computers');
+  await page.reload();
+  await expect(rows).toHaveCount(20);
+
+  await page.evaluate(() => (window as any).__MOBILE_TEST__.emitEvent({ kind: 'connection_status_changed', payload: {
+    hostId: 'host-studio', hostName: 'Studio-Linux', state: 'host_offline', activeTransport: null, activeEndpoint: null,
+    permission: 'control', allowPersistentRules: false, sessionBindingId: null, reason: 'desktop_sleeping',
+    attemptCount: 0, lastConnectedAt: 1, routeAttempts: [],
+  } }));
+  await expect(page.getByTestId('home-computer-host-studio')).toContainText(/Studio-Linux 离线 · 同步于 \d/);
+  await expect(rows).toHaveCount(20);
+  await finish(page, 'acp-extra-1', { hostId: 'host-macmini', text: 'Built.' });
+  await expect(far.getByTestId('unread-dot')).toBeVisible();
+  await expect(dots(page)).toHaveCount(1);
+
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switch-host-macmini').click();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('MacMini-Build');
+  await expect(rows).toHaveCount(10);
+  await expect(page.getByTestId('conversation-row-acp-extra-1').getByTestId('unread-dot')).toBeVisible();
+});
+
+test('other computers are read at most every four seconds, and only while the list is on the screen', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', noTerminals: true, hostBSessions: 2 });
+  await page.clock.install();
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await showAll(page);
+  await page.clock.runFor(100);
+  await expect.poll(() => summaryReads(page, 'host-macmini')).toBe(1);
+  for (let i = 0; i < 5; i += 1) await finish(page, 'acp-extra-1', { hostId: 'host-macmini', text: `Step ${i}` });
+  await page.clock.runFor(3500);
+  expect(await summaryReads(page, 'host-macmini')).toBe(1);
+  await page.clock.runFor(1000);
+  await expect.poll(() => summaryReads(page, 'host-macmini')).toBe(2);
+  await page.getByTestId('home-settings-btn').click();
+  await finish(page, 'acp-extra-1', { hostId: 'host-macmini', text: 'Unseen' });
+  await page.clock.runFor(20_000);
+  expect(await summaryReads(page, 'host-macmini')).toBe(2);
+});
+
+test('a computer that is turned off, revoked or removed leaves the list at once', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', noTerminals: true, hostBSessions: 2 });
+  await patchBridge(page, async (cmd, args, answer, win) => {
+    if (cmd !== 'mobile_set_host_enabled') return answer();
+    const { hosts } = await win.__CLIORA_MOBILE_BRIDGE__.invoke('mobile_list_hosts');
+    return { ...hosts.find((host: any) => host.hostId === args.hostId), enabled: args.enabled };
+  });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await showAll(page);
+  const far = page.getByTestId(/^conversation-row-host-macmini-/);
+  await expect(far).toHaveCount(2);
+  await page.evaluate(() => (window as any).__MOBILE_TEST__.emitEvent({ kind: 'connection_status_changed', payload: {
+    hostId: 'host-macmini', hostName: 'MacMini-Build', state: 'host_offline', activeTransport: null, activeEndpoint: null,
+    permission: 'readonly', allowPersistentRules: false, sessionBindingId: null, reason: 'device_revoked',
+    attemptCount: 0, lastConnectedAt: 1, routeAttempts: [],
+  } }));
+  await expect(far).toHaveCount(0);
+  await expect(page.getByTestId('home-computer-host-macmini')).toContainText('已取消');
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+
+  await page.reload();
+  await expect(far).toHaveCount(2);
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId('settings-host-host-macmini').click();
+  await page.getByTestId('settings-host-enabled').click();
+  await expect(page.getByTestId('settings-host-enabled')).toHaveAttribute('aria-checked', 'false');
+  await leaveSettings(page);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await expect(far).toHaveCount(0);
+  await page.getByTestId('home-settings-btn').click();
+  await page.getByTestId('settings-open-hosts').click();
+  await page.getByTestId('settings-host-host-macmini').click();
+  await page.getByTestId('settings-host-remove').click();
+  await page.getByTestId('settings-remove-confirm').click();
+  await expect(page.getByTestId('settings-host-host-macmini')).toHaveCount(0);
+  await leaveSettings(page);
+  // One computer is left, and the page is the one it always was.
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('Studio-Linux');
+  await expect(page.getByTestId('conversation-row-acp-main')).not.toContainText('Studio-Linux');
+  await page.getByTestId('host-switcher-pill').click();
+  await expect(page.getByTestId('host-switcher-add-btn')).toBeVisible();
+  await expect(page.getByTestId('host-switch-all')).toHaveCount(0);
+});
+
+test('a session of another computer opens there; one that cannot be reached leaves everything in place', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', noTerminals: true, hostBSessions: 2 });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await showAll(page);
+  const far = page.getByTestId('conversation-row-host-macmini-acp-extra-2');
+  await expect(far).toBeVisible();
+  await page.evaluate(() => {
+    const win = window as any;
+    const away = { hostId: 'host-macmini', hostName: 'MacMini-Build', state: 'host_offline', activeTransport: null,
+      activeEndpoint: null, permission: 'readonly', allowPersistentRules: false, sessionBindingId: null,
+      reason: 'desktop_sleeping', attemptCount: 0, lastConnectedAt: 1, routeAttempts: [] };
+    const invoke = win.__CLIORA_MOBILE_BRIDGE__.invoke;
+    win.selected = [];
+    win.away = true;
+    win.__CLIORA_MOBILE_BRIDGE__.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'mobile_select_host') win.selected.push(args.hostId);
+      return win.away && cmd === 'mobile_connect' && args.hostId === 'host-macmini' ? away : invoke(cmd, args);
+    };
+    win.__MOBILE_TEST__.emitEvent({ kind: 'connection_status_changed', payload: away });
+  });
+  await expect(page.getByTestId('home-computer-host-macmini')).toContainText('MacMini-Build 离线 · 同步于');
+  await far.click();
+  await expect(page.getByRole('status').filter({ hasText: '无法连接 MacMini-Build' })).toBeVisible();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).selected)).toEqual([]);
+  await page.evaluate(() => { (window as any).away = false; });
+  await far.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).selected)).toEqual(['host-macmini']);
+  await page.goBack();
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('全部电脑');
+  await expect(page.getByTestId('conversation-row-host-studio-acp-main')).toBeVisible();
+});
+
+test('the search over all computers finds sessions by name on each and says whose history it reads', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', noTerminals: true, extraSessions: 2, hostBSessions: 3 });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await showAll(page);
+  await expect(page.getByTestId('conversation-row-host-macmini-acp-extra-1')).toBeVisible();
+  await page.getByTestId('home-search-btn').click();
+  await page.getByTestId('search-input').fill('flaky upload');
+  await expect(page.getByTestId('search-open').getByTestId(/^conversation-row-/)).toHaveCount(2);
+  await expect(page.getByTestId('search-history-of')).toContainText('Studio-Linux');
+  await page.getByTestId('conversation-row-host-macmini-acp-extra-1').click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId('search-input')).toHaveValue('flaky upload');
+});

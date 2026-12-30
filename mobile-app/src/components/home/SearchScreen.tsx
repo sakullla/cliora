@@ -21,6 +21,8 @@ export type SearchState = { query: string; toolId: string; scope?: 'all' | 'open
 
 type SearchScreenProps = {
   hostId: string;
+  /** Set while all computers are listed: the name of the one whose history is searched. */
+  historyOf?: string | null;
   online: boolean;
   canResume: boolean;
   sessions: readonly AcpSessionSnapshot[];
@@ -39,6 +41,7 @@ const toMs = (time: number | null) => (time && time < 1e12 ? time * 1000 : time)
 /** Finds open sessions and the saved history of the desktop. Offline it searches the last synced history. */
 export function SearchScreen({
   hostId,
+  historyOf = null,
   online,
   canResume,
   sessions,
@@ -82,9 +85,9 @@ export function SearchScreen({
     // A body match may point to a session already open. Native IDs are unique within one CLI.
     const inside = new Set(found.map(item => item.nativeId && openIds.get(keyFor(item.toolId, item.nativeId))).filter(Boolean));
     return [...homeList.needsYou, ...homeList.recent, ...homeList.archived].filter(row =>
-      !row.otherHost && (toolId === 'all' || row.toolId === toolId)
-      && (matchesRow(row, query, nameOf(row.toolId)) || (row.kind === 'acp' && inside.has(row.sessionId))));
-  }, [homeList, query, toolId, adapterCatalog, found, openIds, showOpen]);
+      (!row.otherHost || (historyOf !== null && !row.offline)) && (toolId === 'all' || row.toolId === toolId)
+      && (matchesRow(row, query, nameOf(row.toolId)) || (row.kind === 'acp' && !row.otherHost && inside.has(row.sessionId))));
+  }, [homeList, historyOf, query, toolId, adapterCatalog, found, openIds, showOpen]);
 
   const saved = useMemo(() => {
     if (scope === 'open') return [];
@@ -94,7 +97,7 @@ export function SearchScreen({
 
   const toolIds = [...new Set([
     ...history.tools, ...sessions.map(session => session.toolId),
-    ...homeList.recent.map(row => row.toolId), ...homeList.needsYou.flatMap(row => row.otherHost ? [] : [row.toolId]),
+    ...homeList.recent.map(row => row.toolId), ...homeList.needsYou.flatMap(row => row.otherHost && historyOf === null ? [] : [row.toolId]),
     ...(toolId === 'all' ? [] : [toolId]),
   ].filter(Boolean))].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
   const loading = showHistory && (history.loading || composing);
@@ -150,6 +153,9 @@ export function SearchScreen({
           />
         )}
       </div>
+      {historyOf !== null && scope !== 'open' && (
+        <p className={styles.note} data-testid="search-history-of">{t('search.historyOf', { name: historyOf })}</p>
+      )}
       {!online && showHistory && <p className={styles.note} role="status">{t('search.offline')}</p>}
       <div className={styles.results} aria-busy={loading}>
         {open.length > 0 && (

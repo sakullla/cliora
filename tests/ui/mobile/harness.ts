@@ -69,6 +69,8 @@ export type HarnessOptions = {
   hostBPermission?: 'control' | 'readonly';
   /** Give hostB (MacMini-Build) an actionable pending approval session for cross-host R5 tests. */
   hostBPending?: boolean;
+  /** Conversations of hostB with their own names. Without it hostB answers like hostA. */
+  hostBSessions?: number;
   /** Fields of the main session snapshot, for example `plans` or `plan`. */
   snapshot?: Record<string, unknown>;
   /** Items after the built-in timeline of the main session. */
@@ -678,9 +680,9 @@ export function createHarness(opts: HarnessOptions) {
 
     // What the agent last produced, per conversation. `finishReply` changes it as a turn on the desktop would.
     const endedTurns = new Map<string, { turnId: string; outcome: string; messageId?: string; length?: number }>();
-    const summarize = (sessions: any[]) => opts.legacyHost ? sessions : sessions.map((session) => {
-      const ended = endedTurns.get(session.id);
-      const reply = session.id === acpMain.id
+    const summarize = (sessions: any[], prefix = '') => opts.legacyHost ? sessions : sessions.map((session) => {
+      const ended = endedTurns.get(prefix + session.id);
+      const reply = session.id === acpMain.id && !prefix
         ? acpMain.timeline.findLast((item: any) => item.kind === 'message' && item.role === 'agent' && !item.subagent)
         : null;
       return {
@@ -696,6 +698,27 @@ export function createHarness(opts: HarnessOptions) {
     });
 
     // Uploaded files by the id the page chose, with the rules of mobile_remote/attachments.rs.
+    const hostBList = Array.from({ length: opts.hostBSessions ?? 0 }, (_, i) => ({
+      // The first ids are those of hostA: two computers know nothing of each other.
+      id: `acp-extra-${i + 1}`,
+      tool_id: 'codex',
+      project_id: null,
+      directory: `/srv/build/job-${i + 1}`,
+      state: 'ready',
+      title: i === 0 ? extraTitles[0] : `Build job ${i + 1}`,
+      custom_title: null,
+      archived: false,
+      pending_count: 0,
+      timeline_count: 2,
+      last_message_preview: null,
+      seq: 2,
+      updated_at: 1765598000 - i * 5400,
+      has_ssh_owner: false,
+      end_reason: '',
+      permission_profile: 'manual',
+      permission_profile_locked: false,
+    }));
+
     const uploads = new Map<string, { name: string; total: number; bytes: string; sent: boolean }>();
     const refuse = (code: string, message: string) => ({ code, message, retryable: false });
     const checkUploads = (attachments: any[] = []) => {
@@ -718,15 +741,17 @@ export function createHarness(opts: HarnessOptions) {
       /** What arrived so far: name, size and content of every upload. */
       getUploads: () => [...uploads].map(([id, upload]) => ({ id, ...upload, received: upload.bytes.length })),
       /** A turn of a conversation ends on the desktop, with `text` as its reply when given. */
-      finishReply: (sessionId: string, { text = '', outcome = 'end_turn' }: { text?: string; outcome?: string } = {}) => {
-        const previous = endedTurns.get(sessionId);
+      finishReply: (sessionId: string, { text = '', outcome = 'end_turn', hostId }: { text?: string; outcome?: string; hostId?: string } = {}) => {
+        const turnKey = hostId === hostB.hostId && hostBList.length ? `b:${sessionId}` : sessionId;
+        const previous = endedTurns.get(turnKey);
         const turnId = `turn-done-${endedTurns.size + 1}-${Number(previous?.turnId.split('-').pop() ?? 0) + 1}`;
-        endedTurns.set(sessionId, {
+        endedTurns.set(turnKey, {
           turnId, outcome,
           messageId: text ? `reply-${turnId}` : previous?.messageId,
           length: text ? text.length : previous?.length,
         });
-        const target: any = sessionId === acpMain.id ? acpMain : extraSessions.find((session) => session.id === sessionId);
+        const target: any = hostId === hostB.hostId && hostBList.length ? hostBList.find((session) => session.id === sessionId)
+          : sessionId === acpMain.id ? acpMain : extraSessions.find((session) => session.id === sessionId);
         if (target) {
           target.state = 'ready';
           target.seq += 1;
@@ -739,12 +764,14 @@ export function createHarness(opts: HarnessOptions) {
             });
           }
         }
-        const event = { event: 'attention_updated', data: { items: attentionItems, secret_notices: secretNotices } };
+        const ofB = hostId === hostB.hostId;
+        const event = { event: 'attention_updated', data: ofB
+          ? { items: [], secret_notices: [] } : { items: attentionItems, secret_notices: secretNotices } };
         if (win.__MOBILE_TEST__.emitRemote) win.__MOBILE_TEST__.emitRemote(event);
         else {
           for (const fn of listeners) {
             fn({ kind: 'remote_event', payload: {
-              host_id: sessionId === 'acp-hostb-1' ? hostB.hostId : activeHostId ?? hostA.hostId, event,
+              host_id: ofB || sessionId === 'acp-hostb-1' ? hostB.hostId : activeHostId ?? hostA.hostId, event,
             } });
           }
         }
@@ -1187,6 +1214,13 @@ export function createHarness(opts: HarnessOptions) {
                     },
                   };
                 }
+                if (targetHid === hostB.hostId && opts.hostBSessions !== undefined) {
+                  return { kind: 'workbench_summary', payload: {
+                    host_id: hostB.hostId, host_name: hostB.hostName, generated_at: 1765600000, attention: [],
+                    secret_notices: [], acp_sessions: summarize(structuredClone(hostBList), 'b:'), pty_sessions: [],
+                    pty_grids: [], unattached_remote_sessions: [],
+                  } };
+                }
                 const liveAttention = attentionItems.filter((item: any) => {
                   if (item.session_id === acpMain.id) return acpMain.pending.length > 0;
                   const ex = extraSessions.find((s) => s.id === item.session_id);
@@ -1195,7 +1229,7 @@ export function createHarness(opts: HarnessOptions) {
                 return {
                   kind: 'workbench_summary',
                   payload: {
-                    host_id: activeHostId ?? hostA.hostId,
+                    host_id: targetHid,
                     host_name: hostA.hostName,
                     generated_at: 1765600000,
                     attention: liveAttention,

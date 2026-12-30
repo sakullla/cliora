@@ -584,6 +584,7 @@ export class MobileSessionStore {
         this.configFingerprints.delete(key);
       }
     }
+    this.listsChanged();
     this.emitSet(this.acpListListeners.get(hostId));
     this.emitSet(this.ptyListListeners.get(hostId));
     for (const sid of prevHistoryIds) {
@@ -633,6 +634,22 @@ export class MobileSessionStore {
     }
   }
 
+  /** Moves with every change of a session list, whichever computer it belongs to. */
+  private listRevision = 0;
+  private anyListListeners = new Set<Listener>();
+
+  subscribeLists = (listener: Listener): (() => void) => {
+    this.anyListListeners.add(listener);
+    return () => { this.anyListListeners.delete(listener); };
+  };
+
+  getListRevision = (): number => this.listRevision;
+
+  private listsChanged(): void {
+    this.listRevision += 1;
+    this.emitSet(this.anyListListeners);
+  }
+
   private emitSet(set: Set<Listener> | undefined): void {
     if (!set || set.size === 0) return;
     for (const listener of set) {
@@ -642,20 +659,16 @@ export class MobileSessionStore {
 
   private rebuildAcpList(hostId: string): void {
     const cache = this.caches.get(hostId);
-    if (!cache) {
-      this.acpListSnapshots.delete(hostId);
-      return;
-    }
-    this.acpListSnapshots.set(hostId, Object.values(cache.acpSessions));
+    if (cache) this.acpListSnapshots.set(hostId, Object.values(cache.acpSessions));
+    else this.acpListSnapshots.delete(hostId);
+    this.listsChanged();
   }
 
   private rebuildPtyList(hostId: string): void {
     const cache = this.caches.get(hostId);
-    if (!cache) {
-      this.ptyListSnapshots.delete(hostId);
-      return;
-    }
-    this.ptyListSnapshots.set(hostId, Object.values(cache.ptySessions));
+    if (cache) this.ptyListSnapshots.set(hostId, Object.values(cache.ptySessions));
+    else this.ptyListSnapshots.delete(hostId);
+    this.listsChanged();
   }
 
   private scheduleFlush(): void {
@@ -1282,6 +1295,16 @@ export class MobileSessionStore {
     return (hostId && this.caches.get(hostId)?.acpActivity) || {};
   }
 
+  /** What the last summary of a computer said, for the marks of what was read. */
+  getAcpSummaries(hostId: string): readonly AcpSessionSummary[] {
+    return Object.values(this.caches.get(hostId)?.acpSummaries ?? {});
+  }
+
+  /** When the lists of a computer were last in step with it, in milliseconds. */
+  getLastSyncAt(hostId: string): number | null {
+    return this.caches.get(hostId)?.lastSyncAt ?? null;
+  }
+
   /** The newest sequence known per session. A list entry that was never opened has none of its own. */
   getAcpVersions(hostId: string | null | undefined): Record<string, number> {
     const cache = hostId ? this.caches.get(hostId) : null;
@@ -1463,6 +1486,13 @@ export function useAcpSessionList(
     [hostId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Follows the session lists of every computer. The value only tells that one of them moved. */
+export function useSessionListRevision(): number {
+  return useSyncExternalStore(
+    mobileSessionStore.subscribeLists, mobileSessionStore.getListRevision, mobileSessionStore.getListRevision,
+  );
 }
 
 export function useHostOfflineCacheAt(hostId: string | null | undefined): number | null {

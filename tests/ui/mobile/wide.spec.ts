@@ -179,3 +179,21 @@ for (const width of [900, 1200]) {
     expect((await filled())[0]).toContain('approve-once');
   });
 }
+
+test('beside the list, what arrives in the open conversation is read and the rest is not', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await installBridge(page, { pendingMode: 'none', extraSessions: 3 });
+  await page.goto(baseUrl);
+  const main = page.getByTestId('conversation-row-acp-main');
+  await main.click();
+  await expect(page.getByTestId('chat-screen')).toBeVisible();
+  const finish = (id: string, text: string) => page.evaluate(([session, reply]) =>
+    (window as any).__MOBILE_TEST__.finishReply(session, { text: reply }), [id, text]);
+  await finish('acp-main', 'Read as it comes.');
+  await finish('acp-extra-1', 'Nobody looks.');
+  await expect(page.getByTestId('chat-screen')).toContainText('Read as it comes.');
+  await expect(page.getByTestId('conversation-row-acp-extra-1').getByTestId('unread-dot')).toBeVisible();
+  await expect(main.getByTestId('unread-dot')).toHaveCount(0);
+  await page.getByTestId('conversation-row-acp-extra-2').click();
+  await expect(main.getByTestId('unread-dot')).toHaveCount(0);
+});

@@ -1,5 +1,6 @@
 import { useCallback, useEffect } from 'react';
 import { useMobileI18n } from '../../i18n/mobileI18n';
+import { MAX_IMAGE_ATTACHMENTS } from '../../models/companionModels';
 import { pictureErrorKey, readPictures, type DraftImage, type ImageProblem } from '../../models/draftPictures';
 import { createHostState } from './hostState';
 
@@ -43,6 +44,16 @@ export function useDraftImages(hostId: string | null) {
     add,
     cancel,
     remove: (id: string) => store.set(key, { images: store.get(key).images.filter((item) => item.id !== id), error: null }),
+    /** The pictures go along to the draft of another computer. */
+    moveTo: (nextHost: string) => {
+      const { images } = store.get(key);
+      if (!images.length) return;
+      const all = [...store.get(nextHost).images, ...images];
+      store.set(nextHost, {
+        images: all.slice(0, MAX_IMAGE_ATTACHMENTS), error: all.length > MAX_IMAGE_ATTACHMENTS ? 'too_many' : null,
+      });
+      store.set(key, { images: [], batch: null, error: null });
+    },
     clear: () => store.set(key, { images: [], batch: null, error: null }),
   };
 }

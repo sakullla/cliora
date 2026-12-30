@@ -106,6 +106,7 @@ export const launchZh = {
   'newChat.doneEditing': '完成编辑',
   'newChat.pastShort': '从历史继续',
   'newChat.target': '在 {{computer}} 上启动',
+  'newChat.computer': '启动电脑',
   'newChat.draftLength': '{{count}} 字符',
 } as const;
 
@@ -215,5 +216,6 @@ export const launchEn: Record<keyof typeof launchZh, string> = {
   'newChat.doneEditing': 'Finish editing',
   'newChat.pastShort': 'Resume',
   'newChat.target': 'Start on {{computer}}',
+  'newChat.computer': 'Start on',
   'newChat.draftLength': 'Characters · {{count}}',
 };

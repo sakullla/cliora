@@ -1052,3 +1052,35 @@ test('"Show sessions" goes to the list, also from a page opened out of the setti
   await page.getByTestId('new-chat-problem').getByRole('button', { name: '查看会话' }).click();
   await expect(page.getByTestId('wide-empty-canvas')).toBeVisible();
 });
+
+test('from all computers a session starts where the last one did, and what was written goes to another one', async ({ page }) => {
+  await installBridge(page, { pendingMode: 'none', noTerminals: true, hostBSessions: 2, hostBPermission: 'control' });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('conversation-row-acp-main')).toBeVisible();
+  await page.getByTestId('home-new-chat-fab').click();
+  await expect(page.getByTestId('new-chat-submit-btn')).toBeEnabled();
+  // With one computer in view the page offers no other.
+  await expect(page.getByTestId('new-chat-computer')).toHaveCount(0);
+  await page.goBack();
+  await page.getByTestId('host-switcher-pill').click();
+  await page.getByTestId('host-switch-all').click();
+  await page.getByTestId('home-new-chat-fab').click();
+  const computer = page.getByTestId('new-chat-computer');
+  await expect(computer).toContainText('Studio-Linux');
+  await page.getByTestId('new-chat-prompt-input').fill('Check the nightly build');
+  await computer.click();
+  await page.getByTestId('new-chat-computer-host-macmini').click();
+  await expect(computer).toContainText('MacMini-Build');
+  await expect(page.getByTestId('new-chat-prompt-input')).toHaveValue('Check the nightly build');
+  await page.getByTestId('new-chat-submit-btn').click();
+  await expect(page.getByTestId('new-chat-sheet')).toHaveCount(0);
+  const launch = await page.evaluate(() => (window as any).__MOBILE_TEST__.getRpcLog()
+    .filter((call: any) => call.method === 'launch_session').map((call: any) => call.hostId));
+  expect(launch).toEqual(['host-macmini']);
+  await page.reload();
+  await page.evaluate(() => (window as any).__CLIORA_MOBILE_BRIDGE__.invoke('mobile_list_hosts'));
+  await expect(page.getByTestId('host-switcher-pill')).toContainText('全部电脑');
+  await page.getByTestId('home-new-chat-fab').click();
+  await expect(computer).toContainText('MacMini-Build');
+  await expect(page.getByTestId('new-chat-prompt-input')).toHaveValue('');
+});

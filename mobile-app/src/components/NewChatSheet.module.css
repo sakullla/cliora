@@ -329,3 +329,21 @@
   overflow-wrap: anywhere;
   color: var(--text-2);
 }
+
+.computerPick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  font-size: var(--fs-control);
+  color: var(--text-3);
+}
+
+.computerPick > span {
+  flex: none;
+}
+
+.computerPick > button {
+  min-width: 0;
+}

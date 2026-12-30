@@ -1,7 +1,7 @@
 import { useMobileI18n } from '../i18n/mobileI18n';
 import type { ConnectionStatus, HostProfileSummary } from '../types/companion';
 import { BottomSheet } from './BottomSheet';
-import { IconCheck, IconPlus } from './Icons';
+import { IconCheck, IconComputer, IconPlus } from './Icons';
 import { ListGroup, ListRow } from './ui';
 import { useHostFilter } from './useHostFilter';
 import styles from './HostSwitcherSheet.module.css';
@@ -13,6 +13,9 @@ type HostSwitcherSheetProps = {
   connectionStatus: ConnectionStatus;
   connectionStatusByHost: Record<string, ConnectionStatus>;
   attentionCountByHost: Record<string, number>;
+  /** Home lists every computer. */
+  all: boolean;
+  onSelectAll: () => void;
   onSelectHost: (hostId: string) => void;
   onAddHost: () => void;
   onClose: () => void;
@@ -26,6 +29,8 @@ export function HostSwitcherSheet({
   connectionStatus,
   connectionStatusByHost,
   attentionCountByHost,
+  all,
+  onSelectAll,
   onSelectHost,
   onAddHost,
   onClose,
@@ -37,9 +42,22 @@ export function HostSwitcherSheet({
     <BottomSheet open={open} onClose={onClose} title={t('home.switchHostTitle')} testId="host-switcher-sheet">
       {filter.search}
       <ListGroup>
+        {hosts.length > 1 && (
+          <ListRow
+            icon={<span className={styles.add}><IconComputer size={18} /></span>}
+            title={t('home.allComputers')}
+            current={all}
+            end={all && <span className={styles.end}><IconCheck size={20} /></span>}
+            onClick={() => {
+              onClose();
+              if (!all) onSelectAll();
+            }}
+            testId="host-switch-all"
+          />
+        )}
         {filter.rows.map((host) => {
-          const active = host.hostId === activeHostId;
-          const status = connectionStatusByHost[host.hostId] ?? (active ? connectionStatus : null);
+          const active = !all && host.hostId === activeHostId;
+          const status = connectionStatusByHost[host.hostId] ?? (host.hostId === activeHostId ? connectionStatus : null);
           const state = host.enabled === false ? 'disabled' : status?.state ?? 'host_offline';
           const waiting = attentionCountByHost[host.hostId] ?? 0;
           // A desktop that is online and can be controlled needs no words.

@@ -30,6 +30,8 @@ export type HomeRow = {
   sessionId: string;
   /** Set on a session of another desktop, which opens after a switch. */
   otherHost: { hostId: string; hostName: string } | null;
+  /** The computer, named only where sessions of several computers are listed. */
+  hostLabel: string | null;
   toolId: string;
   /** Null when the session has no name of its own; the page then shows the CLI. */
   title: string | null;
@@ -46,8 +48,14 @@ export type HomeRow = {
   seq: number;
   running: boolean;
   ended: boolean;
+  /** Something came after the last visit on this phone. */
+  unread: boolean;
+  /** What the last connection left behind: the computer is away. */
+  offline: boolean;
   /** Milliseconds, or null when the desktop does not know. */
   time: number | null;
+  /** The order in the list: `time`, or when this phone last saw the session move. */
+  lastSeen: number;
 };
 
 export type HomeSecret = {
@@ -136,7 +144,12 @@ type HomeListInput = {
   versions?: Readonly<Record<string, number>>;
   /** Moves when the active desktop reports other waiting requests than before. */
   revision?: number;
+  /** `acp|<session>` and `pty|<session>` of what has not been read. */
+  unread?: ReadonlySet<string>;
 };
+
+/** Another computer in the list of all computers. */
+export type OtherHostInput = Omit<HomeListInput, 'otherHosts'> & { hostId: string; hostName: string };
 
 const NEED_ORDER: Record<HomeNeed, number> = { approval: 0, answer: 0, auth: 0, failure: 1 };
 
@@ -225,7 +238,11 @@ function rowFromAttention(item: AttentionGroup, other: HostAttention | null, rev
     seq: 0,
     running: false,
     ended: false,
+    unread: false,
+    offline: false,
+    hostLabel: null,
     time: null,
+    lastSeen: 0,
   };
 }
 
@@ -239,12 +256,20 @@ function groupBySession(items: readonly AttentionGroup[]): Map<string, Attention
   return groups;
 }
 
+const rank = (row: HomeRow) => (row.running ? 0 : row.ended ? 2 : 1);
+const byActivity = (a: HomeRow, b: HomeRow) =>
+  rank(a) - rank(b) || b.lastSeen - a.lastSeen || a.key.localeCompare(b.key);
+const byNeed = (a: HomeRow, b: HomeRow) =>
+  NEED_ORDER[a.need!] - NEED_ORDER[b.need!]
+  || Number(Boolean(a.otherHost)) - Number(Boolean(b.otherHost))
+  || a.key.localeCompare(b.key);
+
 /**
  * One list without repeats: what needs the user first (requests before failures, this desktop before the
  * others), then everything else by last activity. The order depends on nothing but the arguments.
  */
 export function buildHomeList(input: HomeListInput): HomeList {
-  const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {}, revision = 0 } = input;
+  const { sessions, terminals, attention, otherHosts, live, activity = {}, versions = {}, revision = 0, unread } = input;
   const names = titlesFor(input);
   const items = groupBySession(attention);
   const rows: HomeRow[] = [];
@@ -264,6 +289,7 @@ export function buildHomeList(input: HomeListInput): HomeList {
     const project = extractDirectoryBasename(session.directory, '');
     const parsed = session.info?.updatedAt ? Date.parse(session.info.updatedAt) : NaN;
     const count = Math.max(1, session.pending?.length ?? 0, item?.pending_count ?? 0);
+    const time = Number.isFinite(parsed) ? parsed : null;
     const row: HomeRow = {
       key,
       kind: 'acp',
@@ -279,7 +305,11 @@ export function buildHomeList(input: HomeListInput): HomeList {
       seq: versions[session.id] ?? session.seq,
       running: live && (session.state === 'running' || session.state === 'starting'),
       ended: !acpIsLive(session),
-      time: Number.isFinite(parsed) ? parsed : null,
+      unread: unread?.has(`acp|${session.id}`) ?? false,
+      offline: !live,
+      hostLabel: null,
+      time,
+      lastSeen: time ?? activity[session.id] ?? 0,
     };
     if (session.archived && !need) archived.push(row);
     else rows.push(row);
@@ -304,7 +334,11 @@ export function buildHomeList(input: HomeListInput): HomeList {
       seq: 0,
       running: false,
       ended: !terminal.running,
+      unread: unread?.has(`pty|${terminal.id}`) ?? false,
+      offline: !live,
+      hostLabel: null,
       time: terminal.startedAt || null,
+      lastSeen: terminal.startedAt || activity[terminal.id] || 0,
     });
   }
 
@@ -323,16 +357,8 @@ export function buildHomeList(input: HomeListInput): HomeList {
     if (!known || (known.need === 'failure' && row.need !== 'failure')) others.set(row.key, row);
   }
 
-  const lastSeen = (row: HomeRow) => row.time ?? activity[row.sessionId] ?? 0;
-  const rank = (row: HomeRow) => (row.running ? 0 : row.ended ? 2 : 1);
-  const byActivity = (a: HomeRow, b: HomeRow) =>
-    rank(a) - rank(b) || lastSeen(b) - lastSeen(a) || a.key.localeCompare(b.key);
-
   return {
-    needsYou: [...rows.filter((row) => row.need), ...others.values()].sort((a, b) =>
-      NEED_ORDER[a.need!] - NEED_ORDER[b.need!]
-      || Number(Boolean(a.otherHost)) - Number(Boolean(b.otherHost))
-      || a.key.localeCompare(b.key)),
+    needsYou: [...rows.filter((row) => row.need), ...others.values()].sort(byNeed),
     secrets: [
       ...attention.filter((item) => item.kind === 'secret_desktop_only').map((item) => toSecret(item, null, '')),
       ...otherHosts.filter((entry) => entry.item.kind === 'secret_desktop_only')
@@ -340,6 +366,46 @@ export function buildHomeList(input: HomeListInput): HomeList {
     ],
     recent: rows.filter((row) => !row.need).sort(byActivity),
     archived: archived.sort(byActivity),
+  };
+}
+
+/**
+ * The sessions of several computers in one list, each with the name of its computer. Every computer is built on
+ * its own, so equal session ids never meet. `active` is null while the computer in use is not to be shown.
+ */
+export function buildAllHostsList(
+  active: { hostName: string; input: HomeListInput } | null,
+  others: readonly OtherHostInput[],
+): HomeList {
+  const lists: HomeList[] = [];
+  if (active) {
+    const list = buildHomeList(active.input);
+    const label = (row: HomeRow): HomeRow => ({ ...row, hostLabel: row.otherHost?.hostName ?? active.hostName });
+    lists.push({
+      needsYou: list.needsYou.map(label),
+      secrets: list.secrets.map((secret) => ({ ...secret, hostName: secret.hostName ?? active.hostName })),
+      recent: list.recent.map(label),
+      archived: list.archived.map(label),
+    });
+  }
+  for (const { hostId, hostName, ...input } of others) {
+    const list = buildHomeList({ ...input, otherHosts: [] });
+    // `seq` stays unknown for another computer: only `revision` tells when a text read there is outdated.
+    const place = (row: HomeRow): HomeRow => ({
+      ...row, key: hostId + row.key, otherHost: { hostId, hostName }, hostLabel: hostName, seq: 0,
+    });
+    lists.push({
+      needsYou: list.needsYou.map(place),
+      secrets: list.secrets.map((secret) => ({ ...secret, key: hostId + secret.key, hostName })),
+      recent: list.recent.map(place),
+      archived: list.archived.map(place),
+    });
+  }
+  return {
+    needsYou: lists.flatMap((list) => list.needsYou).sort(byNeed),
+    secrets: lists.flatMap((list) => list.secrets),
+    recent: lists.flatMap((list) => list.recent).sort(byActivity),
+    archived: lists.flatMap((list) => list.archived).sort(byActivity),
   };
 }
 
@@ -376,7 +442,7 @@ export function pendingDetail(snapshot: Pick<AcpSessionSnapshot, 'pending' | 'ti
 
 /** Matches a row of the list against the words typed into the search. */
 export function matchesRow(row: HomeRow, query: string, toolName: string): boolean {
-  const text = `${row.title ?? ''} ${row.project} ${toolName} ${row.toolId}`.toLowerCase();
+  const text = `${row.title ?? ''} ${row.project} ${toolName} ${row.toolId} ${row.hostLabel ?? ''}`.toLowerCase();
   return query.trim().toLowerCase().split(/\s+/).every((word) => text.includes(word));
 }
 

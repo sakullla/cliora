@@ -418,7 +418,15 @@ test('R6: purgeHostLocalData removes all drafts, notes, comments, launcher & not
     const waitingOwner = { hostId: 'host-a', hostName: 'Host A', endpoint: null };
     setPushOwner(waitingOwner);
 
+    storage.setItem('cliora.mobile.readState.v1.host-a', '{}');
+    storage.setItem('cliora.mobile.readState.v1.host-b', '{}');
+    storage.setItem('cliora.mobile.lastLaunchHost', 'host-a');
+
     const result = purgeHostLocalData('host-a');
+    assert.equal(result.readState, 1);
+    assert.equal(storage.getItem('cliora.mobile.readState.v1.host-a'), null);
+    assert.equal(storage.getItem('cliora.mobile.readState.v1.host-b'), '{}');
+    assert.equal(storage.getItem('cliora.mobile.lastLaunchHost'), null);
     assert.ok(result.composerDrafts >= 2);
     assert.equal(result.unsavedDiffNotes, 1);
     assert.equal(result.savedDiffCommentSessions, 1);
