@@ -396,12 +396,19 @@ pub fn handle_complete_task(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "任务处于 verifying 状态，需要提供 reviewerDecision（approve 或 reject）".to_owned())?;
-        if let Some(VerificationGate::Reviewer { reviewer_member_id, .. }) = &task.verification_gate {
-            if let Some(actor) = actor_member_id {
-                if actor != reviewer_member_id {
+        if let Some(actor) = actor_member_id {
+            match &task.verification_gate {
+                Some(VerificationGate::Reviewer { reviewer_member_id, .. })
+                    if reviewer_member_id == actor => {}
+                Some(VerificationGate::Reviewer { reviewer_member_id, .. }) => {
                     return Err(format!(
                         "仅指定 Reviewer（{reviewer_member_id}）或人工可提交复核结论"
                     ));
+                }
+                _ => {
+                    return Err(
+                        "当前任务的验证门禁非 Reviewer 类型，成员不可自行提交验证裁决".into(),
+                    );
                 }
             }
         }
@@ -453,7 +460,6 @@ pub fn handle_complete_task(
 
     // Case 2: Task has a configured verification gate.
     if let Some(gate) = &task.verification_gate {
-        let verifying_task = store::mark_task_verifying(db, team_id, task_id, result_summary)?;
         match gate {
             VerificationGate::Command {
                 command,
@@ -461,30 +467,37 @@ pub fn handle_complete_task(
                 timeout_secs,
                 cwd,
             } => {
-                let member = verifying_task
+                let member = task
                     .claimed_by_member_id
                     .as_deref()
                     .and_then(|mid| detail.members.iter().find(|m| m.id == mid));
-                let run_dir = cwd
-                    .as_deref()
+                let default_root = member
+                    .and_then(|m| m.worktree_path.as_deref())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        member
-                            .and_then(|m| m.worktree_path.as_deref())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    })
                     .unwrap_or_else(|| detail.team.workspace_dir.trim());
-                let run_path = if run_dir.is_empty() {
-                    Path::new(".")
-                } else {
-                    Path::new(run_dir)
-                };
+                let mut allowed_roots: Vec<String> = Vec::new();
+                if !detail.team.workspace_dir.trim().is_empty() {
+                    allowed_roots.push(detail.team.workspace_dir.trim().to_owned());
+                }
+                for m in &detail.members {
+                    if let Some(wt) = m.worktree_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !allowed_roots.iter().any(|existing| existing == wt) {
+                            allowed_roots.push(wt.to_owned());
+                        }
+                    }
+                }
+                let run_path = store::validate_command_gate_cwd(
+                    cwd.as_deref().unwrap_or(""),
+                    default_root,
+                    &allowed_roots,
+                )?;
+                let verifying_task =
+                    store::mark_task_verifying(db, team_id, task_id, result_summary)?;
                 let outcome = run_command_gate(
                     command,
                     args,
-                    run_path,
+                    &run_path,
                     *timeout_secs,
                     extra_redactions,
                 );
@@ -521,6 +534,13 @@ pub fn handle_complete_task(
                 reviewer_member_id,
                 instructions,
             } => {
+                if !detail.members.iter().any(|m| m.id == *reviewer_member_id) {
+                    return Err(format!(
+                        "Reviewer 成员不存在于当前团队：{reviewer_member_id}"
+                    ));
+                }
+                let verifying_task =
+                    store::mark_task_verifying(db, team_id, task_id, result_summary)?;
                 let mut body = format!(
                     "任务 [{}]「{}」已提交完成，请按验收标准复核并通过 complete_task 提交 reviewerDecision=approve|reject。\n产物摘要：{}",
                     verifying_task.id,
@@ -723,8 +743,11 @@ pub fn handle_send_message(
     });
     let team_loop_limit = u64::from(detail.team.max_auto_rounds)
         .saturating_mul((detail.tasks.len().max(1)) as u64);
-    let team_round_exceeded =
-        from_member_id.is_some() && detail.team.auto_wake_count >= team_loop_limit;
+    let cycle_wakes = detail
+        .team
+        .auto_wake_count
+        .saturating_sub(detail.team.wake_cycle_base());
+    let team_round_exceeded = from_member_id.is_some() && cycle_wakes >= team_loop_limit;
 
     if task_round_exceeded || team_round_exceeded {
         let reason = format!(

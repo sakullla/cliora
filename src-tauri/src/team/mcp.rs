@@ -133,7 +133,7 @@ pub struct CreateTaskItemArgs {
     pub owned_paths: Vec<String>,
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
-    /// Optional JSON verification gate: {"kind":"command","command":"...","args":[...]} or {"kind":"reviewer","reviewerMemberId":"..."}.
+    /// Optional JSON reviewer verification gate: {"kind":"reviewer","reviewerMemberId":"...","instructions":"..."}. Command gates can only be configured by the desktop user.
     pub verification_gate: Option<Value>,
     pub max_retries: Option<u32>,
 }

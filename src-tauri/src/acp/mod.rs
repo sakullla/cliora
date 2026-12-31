@@ -6701,6 +6701,13 @@ impl Session {
         }
         self.wake_subagent_loader_disconnected();
         self.publish();
+        // Notify Agent Team coordinator when an ACP session exits or fails
+        // abnormally (process crash, EOF, oversized frame). Deliberate `close()`
+        // calls `on_session_ended` directly, and app-exit `shutdown()` passes
+        // `"closed"` so shutdown never races with startup recovery.
+        if effective_reason != "closed" {
+            crate::team::on_session_ended(&self.id);
+        }
     }
 
     fn wake_subagent_loader_disconnected(&self) {
@@ -7849,15 +7856,28 @@ pub(crate) fn team_enqueue_wake(id: &str, text: String) -> Result<AcpWakeOutcome
     match state {
         "ready" => match session.begin_turn(&text, &[], None) {
             Ok(()) => Ok(AcpWakeOutcome::Sent),
-            Err(_) => {
-                // Race with a turn that just began: fall back to the non-steer queue.
-                session.queue_apply(queue::QueueOp::Add {
-                    text,
-                    attachments: Vec::new(),
-                    labels: Vec::new(),
-                    immediate: false,
-                })?;
-                Ok(AcpWakeOutcome::Queued)
+            Err(error) => {
+                let current_state = *guard(&session.state);
+                let still_pending =
+                    !session.pending_ids().is_empty() || current_state == "waiting_permission";
+                if current_state == "running" && !still_pending {
+                    // Race with a turn that just began: fall back to the non-steer queue.
+                    session.queue_apply(queue::QueueOp::Add {
+                        text,
+                        attachments: Vec::new(),
+                        labels: Vec::new(),
+                        immediate: false,
+                    })?;
+                    Ok(AcpWakeOutcome::Queued)
+                } else if still_pending {
+                    Ok(AcpWakeOutcome::Deferred(
+                        "会话存在待处理的权限或确认审批，严禁绕过；消息已暂存收件箱".into(),
+                    ))
+                } else {
+                    Ok(AcpWakeOutcome::Deferred(format!(
+                        "会话当前状态（{current_state}）无法启动新轮次（{error}），消息已暂存收件箱"
+                    )))
+                }
             }
         },
         "running" => {
@@ -8210,6 +8230,8 @@ pub(crate) fn fork_session_prepare(
         spec.mode = session.current_mode();
         spec.resume_native_id = Some(forked_native_id.clone());
         spec.session_environment = session.environment.clone();
+        spec.session_environment.mcp_servers =
+            fork_filtered_mcp_servers(&session.environment.mcp_servers);
         spec.session_environment.initial_settings = inherited_settings;
         spec.initial_prompt = initial_prompt;
         let started = start_endpoint(spec, link, None);
@@ -8259,12 +8281,20 @@ pub(crate) fn fork_session_prepare(
         protocol: Some(preference),
         additional_directories: session.environment.additional_directories.clone(),
         system_prompt: session.environment.system_prompt.clone(),
-        mcp_servers: session.environment.mcp_servers.clone(),
+        mcp_servers: fork_filtered_mcp_servers(&session.environment.mcp_servers),
         // Inherit the active session settings (mode/model/thought_level) on fork.
         acp_initial_settings: inherited_settings,
         initial_attachments: Vec::new(),
     };
     Ok(ForkTarget::Launch(Box::new(envelope)))
+}
+
+fn fork_filtered_mcp_servers(servers: &[McpServerSpec]) -> Vec<McpServerSpec> {
+    servers
+        .iter()
+        .filter(|server| !crate::team::is_ephemeral_team_mcp(server))
+        .cloned()
+        .collect()
 }
 
 /// Maximum bytes accepted by `acp_export_markdown` (16 MiB).
@@ -12204,6 +12234,237 @@ mod refinement_tests {
             .expect("missing child-2 timeline item");
         assert_eq!(sub2.state.as_deref(), Some("failed"));
         assert_eq!(sub2.summary, "Timed out");
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn acp_abnormal_exit_notifies_team_pauses_task_releases_lease_and_revokes_token() {
+        let _runtime_guard = crate::team::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::team::shutdown();
+
+        let directory = temp_dir();
+        let db = Arc::new(
+            crate::database::Database::open(&directory.path().join("acp-team-exit.db")).unwrap(),
+        );
+        let team_detail = crate::team::create_team(
+            &db,
+            crate::team::store::CreateTeamInput {
+                name: "Crash Recovery Team".into(),
+                goal: "Verify ACP abnormal exit cleanup".into(),
+                project_id: None,
+                workspace_dir: directory.path().to_string_lossy().into_owned(),
+                max_concurrency: Some(2),
+                max_auto_rounds: Some(3),
+                max_gate_retries: Some(1),
+                cost_budget_usd: None,
+                config: None,
+                members: vec![crate::team::store::CreateTeamMemberInput {
+                    id: Some("acp-worker".into()),
+                    name: "ACP Worker".into(),
+                    role: "worker".into(),
+                    role_prompt: "Work".into(),
+                    is_lead: false,
+                    tool_id: "codex".into(),
+                    launch_mode: crate::team::dag::MemberLaunchMode::Acp,
+                    model: None,
+                    permission_profile: "manual".into(),
+                    worktree_path: None,
+                    shared_directory: true,
+                }],
+                tasks: vec![crate::team::store::CreateTeamTaskInput {
+                    title: "Active ACP task".into(),
+                    owned_paths: vec!["src/core.rs".into()],
+                    ..Default::default()
+                }],
+            },
+        )
+        .unwrap();
+        let team_id = team_detail.team.id.clone();
+        let task_id = team_detail.tasks[0].id.clone();
+
+        let launch_ctx = crate::team::prepare_member_launch(&db, &team_id, "acp-worker").unwrap();
+        let (io, mut agent) = pair();
+        let (drop_tx, drop_rx) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "native-crash-1" }));
+            // Wait until test signals abnormal disconnect, then drop agent streams (EOF).
+            let _ = drop_rx.recv();
+            drop(agent);
+        });
+
+        let snap = open(spec(directory.path()), io).unwrap();
+        crate::team::bind_member_session(
+            &db,
+            &team_id,
+            "acp-worker",
+            &snap.id,
+            Some(&launch_ctx.token),
+        )
+        .unwrap();
+        assert!(matches!(
+            crate::team::claim_task(&db, &team_id, &task_id, "acp-worker").unwrap(),
+            crate::team::store::ClaimOutcome::Claimed { .. }
+        ));
+
+        // Token works before abnormal exit.
+        let before = crate::team::ipc::call(
+            Some(&launch_ctx.socket_address),
+            &launch_ctx.token,
+            crate::team::ipc::TeamIpcOperation::TeamStatus,
+        )
+        .unwrap();
+        assert!(before.ok);
+
+        // Simulate ACP subprocess crash / EOF WITHOUT calling `acp::close`.
+        let _ = drop_tx.send(());
+        worker.join().unwrap();
+        wait_for(
+            || {
+                (snapshot_of(&snap.id).state == "closed"
+                    && crate::team::store::get_task(&db, &task_id)
+                        .is_ok_and(|t| t.status == crate::team::dag::TaskStatus::Paused))
+                .then_some(())
+            },
+            "team task paused after ACP abnormal exit",
+        );
+
+        let after_detail = crate::team::get_team_detail(&db, &team_id).unwrap();
+        assert_eq!(after_detail.tasks[0].status, crate::team::dag::TaskStatus::Paused);
+        assert!(
+            after_detail.active_leases.is_empty(),
+            "abnormal ACP exit must release active path leases"
+        );
+        assert_eq!(after_detail.members[0].session_id, None);
+        assert_eq!(after_detail.members[0].status, crate::team::dag::MemberStatus::Stopped);
+
+        // Single-session IPC token must have been revoked on abnormal exit.
+        let after_token = crate::team::ipc::call(
+            Some(&launch_ctx.socket_address),
+            &launch_ctx.token,
+            crate::team::ipc::TeamIpcOperation::TeamStatus,
+        )
+        .unwrap();
+        assert!(!after_token.ok);
+        assert_eq!(after_token.code, crate::team::ipc::CODE_UNAUTHORIZED);
+
+        close(&snap.id).unwrap();
+        crate::team::disband_team(&db, &team_id).unwrap();
+        crate::team::shutdown();
+    }
+
+    #[test]
+    fn fork_session_prepare_strips_ephemeral_team_mcp_server() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "mcpCapabilities": { "stdio": true },
+                        "sessionCapabilities": { "fork": {} }
+                    }
+                }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "native-team-parent" }));
+            agent.stay_connected();
+        });
+
+        let user_mcp = McpServerSpec {
+            name: "user-docs".into(),
+            transport: McpTransportKind::Stdio,
+            command: "npx".into(),
+            args: vec!["-y".into(), "docs-mcp".into()],
+            environment: Default::default(),
+            url: String::new(),
+            headers: Default::default(),
+        };
+        let team_mcp = crate::team::MemberLaunchContext {
+            team_id: "team-1".into(),
+            member_id: "member-1".into(),
+            socket_address: "/tmp/team.sock".into(),
+            token: "secret-ephemeral-token".into(),
+            helper_executable: "/usr/local/bin/cliora".into(),
+        }
+        .mcp_server_spec();
+
+        let mut start = spec(directory.path());
+        start.session_environment.mcp_servers = vec![user_mcp.clone(), team_mcp.clone()];
+        let snap = open(start, io).unwrap();
+
+        // Launch-based fork path must strip `cliora-team` ephemeral MCP and retain user MCP.
+        let forked = fork_session_prepare(&snap.id, None, None, None).unwrap();
+        match forked {
+            ForkTarget::Launch(envelope) => {
+                assert_eq!(envelope.mcp_servers.len(), 1);
+                assert_eq!(envelope.mcp_servers[0].name, "user-docs");
+                assert!(envelope
+                    .mcp_servers
+                    .iter()
+                    .all(|s| !crate::team::is_ephemeral_team_mcp(s)));
+            }
+            ForkTarget::Endpoint(_) => panic!("expected launch fork target"),
+        }
+
+        // Shared filter used by endpoint fork path strips the same ephemeral entry.
+        let filtered = fork_filtered_mcp_servers(&[user_mcp, team_mcp]);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "user-docs");
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn team_enqueue_wake_defers_when_begin_turn_fails_on_non_running_session() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "native-wake-1" }));
+            agent.stay_connected();
+        });
+
+        let snap = open(spec(directory.path()), io).unwrap();
+        let session = lookup(&snap.id).unwrap();
+
+        // Simulate a concurrent close/failure where the transport writer is already
+        // dropped while `state` is observed as `"ready"` at entry to `team_enqueue_wake`,
+        // causing `begin_turn` to fail with `state != "running"`.
+        guard(&session.writer).take();
+        let outcome = team_enqueue_wake(&snap.id, "wake up".into()).unwrap();
+        assert!(
+            matches!(outcome, AcpWakeOutcome::Deferred(_)),
+            "failed begin_turn on non-running session must return Deferred, not Queued"
+        );
+        assert!(
+            snapshot_of(&snap.id).queue.items.is_empty(),
+            "failed begin_turn on non-running session must not enqueue prompt"
+        );
 
         close(&snap.id).unwrap();
         worker.join().unwrap();

@@ -6,6 +6,7 @@
 //! user's Git repository or any CLI's global native configuration.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -22,6 +23,7 @@ use crate::team::dag::{
 pub const DEFAULT_MAX_CONCURRENCY: u32 = 4;
 pub const DEFAULT_MAX_AUTO_ROUNDS: u32 = 6;
 pub const DEFAULT_MAX_GATE_RETRIES: u32 = 2;
+pub const CONFIG_WAKE_CYCLE_BASE: &str = "wakeCycleBase";
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -51,6 +53,162 @@ pub struct TeamRecord {
     pub config: serde_json::Value,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+impl TeamRecord {
+    /// Cumulative `auto_wake_count` snapshot recorded when the team was last
+    /// resumed by a human. Team-level circuit breaking measures wakes in the
+    /// current active cycle (`auto_wake_count - wake_cycle_base()`) while keeping
+    /// the observable `auto_wake_count` metric strictly monotonic.
+    pub fn wake_cycle_base(&self) -> u64 {
+        self.config
+            .get(CONFIG_WAKE_CYCLE_BASE)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    }
+}
+
+fn lexical_normalize(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => return None,
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Some(out)
+}
+
+fn path_starts_with_components(target: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let t_comps: Vec<String> = target
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        let r_comps: Vec<String> = root
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        t_comps.len() >= r_comps.len() && t_comps[..r_comps.len()] == r_comps[..]
+    }
+    #[cfg(not(windows))]
+    {
+        target.starts_with(root)
+    }
+}
+
+fn canonicalize_with_nonexistent_tail(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut tail = Vec::new();
+    let mut cursor = path;
+    loop {
+        let name = cursor.file_name()?.to_os_string();
+        tail.push(name);
+        cursor = cursor.parent()?;
+        if let Ok(mut canon) = std::fs::canonicalize(cursor) {
+            for seg in tail.into_iter().rev() {
+                canon.push(seg);
+            }
+            return Some(canon);
+        }
+    }
+}
+
+fn is_path_within_root(target: &Path, root: &Path) -> bool {
+    let Some(norm_target) = lexical_normalize(target) else {
+        return false;
+    };
+    let Some(norm_root) = lexical_normalize(root) else {
+        return false;
+    };
+    if let Ok(canon_root) = std::fs::canonicalize(&norm_root) {
+        return canonicalize_with_nonexistent_tail(&norm_target)
+            .is_some_and(|canon_target| path_starts_with_components(&canon_target, &canon_root));
+    }
+    path_starts_with_components(&norm_target, &norm_root)
+}
+
+/// Validate that a `VerificationGate::Command` working directory stays within
+/// the team's `workspace_dir` or one of its member `worktree_path` directories.
+/// Rejects parent traversal (`..`), absolute paths outside the team roots, and
+/// symlinks resolving outside the team roots.
+pub fn validate_command_gate_cwd(
+    raw_cwd: &str,
+    default_root: &str,
+    allowed_roots: &[String],
+) -> Result<PathBuf, String> {
+    let trimmed = raw_cwd.trim();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let default_trimmed = default_root.trim();
+    if !default_trimmed.is_empty() {
+        roots.push(PathBuf::from(default_trimmed));
+    }
+    for root in allowed_roots {
+        let r = root.trim();
+        if !r.is_empty() {
+            let pb = PathBuf::from(r);
+            if !roots.contains(&pb) {
+                roots.push(pb);
+            }
+        }
+    }
+    if roots.is_empty() {
+        return Err("当前团队未配置有效工作目录，无法校验命令验证门禁工作目录边界".into());
+    }
+    if trimmed.is_empty() {
+        return Ok(roots[0].clone());
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("命令验证门禁工作目录不允许包含上级目录穿越（..）：{trimmed}"));
+    }
+    let resolved = if candidate.is_relative() {
+        roots[0].join(candidate)
+    } else {
+        candidate.to_path_buf()
+    };
+    if roots.iter().any(|root| is_path_within_root(&resolved, root)) {
+        Ok(resolved)
+    } else {
+        Err(format!(
+            "命令验证门禁工作目录（{trimmed}）必须位于团队工作目录或成员工作树内"
+        ))
+    }
+}
+
+fn team_allowed_roots_conn(tx: &Connection, team_id: &str) -> Result<(String, Vec<String>), String> {
+    let workspace_dir: String = tx
+        .query_row(
+            "SELECT workspace_dir FROM agent_teams WHERE id = ?1",
+            [team_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "团队不存在".to_owned())?;
+    let mut roots = Vec::new();
+    let ws = workspace_dir.trim();
+    if !ws.is_empty() {
+        roots.push(ws.to_owned());
+    }
+    let mut stmt = tx
+        .prepare("SELECT worktree_path FROM agent_team_members WHERE team_id = ?1 AND worktree_path IS NOT NULL")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([team_id], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let wt = row.map_err(|e| e.to_string())?;
+        let trimmed = wt.trim();
+        if !trimmed.is_empty() && !roots.iter().any(|existing| existing == trimmed) {
+            roots.push(trimmed.to_owned());
+        }
+    }
+    Ok((ws.to_owned(), roots))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -952,8 +1110,65 @@ pub fn update_team_status(
             )
             .map_err(|e| e.to_string())?;
         } else if status == TeamStatus::Active {
+            // Reset the per-cycle auto-wake circuit-breaker baseline without
+            // mutating the cumulative `auto_wake_count` observability metric.
+            let (auto_wake_count, config_raw): (i64, String) = tx
+                .query_row(
+                    "SELECT auto_wake_count, config_json FROM agent_teams WHERE id = ?1",
+                    [team_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            let mut config_val =
+                serde_json::from_str::<serde_json::Value>(&config_raw).unwrap_or_else(|_| serde_json::json!({}));
+            if !config_val.is_object() {
+                config_val = serde_json::json!({});
+            }
+            if let Some(obj) = config_val.as_object_mut() {
+                obj.insert(
+                    CONFIG_WAKE_CYCLE_BASE.to_owned(),
+                    serde_json::json!(auto_wake_count.max(0) as u64),
+                );
+            }
+            let updated_config =
+                serde_json::to_string(&config_val).map_err(|e| format!("无法序列化团队配置：{e}"))?;
             tx.execute(
-                "UPDATE agent_team_members SET status = 'idle', updated_at = ?1 WHERE team_id = ?2 AND status = 'paused'",
+                "UPDATE agent_teams SET config_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![updated_config, now, team_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+            // Restore online paused members holding active tasks back to `busy`,
+            // and online paused members without active tasks back to `idle`.
+            // Offline members (`session_id IS NULL`, e.g. after app restart) stay `paused`
+            // until their session is relaunched and bound.
+            tx.execute(
+                "UPDATE agent_team_members
+                 SET status = 'busy', updated_at = ?1
+                 WHERE team_id = ?2
+                   AND status = 'paused'
+                   AND session_id IS NOT NULL
+                   AND EXISTS (
+                     SELECT 1 FROM agent_team_tasks t
+                     WHERE t.team_id = agent_team_members.team_id
+                       AND t.claimed_by_member_id = agent_team_members.id
+                       AND t.status IN ('in_progress', 'verifying')
+                   )",
+                params![now, team_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE agent_team_members
+                 SET status = 'idle', updated_at = ?1
+                 WHERE team_id = ?2
+                   AND status = 'paused'
+                   AND session_id IS NOT NULL
+                   AND NOT EXISTS (
+                     SELECT 1 FROM agent_team_tasks t
+                     WHERE t.team_id = agent_team_members.team_id
+                       AND t.claimed_by_member_id = agent_team_members.id
+                       AND t.status IN ('in_progress', 'verifying')
+                   )",
                 params![now, team_id],
             )
             .map_err(|e| e.to_string())?;
@@ -1154,6 +1369,8 @@ fn insert_tasks_batch_tx(
         allocated.push(id);
     }
 
+    let (workspace_dir, allowed_roots) = team_allowed_roots_conn(tx, team_id)?;
+
     let mut proposed_edges: Vec<(String, String)> = Vec::new();
     let mut prepared = Vec::with_capacity(inputs.len());
     for (idx, item) in inputs.iter().enumerate() {
@@ -1165,10 +1382,16 @@ fn insert_tasks_batch_tx(
         let owned_paths = dag::sanitize_owned_paths(&item.owned_paths)?;
         if let Some(gate) = &item.verification_gate {
             gate.validate()?;
-            if let VerificationGate::Reviewer { reviewer_member_id, .. } = gate {
-                if !valid_members.contains(reviewer_member_id) {
-                    return Err(format!("Reviewer 成员不存在于当前团队：{reviewer_member_id}"));
+            match gate {
+                VerificationGate::Reviewer { reviewer_member_id, .. } => {
+                    if !valid_members.contains(reviewer_member_id) {
+                        return Err(format!("Reviewer 成员不存在于当前团队：{reviewer_member_id}"));
+                    }
                 }
+                VerificationGate::Command { cwd: Some(raw_cwd), .. } => {
+                    validate_command_gate_cwd(raw_cwd, &workspace_dir, &allowed_roots)?;
+                }
+                VerificationGate::Command { cwd: None, .. } => {}
             }
         }
         let assigned = item
@@ -1343,6 +1566,28 @@ pub fn update_task(
             Some(gate) => {
                 if let Some(g) = &gate {
                     g.validate()?;
+                    match g {
+                        VerificationGate::Reviewer { reviewer_member_id, .. } => {
+                            let reviewer_ok: bool = tx
+                                .query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM agent_team_members WHERE id = ?1 AND team_id = ?2)",
+                                    params![reviewer_member_id, team_id],
+                                    |r| r.get(0),
+                                )
+                                .map_err(|e| e.to_string())?;
+                            if !reviewer_ok {
+                                return Err(format!(
+                                    "Reviewer 成员不存在于当前团队：{reviewer_member_id}"
+                                ));
+                            }
+                        }
+                        VerificationGate::Command { cwd: Some(raw_cwd), .. } => {
+                            let (workspace_dir, allowed_roots) =
+                                team_allowed_roots_conn(&tx, team_id)?;
+                            validate_command_gate_cwd(raw_cwd, &workspace_dir, &allowed_roots)?;
+                        }
+                        VerificationGate::Command { cwd: None, .. } => {}
+                    }
                 }
                 gate
             }
@@ -1882,6 +2127,40 @@ pub fn record_gate_failure(
     })
 }
 
+fn resolve_task_readiness_conn(
+    tx: &Connection,
+    task_id: &str,
+) -> Result<(TaskStatus, String), String> {
+    let mut dep_ids = Vec::new();
+    let mut dep_statuses = Vec::new();
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT d.depends_on_task_id, t.status
+                 FROM agent_team_task_deps d
+                 JOIN agent_team_tasks t ON t.id = d.depends_on_task_id
+                 WHERE d.task_id = ?1
+                 ORDER BY d.depends_on_task_id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([task_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (dep_id, status_raw) = row.map_err(|e| e.to_string())?;
+            dep_ids.push(dep_id);
+            dep_statuses.push(TaskStatus::parse(&status_raw)?);
+        }
+    }
+    let resolved = dag::resolve_task_readiness(TaskStatus::Blocked, &dep_statuses);
+    let upstream_summary = if resolved == TaskStatus::Ready && !dep_ids.is_empty() {
+        compile_upstream_summary_conn(tx, &dep_ids)?
+    } else {
+        String::new()
+    };
+    Ok((resolved, upstream_summary))
+}
+
 pub fn transition_task_status(
     db: &Database,
     team_id: &str,
@@ -1917,8 +2196,15 @@ pub fn transition_task_status(
             }
         }
 
+        // Never allow transitioning to `Ready` while upstream DAG dependencies are incomplete.
+        let (effective_status, next_upstream) = if new_status == TaskStatus::Ready {
+            resolve_task_readiness_conn(&tx, task_id)?
+        } else {
+            (new_status, task.upstream_summary.clone())
+        };
+
         let clear_claim = matches!(
-            new_status,
+            effective_status,
             TaskStatus::Ready | TaskStatus::Blocked | TaskStatus::Pending | TaskStatus::Cancelled
         );
         let next_claimed = if clear_claim { None } else { task.claimed_by_member_id.clone() };
@@ -1931,16 +2217,18 @@ pub fn transition_task_status(
              SET status = ?1,
                  assigned_member_id = ?2,
                  claimed_by_member_id = ?3,
-                 status_reason = ?4,
-                 gate_retries = ?5,
-                 auto_rounds = ?6,
-                 completed_at = CASE WHEN ?1 = 'completed' THEN COALESCE(completed_at, ?7) ELSE completed_at END,
-                 updated_at = ?7
-             WHERE id = ?8 AND team_id = ?9",
+                 upstream_summary = ?4,
+                 status_reason = ?5,
+                 gate_retries = ?6,
+                 auto_rounds = ?7,
+                 completed_at = CASE WHEN ?1 = 'completed' THEN COALESCE(completed_at, ?8) ELSE completed_at END,
+                 updated_at = ?8
+             WHERE id = ?9 AND team_id = ?10",
             params![
-                new_status.as_str(),
+                effective_status.as_str(),
                 next_assigned,
                 next_claimed,
+                next_upstream,
                 reason,
                 next_gate_retries as i64,
                 next_auto_rounds as i64,
@@ -1951,14 +2239,14 @@ pub fn transition_task_status(
         )
         .map_err(|e| e.to_string())?;
 
-        if !new_status.is_active_execution() {
+        if !effective_status.is_active_execution() {
             release_task_leases_tx(&tx, task_id, now)?;
             if let Some(member_id) = &task.claimed_by_member_id {
                 refresh_member_idle_tx(&tx, team_id, member_id, now)?;
             }
         }
 
-        let unlocked = if new_status == TaskStatus::Completed {
+        let unlocked = if effective_status == TaskStatus::Completed {
             unlock_downstream_tasks_tx(&tx, team_id, task_id, now)?
         } else {
             Vec::new()
@@ -1967,6 +2255,103 @@ pub fn transition_task_status(
         let updated = load_task_conn(&tx, task_id)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok((updated, unlocked))
+    })
+}
+
+/// Reassign a task to another member (or clear assignment).
+/// - For not-yet-started tasks (`pending`/`blocked`/`ready`), updates `assigned_member_id`
+///   and preserves DAG dependency gating (`resolve_task_readiness`) without ever turning a
+///   `blocked` task into `ready`.
+/// - For interrupted/active/escalated tasks (`paused`/`failed`/`waiting_human`/`in_progress`/
+///   `verifying`), releases active leases, clears the previous claim, resets bounded counters,
+///   and computes readiness from upstream dependencies.
+pub fn reassign_task(
+    db: &Database,
+    team_id: &str,
+    task_id: &str,
+    member_id: Option<&str>,
+) -> Result<TeamTaskRecord, String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let task = load_task_conn(&tx, task_id)?;
+        if task.team_id != team_id {
+            return Err("任务不属于当前团队".into());
+        }
+        if matches!(task.status, TaskStatus::Completed | TaskStatus::Cancelled) {
+            return Err("已完成或已取消的任务不可直接改派，请先重试或新建任务".into());
+        }
+
+        let next_assigned = member_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if let Some(mid) = &next_assigned {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_team_members WHERE id = ?1 AND team_id = ?2)",
+                    params![mid, team_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !exists {
+                return Err(format!("成员不存在于当前团队：{mid}"));
+            }
+        }
+
+        let (resolved_status, next_upstream) = resolve_task_readiness_conn(&tx, task_id)?;
+
+        if matches!(task.status, TaskStatus::Pending | TaskStatus::Blocked | TaskStatus::Ready) {
+            tx.execute(
+                "UPDATE agent_team_tasks
+                 SET assigned_member_id = ?1,
+                     status = ?2,
+                     upstream_summary = ?3,
+                     updated_at = ?4
+                 WHERE id = ?5 AND team_id = ?6",
+                params![
+                    next_assigned,
+                    resolved_status.as_str(),
+                    next_upstream,
+                    now,
+                    task_id,
+                    team_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute(
+                "UPDATE agent_team_tasks
+                 SET status = ?1,
+                     assigned_member_id = ?2,
+                     claimed_by_member_id = NULL,
+                     upstream_summary = ?3,
+                     status_reason = '人工改派任务成员',
+                     gate_retries = 0,
+                     auto_rounds = 0,
+                     updated_at = ?4
+                 WHERE id = ?5 AND team_id = ?6",
+                params![
+                    resolved_status.as_str(),
+                    next_assigned,
+                    next_upstream,
+                    now,
+                    task_id,
+                    team_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            release_task_leases_tx(&tx, task_id, now)?;
+            if let Some(prev_member) = &task.claimed_by_member_id {
+                refresh_member_idle_tx(&tx, team_id, prev_member, now)?;
+            }
+        }
+
+        let updated = load_task_conn(&tx, task_id)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
     })
 }
 

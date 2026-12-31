@@ -29,7 +29,7 @@ use tauri::{AppHandle, Emitter};
 use crate::database::Database;
 use crate::team::dag::{
     DeliveryState, LeaseConflict, MailboxKind, MemberLaunchMode, MemberStatus, TaskStatus,
-    TeamStatus, TransportMode,
+    TeamStatus, TransportMode, VerificationGate,
 };
 use crate::team::ipc::{
     MemberTokenGrant, TeamIpcHandler, TeamIpcOperation, TeamIpcResponse, TeamIpcServer,
@@ -132,6 +132,9 @@ impl RuntimeState {
 }
 
 static RUNTIME: OnceLock<RuntimeState> = OnceLock::new();
+
+#[cfg(test)]
+pub(crate) static RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn runtime() -> &'static RuntimeState {
     RUNTIME.get_or_init(RuntimeState::new)
@@ -505,12 +508,16 @@ pub fn retry_task(
         Some("人工触发任务重试"),
         reassign_member_id,
     )?;
-    let dispatched = scheduler::try_auto_dispatch_ready_tasks(
-        db,
-        &LiveWakeTransport,
-        team_id,
-        DEFAULT_PTY_IDLE_QUIET_MS,
-    )?;
+    let dispatched = if task.status == TaskStatus::Ready {
+        scheduler::try_auto_dispatch_ready_tasks(
+            db,
+            &LiveWakeTransport,
+            team_id,
+            DEFAULT_PTY_IDLE_QUIET_MS,
+        )?
+    } else {
+        Vec::new()
+    };
     emit_team_updated(team_id);
     Ok((task, dispatched))
 }
@@ -521,7 +528,19 @@ pub fn reassign_task(
     task_id: &str,
     member_id: Option<&str>,
 ) -> Result<(TeamTaskRecord, Vec<String>), String> {
-    retry_task(db, team_id, task_id, Some(member_id))
+    let task = store::reassign_task(db, team_id, task_id, member_id)?;
+    let dispatched = if task.status == TaskStatus::Ready {
+        scheduler::try_auto_dispatch_ready_tasks(
+            db,
+            &LiveWakeTransport,
+            team_id,
+            DEFAULT_PTY_IDLE_QUIET_MS,
+        )?
+    } else {
+        Vec::new()
+    };
+    emit_team_updated(team_id);
+    Ok((task, dispatched))
 }
 
 pub fn skip_task(
@@ -661,6 +680,17 @@ impl BrokerHandler {
                 Ok(json!({ "tasks": contracts }))
             }
             TeamIpcOperation::CreateTasks { tasks } => {
+                // Security guardrail (R1): untrusted agent members may never configure
+                // host-executed `VerificationGate::Command` via the coordination IPC.
+                // Command gates are strictly desktop/human-configured.
+                if tasks.iter().any(|task| {
+                    matches!(task.verification_gate, Some(VerificationGate::Command { .. }))
+                }) {
+                    return Err(
+                        "Agent 成员不可通过团队协调通道提交 command 类型验证门禁；仅允许桌面端人工配置命令门禁或使用 reviewer 门禁"
+                            .into(),
+                    );
+                }
                 let created = store::create_tasks_batch(&self.db, team_id, &tasks)?;
                 let dispatched = scheduler::try_auto_dispatch_ready_tasks(
                     &self.db,
@@ -1779,6 +1809,7 @@ mod tests {
 
     #[test]
     fn lazy_ipc_stays_idle_without_active_team_and_stops_on_disband() {
+        let _guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, db) = open_test_db();
         shutdown();
         assert!(!is_ipc_running(), "IPC must not listen before any team is created");
@@ -1795,5 +1826,515 @@ mod tests {
         // Disbanding the last live team stops IPC and revokes tokens.
         disband_team(&db, &detail.team.id).unwrap();
         assert!(!is_ipc_running(), "disbanding last live team must stop IPC");
+    }
+
+    #[test]
+    fn ipc_blocks_agent_command_gate_and_enforces_cwd_and_verifying_verdict_guard() {
+        let (dir, db) = open_test_db();
+        let workspace = dir.path().join("workspace");
+        let outside = dir.path().join("outside");
+        let member_wt = dir.path().join("wt-worker-b");
+        std::fs::create_dir_all(workspace.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&member_wt).unwrap();
+
+        let mut input = sample_team_input(workspace.to_str().unwrap());
+        input.members[2].worktree_path = Some(member_wt.to_string_lossy().into_owned());
+        let detail = store::create_team(&db, input).unwrap();
+        let team_id = &detail.team.id;
+
+        // 1. Agent IPC CreateTasks MUST reject VerificationGate::Command (both MCP & CLI funnel here).
+        let tokens = Arc::new(TokenRegistry::new());
+        let worker_token = tokens.issue(team_id, "worker-a", Some("sess-a"));
+        let transport = Arc::new(MockWakeTransport::default());
+        let handler = Arc::new(BrokerHandler {
+            db: db.clone(),
+            transport: transport.clone(),
+            pty_quiet_ms: 0,
+        });
+
+        #[cfg(unix)]
+        let sock_addr = dir.path().join("gate-guard.sock").to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let sock_addr = format!(r"\\.\pipe\cliora-team-gate-guard-{}", uuid::Uuid::new_v4());
+
+        let server = TeamIpcServer::start(Some(sock_addr.clone()), tokens.clone(), handler).unwrap();
+        let rejected = ipc::call(
+            Some(&sock_addr),
+            &worker_token,
+            TeamIpcOperation::CreateTasks {
+                tasks: vec![CreateTeamTaskInput {
+                    title: "Injected command gate".into(),
+                    verification_gate: Some(VerificationGate::Command {
+                        command: "/bin/sh".into(),
+                        args: vec!["-c".into(), "echo pwned".into()],
+                        timeout_secs: Some(5),
+                        cwd: Some(outside.to_string_lossy().into_owned()),
+                    }),
+                    ..Default::default()
+                }],
+            },
+        )
+        .unwrap();
+        assert!(!rejected.ok, "IPC must reject agent-submitted VerificationGate::Command");
+        assert!(
+            store::get_team_detail(&db, team_id).unwrap().tasks.is_empty(),
+            "rejected IPC command gate must not write any task"
+        );
+
+        // Agent IPC CreateTasks still allows Reviewer gate targeting a valid team member.
+        let allowed_reviewer = ipc::call(
+            Some(&sock_addr),
+            &worker_token,
+            TeamIpcOperation::CreateTasks {
+                tasks: vec![CreateTeamTaskInput {
+                    title: "Reviewer gated task".into(),
+                    verification_gate: Some(VerificationGate::Reviewer {
+                        reviewer_member_id: "worker-b".into(),
+                        instructions: Some("Check carefully".into()),
+                    }),
+                    ..Default::default()
+                }],
+            },
+        )
+        .unwrap();
+        assert!(allowed_reviewer.ok, "IPC must still permit Reviewer gate");
+        server.stop();
+
+        // 2. Desktop-configured command gate validates cwd boundary (rejects .., outside abs, symlink escape).
+        let traversal_err = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[CreateTeamTaskInput {
+                title: "Bad relative cwd".into(),
+                verification_gate: Some(VerificationGate::Command {
+                    command: "true".into(),
+                    args: Vec::new(),
+                    timeout_secs: Some(5),
+                    cwd: Some("../outside".into()),
+                }),
+                ..Default::default()
+            }],
+        );
+        assert!(traversal_err.is_err(), "command gate cwd with .. must be rejected");
+
+        let outside_err = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[CreateTeamTaskInput {
+                title: "Outside abs cwd".into(),
+                verification_gate: Some(VerificationGate::Command {
+                    command: "true".into(),
+                    args: Vec::new(),
+                    timeout_secs: Some(5),
+                    cwd: Some(outside.to_string_lossy().into_owned()),
+                }),
+                ..Default::default()
+            }],
+        );
+        assert!(outside_err.is_err(), "command gate cwd outside team workspace must be rejected");
+
+        #[cfg(unix)]
+        {
+            let escape_link = workspace.join("escape-link");
+            std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+            let symlink_err = store::create_tasks_batch(
+                &db,
+                team_id,
+                &[CreateTeamTaskInput {
+                    title: "Symlink escape cwd".into(),
+                    verification_gate: Some(VerificationGate::Command {
+                        command: "true".into(),
+                        args: Vec::new(),
+                        timeout_secs: Some(5),
+                        cwd: Some("escape-link".into()),
+                    }),
+                    ..Default::default()
+                }],
+            );
+            assert!(symlink_err.is_err(), "command gate cwd symlink outside workspace must be rejected");
+        }
+
+        // Valid relative cwd inside workspace and member worktree are accepted.
+        let valid_tasks = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[
+                CreateTeamTaskInput {
+                    client_key: Some("cmd1".into()),
+                    title: "Valid relative command gate".into(),
+                    verification_gate: Some(VerificationGate::Command {
+                        command: "true".into(),
+                        args: Vec::new(),
+                        timeout_secs: Some(5),
+                        cwd: Some("sub".into()),
+                    }),
+                    ..Default::default()
+                },
+                CreateTeamTaskInput {
+                    client_key: Some("cmd2".into()),
+                    title: "Valid worktree command gate".into(),
+                    depends_on: vec!["cmd1".into()],
+                    verification_gate: Some(VerificationGate::Command {
+                        command: "true".into(),
+                        args: Vec::new(),
+                        timeout_secs: Some(5),
+                        cwd: Some(member_wt.to_string_lossy().into_owned()),
+                    }),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+
+        // 3. store::update_task must reject invalid Reviewer member ID and out-of-bounds command cwd.
+        let bad_reviewer_update = store::update_task(
+            &db,
+            team_id,
+            &valid_tasks[0].id,
+            UpdateTeamTaskInput {
+                verification_gate: Some(Some(VerificationGate::Reviewer {
+                    reviewer_member_id: "non-existent-member".into(),
+                    instructions: None,
+                })),
+                ..Default::default()
+            },
+        );
+        assert!(bad_reviewer_update.is_err(), "update_task must validate Reviewer belongs to team");
+
+        let bad_cwd_update = store::update_task(
+            &db,
+            team_id,
+            &valid_tasks[0].id,
+            UpdateTeamTaskInput {
+                verification_gate: Some(Some(VerificationGate::Command {
+                    command: "true".into(),
+                    args: Vec::new(),
+                    timeout_secs: Some(5),
+                    cwd: Some(outside.to_string_lossy().into_owned()),
+                })),
+                ..Default::default()
+            },
+        );
+        assert!(bad_cwd_update.is_err(), "update_task must validate Command cwd boundary");
+
+        // 4. When a Command-gated task is in `verifying`, NO member may self-approve it via reviewerDecision!
+        assert!(matches!(
+            store::claim_task_atomic(&db, team_id, &valid_tasks[0].id, "worker-a").unwrap(),
+            ClaimOutcome::Claimed { .. }
+        ));
+        store::mark_task_verifying(&db, team_id, &valid_tasks[0].id, "claiming done").unwrap();
+
+        for actor in ["worker-a", "worker-b", "lead"] {
+            let self_approve = scheduler::handle_complete_task(
+                &db,
+                transport.as_ref(),
+                team_id,
+                Some(actor),
+                &valid_tasks[0].id,
+                "",
+                Some("approve"),
+                Some("bypass"),
+                0,
+                &[],
+            );
+            assert!(
+                self_approve.is_err(),
+                "member {actor} must NOT be allowed to approve a Command-gated verifying task"
+            );
+        }
+        assert_eq!(store::get_task(&db, &valid_tasks[0].id).unwrap().status, TaskStatus::Verifying);
+        assert_eq!(store::get_task(&db, &valid_tasks[1].id).unwrap().status, TaskStatus::Blocked);
+
+        // Human override (`actor_member_id = None`) is still allowed and unlocks downstream.
+        let human_override = scheduler::handle_complete_task(
+            &db,
+            transport.as_ref(),
+            team_id,
+            None,
+            &valid_tasks[0].id,
+            "",
+            Some("approve"),
+            Some("manual override"),
+            0,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(human_override.task.status, TaskStatus::Completed);
+        assert_eq!(store::get_task(&db, &valid_tasks[1].id).unwrap().status, TaskStatus::Ready);
+    }
+
+    #[test]
+    fn blocked_task_reassign_and_retry_preserve_dag_dependencies() {
+        let (_dir, db) = open_test_db();
+        let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
+        let team_id = &detail.team.id;
+
+        let tasks = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[
+                CreateTeamTaskInput {
+                    client_key: Some("t1".into()),
+                    title: "Upstream task".into(),
+                    ..Default::default()
+                },
+                CreateTeamTaskInput {
+                    client_key: Some("t2".into()),
+                    title: "Blocked downstream task".into(),
+                    depends_on: vec!["t1".into()],
+                    assigned_member_id: Some("worker-a".into()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(tasks[0].status, TaskStatus::Ready);
+        assert_eq!(tasks[1].status, TaskStatus::Blocked);
+
+        // Reassigning a blocked task updates assigned_member_id but MUST keep it Blocked!
+        let (reassigned, dispatched) = reassign_task(&db, team_id, &tasks[1].id, Some("worker-b")).unwrap();
+        assert_eq!(reassigned.assigned_member_id.as_deref(), Some("worker-b"));
+        assert_eq!(reassigned.status, TaskStatus::Blocked, "reassign_task must not bypass unfinished deps");
+        assert!(dispatched.is_empty());
+
+        // Retrying a blocked task MUST also keep it Blocked while T1 is unfinished!
+        let (retried, dispatched_retry) = retry_task(&db, team_id, &tasks[1].id, None).unwrap();
+        assert_eq!(retried.status, TaskStatus::Blocked, "retry_task must not bypass unfinished deps");
+        assert!(dispatched_retry.is_empty());
+
+        // Once T1 completes, T2 unlocks to Ready and retains its reassigned member!
+        store::claim_task_atomic(&db, team_id, &tasks[0].id, "worker-a").unwrap();
+        store::finalize_task_completed(&db, team_id, &tasks[0].id, Some("t1 done"), None).unwrap();
+        let t2_after = store::get_task(&db, &tasks[1].id).unwrap();
+        assert_eq!(t2_after.status, TaskStatus::Ready);
+        assert_eq!(t2_after.assigned_member_id.as_deref(), Some("worker-b"));
+
+        // Claiming T2 and pausing/retrying when T1 IS complete transitions T2 back to Ready.
+        store::claim_task_atomic(&db, team_id, &tasks[1].id, "worker-b").unwrap();
+        store::transition_task_status(&db, team_id, &tasks[1].id, TaskStatus::Paused, Some("paused"), None).unwrap();
+        let (retried_ready, _) = retry_task(&db, team_id, &tasks[1].id, Some(Some("worker-a"))).unwrap();
+        assert_eq!(retried_ready.status, TaskStatus::Ready);
+        assert_eq!(retried_ready.assigned_member_id.as_deref(), Some("worker-a"));
+        assert!(retried_ready.upstream_summary.contains("t1 done"));
+    }
+
+    #[test]
+    fn pause_resume_restores_busy_idle_offline_members_and_resets_wake_cycle_base() {
+        let (_dir, db) = open_test_db();
+        let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
+        let team_id = &detail.team.id;
+        let transport = MockWakeTransport::default();
+
+        // Bind live sessions for worker-a and worker-b; leave lead offline (`session_id = None`) and paused.
+        store::bind_member_session(&db, team_id, "worker-a", Some("sess-a"), None, Some(MemberStatus::Idle)).unwrap();
+        store::bind_member_session(&db, team_id, "worker-b", Some("sess-b"), None, Some(MemberStatus::Idle)).unwrap();
+        store::set_member_status(&db, team_id, "lead", MemberStatus::Paused).unwrap();
+        transport.set_idle("worker-a");
+        transport.set_idle("worker-b");
+
+        let tasks = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[
+                CreateTeamTaskInput {
+                    title: "Active task on worker-a".into(),
+                    assigned_member_id: Some("worker-a".into()),
+                    ..Default::default()
+                },
+                CreateTeamTaskInput {
+                    title: "Second task assigned to worker-a".into(),
+                    assigned_member_id: Some("worker-a".into()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+
+        // worker-a claims T1 -> status becomes Busy.
+        assert!(matches!(
+            store::claim_task_atomic(&db, team_id, &tasks[0].id, "worker-a").unwrap(),
+            ClaimOutcome::Claimed { .. }
+        ));
+        assert_eq!(store::get_member(&db, "worker-a").unwrap().status, MemberStatus::Busy);
+
+        // Pause team -> online active/idle members move to Paused.
+        pause_team(&db, team_id, Some("manual pause")).unwrap();
+        assert_eq!(store::get_member(&db, "worker-a").unwrap().status, MemberStatus::Paused);
+        assert_eq!(store::get_member(&db, "worker-b").unwrap().status, MemberStatus::Paused);
+        assert_eq!(store::get_member(&db, "lead").unwrap().status, MemberStatus::Paused);
+
+        // Resume team -> worker-a MUST restore to Busy (still holds T1), worker-b to Idle, offline lead stays Paused!
+        store::update_team_status(&db, team_id, TeamStatus::Active, None).unwrap();
+        assert_eq!(
+            store::get_member(&db, "worker-a").unwrap().status,
+            MemberStatus::Busy,
+            "member holding an active task must restore to busy, not idle"
+        );
+        assert_eq!(
+            store::get_member(&db, "worker-b").unwrap().status,
+            MemberStatus::Idle,
+            "online member without active tasks must restore to idle"
+        );
+        assert_eq!(
+            store::get_member(&db, "lead").unwrap().status,
+            MemberStatus::Paused,
+            "offline member with session_id = NULL must remain paused on resume"
+        );
+
+        // Auto-dispatch must NOT assign T2 to busy worker-a!
+        let dispatched = scheduler::try_auto_dispatch_ready_tasks(&db, &transport, team_id, 0).unwrap();
+        assert!(dispatched.is_empty(), "busy worker-a must not receive a second concurrent task");
+
+        // Now test team-level auto-wake circuit breaker reset on resume!
+        // Create a fresh 0-task team with max_auto_rounds = 2 so team_loop_limit = 2.
+        let mut cb_input = sample_team_input("/repo");
+        cb_input.max_auto_rounds = Some(2);
+        cb_input.members[0].id = Some("cb-lead".into());
+        cb_input.members[1].id = Some("cb-a".into());
+        cb_input.members[2].id = Some("cb-b".into());
+        let cb_detail = store::create_team(&db, cb_input).unwrap();
+        let cb_team_id = &cb_detail.team.id;
+        store::bind_member_session(&db, cb_team_id, "cb-a", Some("cb-sa"), None, Some(MemberStatus::Idle)).unwrap();
+        store::bind_member_session(&db, cb_team_id, "cb-b", Some("cb-sb"), None, Some(MemberStatus::Idle)).unwrap();
+
+        // 2 messages succeed -> cumulative auto_wake_count = 2.
+        for i in 0..2 {
+            let res = scheduler::handle_send_message(
+                &db,
+                &transport,
+                cb_team_id,
+                Some("cb-a"),
+                Some("cb-b"),
+                None,
+                MailboxKind::Direct,
+                "ping",
+                &format!("cycle1-{i}"),
+                0,
+            )
+            .unwrap();
+            assert!(!res.circuit_breaker_tripped);
+        }
+        // 3rd message trips circuit breaker -> WaitingHuman.
+        let tripped = scheduler::handle_send_message(
+            &db,
+            &transport,
+            cb_team_id,
+            Some("cb-a"),
+            Some("cb-b"),
+            None,
+            MailboxKind::Direct,
+            "ping",
+            "cycle1-trip",
+            0,
+        )
+        .unwrap();
+        assert!(tripped.circuit_breaker_tripped);
+        assert_eq!(store::get_team(&db, cb_team_id).unwrap().status, TeamStatus::WaitingHuman);
+        assert_eq!(store::get_team(&db, cb_team_id).unwrap().auto_wake_count, 2);
+
+        // Human resumes team -> wakeCycleBase updates to 2 while cumulative auto_wake_count stays 2!
+        let resumed = store::update_team_status(&db, cb_team_id, TeamStatus::Active, None).unwrap();
+        assert_eq!(resumed.auto_wake_count, 2, "cumulative auto_wake_count must never reset");
+        assert_eq!(resumed.wake_cycle_base(), 2, "wakeCycleBase must advance to current count");
+
+        // Next 2 messages in the new cycle succeed cleanly!
+        for i in 0..2 {
+            let res = scheduler::handle_send_message(
+                &db,
+                &transport,
+                cb_team_id,
+                Some("cb-a"),
+                Some("cb-b"),
+                None,
+                MailboxKind::Direct,
+                "ping",
+                &format!("cycle2-{i}"),
+                0,
+            )
+            .unwrap();
+            assert!(!res.circuit_breaker_tripped, "resumed team must allow a fresh bounded wake cycle");
+        }
+        assert_eq!(store::get_team(&db, cb_team_id).unwrap().auto_wake_count, 4);
+
+        // 3rd message in new cycle trips again cleanly!
+        let tripped_again = scheduler::handle_send_message(
+            &db,
+            &transport,
+            cb_team_id,
+            Some("cb-a"),
+            Some("cb-b"),
+            None,
+            MailboxKind::Direct,
+            "ping",
+            "cycle2-trip",
+            0,
+        )
+        .unwrap();
+        assert!(tripped_again.circuit_breaker_tripped);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ipc_server_times_out_hanging_client_and_restarts_cleanly() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        let (dir, db) = open_test_db();
+        let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
+        let tokens = Arc::new(TokenRegistry::new());
+        let token = tokens.issue(&detail.team.id, "lead", Some("sess-lead"));
+        let handler = Arc::new(BrokerHandler {
+            db: db.clone(),
+            transport: Arc::new(MockWakeTransport::default()),
+            pty_quiet_ms: 0,
+        });
+        let sock_addr = dir.path().join("timeout-test.sock").to_string_lossy().into_owned();
+
+        let server = TeamIpcServer::start_with_io_timeout(
+            Some(sock_addr.clone()),
+            tokens.clone(),
+            handler.clone(),
+            Duration::from_millis(150),
+        )
+        .unwrap();
+
+        // Hanging client sends partial JSON with no newline and stalls.
+        let started = Instant::now();
+        let mut rogue = UnixStream::connect(&sock_addr).unwrap();
+        rogue.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        rogue.write_all(b"{\"partial\":").unwrap();
+        let mut reply = String::new();
+        let _ = rogue.read_to_string(&mut reply);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "hanging IPC client must be timed out quickly, took {elapsed:?}"
+        );
+        assert!(
+            reply.contains(ipc::CODE_PROTOCOL),
+            "expected protocol timeout response, got: {reply}"
+        );
+
+        // Normal call still succeeds after hanging client slot is released.
+        let ok = ipc::call(Some(&sock_addr), &token, TeamIpcOperation::TeamStatus).unwrap();
+        assert!(ok.ok);
+
+        // Rapid stop and immediate rebind on the exact same address.
+        let stop_start = Instant::now();
+        server.stop();
+        assert!(stop_start.elapsed() < Duration::from_secs(1));
+
+        let restarted = TeamIpcServer::start_with_io_timeout(
+            Some(sock_addr.clone()),
+            tokens,
+            handler,
+            Duration::from_millis(150),
+        )
+        .unwrap();
+        let ok2 = ipc::call(Some(&sock_addr), &token, TeamIpcOperation::TeamStatus).unwrap();
+        assert!(ok2.ok);
+        restarted.stop();
     }
 }

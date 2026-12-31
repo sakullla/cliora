@@ -36,6 +36,7 @@ const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 const ACCEPT_POLL: Duration = Duration::from_millis(40);
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -218,6 +219,15 @@ impl TeamIpcServer {
         tokens: Arc<TokenRegistry>,
         handler: Arc<dyn TeamIpcHandler>,
     ) -> Result<Self, String> {
+        Self::start_with_io_timeout(address, tokens, handler, IO_TIMEOUT)
+    }
+
+    pub(crate) fn start_with_io_timeout(
+        address: Option<String>,
+        tokens: Arc<TokenRegistry>,
+        handler: Arc<dyn TeamIpcHandler>,
+        io_timeout: Duration,
+    ) -> Result<Self, String> {
         let address = match address {
             Some(addr) if !addr.trim().is_empty() => addr,
             _ => default_address()?,
@@ -236,9 +246,13 @@ impl TeamIpcServer {
             .name("cliora-team-ipc".into())
             .spawn(move || {
                 while !stop_flag.load(Ordering::SeqCst) {
-                    match listener.accept() {
+                    match listener.accept(&stop_flag) {
                         Some(mut stream) => {
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
                             let Some(slot) = Slot::acquire(&active_conns, MAX_CONNECTIONS) else {
+                                let _ = stream.set_io_timeout(Some(io_timeout));
                                 let _ = write_frame(
                                     &mut stream,
                                     &TeamIpcResponse::failure(CODE_BUSY, "团队协调通道繁忙，请稍后重试"),
@@ -251,10 +265,15 @@ impl TeamIpcServer {
                                 .name("cliora-team-ipc-conn".into())
                                 .spawn(move || {
                                     let _slot = slot;
-                                    serve_connection(stream, tokens, handler);
+                                    serve_connection(stream, tokens, handler, io_timeout);
                                 });
                         }
-                        None => thread::sleep(ACCEPT_POLL),
+                        None => {
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            thread::sleep(ACCEPT_POLL);
+                        }
                     }
                 }
                 drop(listener);
@@ -275,9 +294,17 @@ impl TeamIpcServer {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
+        // On Windows, `ConnectNamedPipe` blocks synchronously; a local probe wakes
+        // the accept loop immediately instead of stalling for `STOP_TIMEOUT` and leaking.
+        platform::wake_listener(&self.address);
         if let Some(handle) = self.join.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let deadline = Instant::now() + STOP_TIMEOUT;
+            let mut next_poke = Instant::now() + Duration::from_millis(50);
             while !handle.is_finished() && Instant::now() < deadline {
+                if Instant::now() >= next_poke {
+                    platform::wake_listener(&self.address);
+                    next_poke = Instant::now() + Duration::from_millis(100);
+                }
                 thread::sleep(Duration::from_millis(10));
             }
             if handle.is_finished() {
@@ -317,11 +344,15 @@ fn serve_connection(
     mut stream: platform::Stream,
     tokens: Arc<TokenRegistry>,
     handler: Arc<dyn TeamIpcHandler>,
+    io_timeout: Duration,
 ) {
-    let request = match read_frame(&mut stream, MAX_REQUEST_BYTES).and_then(|bytes| {
-        serde_json::from_slice::<TeamIpcRequest>(&bytes)
-            .map_err(|_| "团队协调请求格式无效".to_owned())
-    }) {
+    let _ = stream.set_io_timeout(Some(io_timeout));
+    let request = match read_frame(&mut stream, MAX_REQUEST_BYTES, Some(io_timeout)).and_then(
+        |bytes| {
+            serde_json::from_slice::<TeamIpcRequest>(&bytes)
+                .map_err(|_| "团队协调请求格式无效".to_owned())
+        },
+    ) {
         Ok(req) => req,
         Err(message) => {
             let _ = write_frame(&mut stream, &TeamIpcResponse::failure(CODE_PROTOCOL, message));
@@ -346,10 +377,20 @@ fn serve_connection(
     let _ = write_frame(&mut stream, &response);
 }
 
-fn read_frame(reader: &mut impl Read, max: usize) -> Result<Vec<u8>, String> {
+fn read_frame(
+    reader: &mut impl Read,
+    max: usize,
+    timeout: Option<Duration>,
+) -> Result<Vec<u8>, String> {
+    let deadline = timeout.map(|d| Instant::now() + d);
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
+        if let Some(limit) = deadline {
+            if Instant::now() >= limit {
+                return Err("读取团队协调请求超时".into());
+            }
+        }
         match reader.read(&mut chunk) {
             Ok(0) => return Err("连接已关闭".into()),
             Ok(read) => {
@@ -366,6 +407,14 @@ fn read_frame(reader: &mut impl Read, max: usize) -> Result<Vec<u8>, String> {
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err("读取团队协调请求超时".into());
+            }
             Err(_) => return Err("无法读取消息".into()),
         }
     }
@@ -413,7 +462,7 @@ pub fn call(
         .write_all(&bytes)
         .and_then(|_| stream.flush())
         .map_err(|_| "无法发送请求到本机团队协调通道".to_owned())?;
-    let reply = read_frame(&mut stream, MAX_RESPONSE_BYTES)?;
+    let reply = read_frame(&mut stream, MAX_RESPONSE_BYTES, None)?;
     serde_json::from_slice(&reply).map_err(|_| "本机团队协调通道返回了无法识别的结果".to_owned())
 }
 
@@ -431,6 +480,8 @@ mod platform {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
 
     pub const TRANSPORT: &str = "unix_socket";
 
@@ -480,6 +531,8 @@ mod platform {
         let _ = std::fs::remove_file(address);
     }
 
+    pub fn wake_listener(_address: &str) {}
+
     pub struct Stream(UnixStream);
 
     impl Stream {
@@ -487,6 +540,12 @@ mod platform {
             UnixStream::connect(address)
                 .map(Self)
                 .map_err(|_| "未找到本机团队协调通道".to_owned())
+        }
+
+        pub fn set_io_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+            self.0.set_read_timeout(timeout)?;
+            self.0.set_write_timeout(timeout)?;
+            Ok(())
         }
     }
 
@@ -514,7 +573,7 @@ mod platform {
                 .map_err(|_| "无法建立本机团队协调 Socket".to_owned())
         }
 
-        pub fn accept(&self) -> Option<Stream> {
+        pub fn accept(&self, _stopped: &AtomicBool) -> Option<Stream> {
             let (stream, _) = self.0.accept().ok()?;
             stream.set_nonblocking(false).ok()?;
             Some(Stream(stream))
@@ -533,7 +592,9 @@ mod platform {
     use std::ffi::OsStr;
     use std::io::{self, Read, Write};
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     use sha2::{Digest, Sha256};
     use windows_sys::Win32::Foundation::{
@@ -545,7 +606,7 @@ mod platform {
         PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE,
+        ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
 
@@ -581,21 +642,54 @@ mod platform {
 
     pub fn remove(_address: &str) {}
 
+    /// Perform a single non-waiting local client probe to unblock a synchronous
+    /// `ConnectNamedPipe` call so the listener thread exits immediately on stop.
+    pub fn wake_listener(address: &str) {
+        let path = wide(address);
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(handle) };
+        }
+    }
+
     #[derive(Clone, Copy)]
     struct Handle(HANDLE);
 
     // SAFETY: `Handle` owns a unique kernel handle value passed across threads one owner at a time.
     unsafe impl Send for Handle {}
 
-    pub struct Stream(Handle);
+    pub struct Stream {
+        handle: Handle,
+        read_timeout: Option<Duration>,
+    }
 
     impl Drop for Stream {
         fn drop(&mut self) {
-            unsafe { CloseHandle(self.0 .0) };
+            if self.handle.0 != INVALID_HANDLE_VALUE && !self.handle.0.is_null() {
+                unsafe { CloseHandle(self.handle.0) };
+                self.handle.0 = INVALID_HANDLE_VALUE;
+            }
         }
     }
 
     impl Stream {
+        fn new(handle: Handle) -> Self {
+            Self {
+                handle,
+                read_timeout: None,
+            }
+        }
+
         pub fn connect(name: &str) -> Result<Self, String> {
             let path = wide(name);
             for attempt in 0..2 {
@@ -611,7 +705,7 @@ mod platform {
                     )
                 };
                 if handle != INVALID_HANDLE_VALUE {
-                    return Ok(Self(Handle(handle)));
+                    return Ok(Self::new(Handle(handle)));
                 }
                 if unsafe { GetLastError() } == ERROR_PIPE_BUSY && attempt == 0 {
                     unsafe { WaitNamedPipeW(path.as_ptr(), 5_000) };
@@ -621,14 +715,48 @@ mod platform {
             }
             Err("未找到正在运行的本机团队协调通道".into())
         }
+
+        pub fn set_io_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+            self.read_timeout = timeout;
+            Ok(())
+        }
     }
 
     impl Read for Stream {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(timeout) = self.read_timeout {
+                let deadline = Instant::now() + timeout;
+                loop {
+                    let mut available = 0u32;
+                    let ok = unsafe {
+                        PeekNamedPipe(
+                            self.handle.0,
+                            std::ptr::null_mut(),
+                            0,
+                            std::ptr::null_mut(),
+                            &mut available,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if ok == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if available > 0 {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "named pipe read timed out",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
             let mut read = 0u32;
             let ok = unsafe {
                 ReadFile(
-                    self.0 .0,
+                    self.handle.0,
                     buf.as_mut_ptr(),
                     buf.len().min(u32::MAX as usize) as u32,
                     &mut read,
@@ -648,7 +776,7 @@ mod platform {
             for chunk in buf.chunks(32 * 1024) {
                 let ok = unsafe {
                     WriteFile(
-                        self.0 .0,
+                        self.handle.0,
                         chunk.as_ptr(),
                         chunk.len() as u32,
                         &mut written,
@@ -692,6 +820,17 @@ mod platform {
         pending: Mutex<Handle>,
     }
 
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            if let Ok(mut pending) = self.pending.lock() {
+                if pending.0 != INVALID_HANDLE_VALUE && !pending.0.is_null() {
+                    unsafe { CloseHandle(pending.0) };
+                    pending.0 = INVALID_HANDLE_VALUE;
+                }
+            }
+        }
+    }
+
     impl Listener {
         pub fn bind(address: &str) -> Result<Self, String> {
             let name = wide(address);
@@ -702,11 +841,21 @@ mod platform {
             })
         }
 
-        pub fn accept(&self) -> Option<Stream> {
+        pub fn accept(&self, stopped: &AtomicBool) -> Option<Stream> {
             let handle = *self.pending.lock().ok()?;
+            if handle.0 == INVALID_HANDLE_VALUE || handle.0.is_null() {
+                return None;
+            }
             if unsafe { ConnectNamedPipe(handle.0, std::ptr::null_mut()) } == 0
                 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED
             {
+                return None;
+            }
+            if stopped.load(Ordering::SeqCst) {
+                if let Ok(mut pending) = self.pending.lock() {
+                    *pending = Handle(INVALID_HANDLE_VALUE);
+                }
+                drop(Stream::new(handle));
                 return None;
             }
             match create_instance(&self.name) {
@@ -715,9 +864,15 @@ mod platform {
                         *pending = Handle(next);
                     }
                 }
-                Err(_) => return None,
+                Err(_) => {
+                    if let Ok(mut pending) = self.pending.lock() {
+                        *pending = Handle(INVALID_HANDLE_VALUE);
+                    }
+                    drop(Stream::new(handle));
+                    return None;
+                }
             }
-            Some(Stream(handle))
+            Some(Stream::new(handle))
         }
 
         pub fn set_blocking(&self, _: bool) -> Result<(), String> {
