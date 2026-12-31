@@ -396,7 +396,7 @@ export type InstalledToolScanItem = {
   installed: boolean;
   version?: string | null;
   executablePath?: string | null;
-  launchForm: string;
+  launchForm: 'terminal' | 'desktop';
   managed: boolean;
   capabilities: ToolCapabilityTags;
 };

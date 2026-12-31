@@ -288,15 +288,35 @@ pub fn prepare_member_launch(
     })
 }
 
-/// Bind a newly started ACP or PTY `session_id` to a team member and update its
-/// effective `transport_mode` (`mcp` vs `cli_fallback` when an ACP bridge does not
-/// declare `mcp.stdio`).
+/// Roll back an uncommitted `prepare_member_launch` call when launching or
+/// binding the member session fails: revokes the issued single-session token
+/// and stops the local IPC listener if no live teams or active member sessions
+/// / tokens remain.
+pub fn abort_member_launch(db: &Database, token: &str) {
+    runtime().tokens.revoke_token(token);
+    let has_live = store::has_live_teams(db).unwrap_or(false);
+    let has_active_sessions = store::has_active_member_sessions(db).unwrap_or(false);
+    if !has_live || (runtime().tokens.is_empty() && !has_active_sessions) {
+        let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(server) = guard.take() {
+            server.stop();
+        }
+        if !has_live {
+            runtime().tokens.clear();
+        }
+    }
+}
+
+/// Bind a newly started ACP or PTY `session_id` to a team member, persist any
+/// resolved isolated `worktree_path`, and update its effective `transport_mode`
+/// (`mcp` vs `cli_fallback` when an ACP bridge does not declare `mcp.stdio`).
 pub fn bind_member_session(
     db: &Database,
     team_id: &str,
     member_id: &str,
     session_id: &str,
     token: Option<&str>,
+    worktree_path: Option<&str>,
 ) -> Result<TeamMemberRecord, String> {
     let member = store::get_member(db, member_id)?;
     if member.team_id != team_id {
@@ -324,6 +344,7 @@ pub fn bind_member_session(
         Some(session_id),
         Some(transport_mode),
         Some(MemberStatus::Idle),
+        worktree_path,
     )?;
     emit_team_updated(team_id);
     Ok(updated)
@@ -1386,7 +1407,7 @@ mod tests {
             ],
         )
         .unwrap();
-        store::bind_member_session(&db, team_id, "worker-a", Some("sess-a"), None, None).unwrap();
+        store::bind_member_session(&db, team_id, "worker-a", Some("sess-a"), None, None, None).unwrap();
         store::claim_task_atomic(&db, team_id, &tasks[0].id, "worker-a").unwrap();
         store::claim_task_atomic(&db, team_id, &tasks[1].id, "worker-b").unwrap();
         store::mark_task_verifying(&db, team_id, &tasks[1].id, "done").unwrap();
@@ -2127,8 +2148,8 @@ mod tests {
         let transport = MockWakeTransport::default();
 
         // Bind live sessions for worker-a and worker-b; leave lead offline (`session_id = None`) and paused.
-        store::bind_member_session(&db, team_id, "worker-a", Some("sess-a"), None, Some(MemberStatus::Idle)).unwrap();
-        store::bind_member_session(&db, team_id, "worker-b", Some("sess-b"), None, Some(MemberStatus::Idle)).unwrap();
+        store::bind_member_session(&db, team_id, "worker-a", Some("sess-a"), None, Some(MemberStatus::Idle), None).unwrap();
+        store::bind_member_session(&db, team_id, "worker-b", Some("sess-b"), None, Some(MemberStatus::Idle), None).unwrap();
         store::set_member_status(&db, team_id, "lead", MemberStatus::Paused).unwrap();
         transport.set_idle("worker-a");
         transport.set_idle("worker-b");
@@ -2195,8 +2216,8 @@ mod tests {
         cb_input.members[2].id = Some("cb-b".into());
         let cb_detail = store::create_team(&db, cb_input).unwrap();
         let cb_team_id = &cb_detail.team.id;
-        store::bind_member_session(&db, cb_team_id, "cb-a", Some("cb-sa"), None, Some(MemberStatus::Idle)).unwrap();
-        store::bind_member_session(&db, cb_team_id, "cb-b", Some("cb-sb"), None, Some(MemberStatus::Idle)).unwrap();
+        store::bind_member_session(&db, cb_team_id, "cb-a", Some("cb-sa"), None, Some(MemberStatus::Idle), None).unwrap();
+        store::bind_member_session(&db, cb_team_id, "cb-b", Some("cb-sb"), None, Some(MemberStatus::Idle), None).unwrap();
 
         // 2 messages succeed -> cumulative auto_wake_count = 2.
         for i in 0..2 {
@@ -2336,5 +2357,187 @@ mod tests {
         let ok2 = ipc::call(Some(&sock_addr), &token, TeamIpcOperation::TeamStatus).unwrap();
         assert!(ok2.ok);
         restarted.stop();
+    }
+
+    #[test]
+    fn bind_member_session_writes_worktree_path_and_prevents_false_lease_conflict() {
+        let (_dir, db) = open_test_db();
+        let mut input = sample_team_input("/repo");
+        input.members[1].shared_directory = false;
+        input.members[1].worktree_path = None;
+        input.members[2].shared_directory = false;
+        input.members[2].worktree_path = None;
+        let detail = store::create_team(&db, input).unwrap();
+        let team_id = &detail.team.id;
+
+        // Bind both non-shared members with their newly created git worktree directories.
+        let m_a = bind_member_session(
+            &db,
+            team_id,
+            "worker-a",
+            "sess-wt-a",
+            None,
+            Some("/repo/.worktrees/member-a"),
+        )
+        .unwrap();
+        let m_b = bind_member_session(
+            &db,
+            team_id,
+            "worker-b",
+            "sess-wt-b",
+            None,
+            Some("/repo/.worktrees/member-b"),
+        )
+        .unwrap();
+        assert_eq!(m_a.worktree_path.as_deref(), Some("/repo/.worktrees/member-a"));
+        assert_eq!(m_b.worktree_path.as_deref(), Some("/repo/.worktrees/member-b"));
+
+        // Shared-directory lead launched in workspace_dir keeps worktree_path = None;
+        // if launched in a distinct worktree directory, it records the worktree path.
+        let m_lead_same = bind_member_session(
+            &db,
+            team_id,
+            "lead",
+            "sess-lead-1",
+            None,
+            Some("/repo"),
+        )
+        .unwrap();
+        assert_eq!(m_lead_same.worktree_path, None);
+        let m_lead_wt = bind_member_session(
+            &db,
+            team_id,
+            "lead",
+            "sess-lead-2",
+            None,
+            Some("/repo/.worktrees/lead"),
+        )
+        .unwrap();
+        assert_eq!(m_lead_wt.worktree_path.as_deref(), Some("/repo/.worktrees/lead"));
+
+        // Overlapping owned_paths across worker-a and worker-b must NOT trigger false
+        // lease conflict because their persisted worktree_path values are distinct.
+        let tasks = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[
+                CreateTeamTaskInput {
+                    title: "Edit app.ts in wt-a".into(),
+                    owned_paths: vec!["src/app.ts".into()],
+                    ..Default::default()
+                },
+                CreateTeamTaskInput {
+                    title: "Edit app.ts in wt-b".into(),
+                    owned_paths: vec!["src/app.ts".into()],
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        assert!(matches!(
+            store::claim_task_atomic(&db, team_id, &tasks[0].id, "worker-a").unwrap(),
+            ClaimOutcome::Claimed { .. }
+        ));
+        assert!(matches!(
+            store::claim_task_atomic(&db, team_id, &tasks[1].id, "worker-b").unwrap(),
+            ClaimOutcome::Claimed { .. }
+        ));
+    }
+
+    #[test]
+    fn abort_member_launch_revokes_token_and_stops_idle_ipc() {
+        let _lock = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        shutdown();
+        let (_dir, db) = open_test_db();
+        let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
+        let team_id = &detail.team.id;
+
+        // First member launch preparation starts IPC and issues a token.
+        let ctx1 = prepare_member_launch(&db, team_id, "worker-a").unwrap();
+        assert!(is_ipc_running());
+        assert!(runtime().tokens.verify(&ctx1.token).is_some());
+
+        // Simulating launch failure must revoke the token and shut down idle IPC.
+        abort_member_launch(&db, &ctx1.token);
+        assert!(
+            runtime().tokens.verify(&ctx1.token).is_none(),
+            "aborted launch token must be revoked"
+        );
+        assert!(
+            !is_ipc_running(),
+            "IPC must stop when no active member sessions or tokens remain"
+        );
+
+        // When worker-a succeeds and binds an active session, aborting worker-b's
+        // failed launch must revoke only worker-b's token while keeping IPC alive.
+        let ctx_a = prepare_member_launch(&db, team_id, "worker-a").unwrap();
+        bind_member_session(&db, team_id, "worker-a", "sess-a", Some(&ctx_a.token), None).unwrap();
+        let ctx_b = prepare_member_launch(&db, team_id, "worker-b").unwrap();
+        abort_member_launch(&db, &ctx_b.token);
+
+        assert!(runtime().tokens.verify(&ctx_b.token).is_none());
+        assert!(runtime().tokens.verify(&ctx_a.token).is_some());
+        assert!(is_ipc_running());
+
+        shutdown();
+    }
+
+    #[test]
+    fn update_team_task_input_double_option_json_distinguishes_omitted_null_and_value() {
+        let (_dir, db) = open_test_db();
+        let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
+        let team_id = &detail.team.id;
+
+        let created = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[CreateTeamTaskInput {
+                title: "Task with assignee and gate".into(),
+                assigned_member_id: Some("worker-a".into()),
+                verification_gate: Some(VerificationGate::Reviewer {
+                    reviewer_member_id: "worker-b".into(),
+                    instructions: Some("Review carefully".into()),
+                }),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let task_id = &created[0].id;
+
+        // 1. Omitted keys preserve existing assignee and gate.
+        let patch_omit: UpdateTeamTaskInput =
+            serde_json::from_str(r#"{"title":"Renamed only"}"#).unwrap();
+        assert!(patch_omit.assigned_member_id.is_none());
+        assert!(patch_omit.verification_gate.is_none());
+        let after_omit = store::update_task(&db, team_id, task_id, patch_omit).unwrap();
+        assert_eq!(after_omit.title, "Renamed only");
+        assert_eq!(after_omit.assigned_member_id.as_deref(), Some("worker-a"));
+        assert!(after_omit.verification_gate.is_some());
+
+        // 2. Explicit JSON nulls deserialize as Some(None) and clear both fields in SQLite.
+        let patch_null: UpdateTeamTaskInput =
+            serde_json::from_str(r#"{"assignedMemberId":null,"verificationGate":null}"#).unwrap();
+        assert_eq!(patch_null.assigned_member_id, Some(None));
+        assert_eq!(patch_null.verification_gate, Some(None));
+        let after_null = store::update_task(&db, team_id, task_id, patch_null).unwrap();
+        assert_eq!(after_null.assigned_member_id, None);
+        assert_eq!(after_null.verification_gate, None);
+
+        // 3. Non-null JSON values deserialize as Some(Some(...)) and set both fields.
+        let patch_set: UpdateTeamTaskInput = serde_json::from_str(
+            r#"{"assignedMemberId":"worker-b","verificationGate":{"kind":"command","command":"cargo test"}}"#,
+        )
+        .unwrap();
+        assert_eq!(patch_set.assigned_member_id, Some(Some("worker-b".into())));
+        assert!(matches!(
+            patch_set.verification_gate,
+            Some(Some(VerificationGate::Command { .. }))
+        ));
+        let after_set = store::update_task(&db, team_id, task_id, patch_set).unwrap();
+        assert_eq!(after_set.assigned_member_id.as_deref(), Some("worker-b"));
+        assert!(matches!(
+            after_set.verification_gate,
+            Some(VerificationGate::Command { .. })
+        ));
     }
 }

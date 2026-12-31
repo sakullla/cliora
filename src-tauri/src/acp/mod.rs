@@ -1237,6 +1237,16 @@ const MAX_SIDE_QUESTION_SNAPSHOT_MESSAGES: usize = 20;
 const MAX_SIDE_QUESTION_ANSWER_CHARS: usize = 64 * 1024;
 const MAX_SIDE_QUESTION_THOUGHT_CHARS: usize = 16 * 1024;
 
+/// Completion state for an isolated v2 `/btw` auxiliary session turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SideQuestionSignal {
+    Pending,
+    Completed,
+    Cancelled,
+    Failed,
+    Disconnected,
+}
+
 /// Isolated, bounded read-only capture for one `/btw` side question running on
 /// an ephemeral auxiliary protocol session. Never touches the main session's
 /// `native_session_id`, `turn`, `timeline`, or approval queues.
@@ -1244,9 +1254,14 @@ struct SideQuestionCapture {
     side_session_id: String,
     answer: String,
     thought: String,
-    truncated: bool,
+    answer_message_id: Option<String>,
+    thought_message_id: Option<String>,
+    answer_truncated: bool,
+    thought_truncated: bool,
     request_id: Option<u64>,
     disconnected: bool,
+    /// Wakes `run_side_question` when v2 terminal `state_update` arrives or the session closes.
+    done: Arc<(Mutex<SideQuestionSignal>, Condvar)>,
 }
 
 /// Result of a read-only `/btw` side question against an active ACP session.
@@ -6731,6 +6746,10 @@ impl Session {
             timeline.settle_all_running_compactions(compaction_exit_status);
         }
         *guard(&self.compaction_baseline_used) = None;
+        // Mark isolated auxiliary captures (subagent history & /btw side question)
+        // disconnected BEFORE resolving waiting RPC responses so callers waking on
+        // `resolve_response` always observe `disconnected == true` without racing.
+        self.wake_subagent_loader_disconnected();
         let waiting: Vec<u64> = guard(&self.requests).keys().copied().collect();
         for id in waiting {
             self.resolve_response(id, Err(RpcError::local("agent 已退出")));
@@ -6763,7 +6782,6 @@ impl Session {
         } else {
             self.diagnostic(&format!("agent 已退出{}", exit_code.map(|code| format!("（退出码 {code}）")).unwrap_or_default()));
         }
-        self.wake_subagent_loader_disconnected();
         self.publish();
         // Notify Agent Team coordinator when an ACP session exits or fails
         // abnormally (process crash, EOF, oversized frame). Deliberate `close()`
@@ -6785,6 +6803,12 @@ impl Session {
         }
         if let Some(capture) = guard(&self.side_question).as_mut() {
             capture.disconnected = true;
+            let (lock, cv) = &*capture.done;
+            let mut signal = guard(lock);
+            if *signal == SideQuestionSignal::Pending {
+                *signal = SideQuestionSignal::Disconnected;
+                cv.notify_all();
+            }
         }
     }
 
@@ -9952,6 +9976,28 @@ impl Session {
         }
         let update = params.get("update").cloned().unwrap_or(Value::Null);
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        if kind == "state_update" {
+            let state = match update.get("state") {
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(other) => other.get("state").and_then(Value::as_str),
+                None => None,
+            };
+            let next_signal = match state {
+                Some("idle") => Some(SideQuestionSignal::Completed),
+                Some("cancelled" | "canceled") => Some(SideQuestionSignal::Cancelled),
+                Some("error" | "failed") => Some(SideQuestionSignal::Failed),
+                _ => None,
+            };
+            if let Some(next_signal) = next_signal {
+                let (lock, cv) = &*capture.done;
+                let mut current = guard(lock);
+                if *current == SideQuestionSignal::Pending {
+                    *current = next_signal;
+                    cv.notify_all();
+                }
+            }
+            return true;
+        }
         let append_bounded = |buf: &mut String, piece: &str, limit: usize, truncated: &mut bool| {
             if piece.is_empty() {
                 return;
@@ -9972,16 +10018,70 @@ impl Session {
                 *truncated = true;
             }
         };
+        let msg_id = update
+            .get("messageId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
         match kind {
             "agent_message_chunk" => {
                 let (text, _) = chunk_parts(&update);
-                append_bounded(&mut capture.answer, &text, MAX_SIDE_QUESTION_ANSWER_CHARS, &mut capture.truncated);
+                if !text.is_empty() {
+                    if let Some(id) = msg_id {
+                        if let Some(current) = capture.answer_message_id.as_deref() {
+                            if current != id {
+                                if !capture.answer.is_empty() {
+                                    append_bounded(
+                                        &mut capture.answer,
+                                        "\n",
+                                        MAX_SIDE_QUESTION_ANSWER_CHARS,
+                                        &mut capture.answer_truncated,
+                                    );
+                                }
+                                capture.answer_message_id = Some(id.to_owned());
+                            }
+                        } else {
+                            capture.answer_message_id = Some(id.to_owned());
+                        }
+                    }
+                    append_bounded(
+                        &mut capture.answer,
+                        &text,
+                        MAX_SIDE_QUESTION_ANSWER_CHARS,
+                        &mut capture.answer_truncated,
+                    );
+                }
             }
             "agent_thought_chunk" => {
                 let (text, _) = chunk_parts(&update);
-                append_bounded(&mut capture.thought, &text, MAX_SIDE_QUESTION_THOUGHT_CHARS, &mut capture.truncated);
+                if !text.is_empty() {
+                    if let Some(id) = msg_id {
+                        if let Some(current) = capture.thought_message_id.as_deref() {
+                            if current != id {
+                                if !capture.thought.is_empty() {
+                                    append_bounded(
+                                        &mut capture.thought,
+                                        "\n",
+                                        MAX_SIDE_QUESTION_THOUGHT_CHARS,
+                                        &mut capture.thought_truncated,
+                                    );
+                                }
+                                capture.thought_message_id = Some(id.to_owned());
+                            }
+                        } else {
+                            capture.thought_message_id = Some(id.to_owned());
+                        }
+                    }
+                    append_bounded(
+                        &mut capture.thought,
+                        &text,
+                        MAX_SIDE_QUESTION_THOUGHT_CHARS,
+                        &mut capture.thought_truncated,
+                    );
+                }
             }
             "agent_message" | "agent_thought" => {
+                // Whole-message forms follow the main timeline's replacement semantics so
+                // bridges that emit chunks followed by a final whole message never duplicate text.
                 let text = update
                     .get("content")
                     .and_then(|c| match c {
@@ -9992,18 +10092,41 @@ impl Session {
                         other => timeline::block_text(other),
                     })
                     .unwrap_or_default();
-                if kind == "agent_thought" {
-                    if !text.is_empty() {
-                        if !capture.thought.is_empty() {
-                            append_bounded(&mut capture.thought, "\n", MAX_SIDE_QUESTION_THOUGHT_CHARS, &mut capture.truncated);
+                if !text.is_empty() {
+                    let (buf, current_id, limit, truncated) = if kind == "agent_thought" {
+                        (
+                            &mut capture.thought,
+                            &mut capture.thought_message_id,
+                            MAX_SIDE_QUESTION_THOUGHT_CHARS,
+                            &mut capture.thought_truncated,
+                        )
+                    } else {
+                        (
+                            &mut capture.answer,
+                            &mut capture.answer_message_id,
+                            MAX_SIDE_QUESTION_ANSWER_CHARS,
+                            &mut capture.answer_truncated,
+                        )
+                    };
+                    let replace = current_id.is_none()
+                        || msg_id.is_none()
+                        || current_id.as_deref() == msg_id;
+                    if replace {
+                        buf.clear();
+                        *truncated = false;
+                        if let Some(id) = msg_id {
+                            *current_id = Some(id.to_owned());
                         }
-                        append_bounded(&mut capture.thought, &text, MAX_SIDE_QUESTION_THOUGHT_CHARS, &mut capture.truncated);
+                        append_bounded(buf, &text, limit, truncated);
+                    } else {
+                        if !buf.is_empty() {
+                            append_bounded(buf, "\n", limit, truncated);
+                        }
+                        if let Some(id) = msg_id {
+                            *current_id = Some(id.to_owned());
+                        }
+                        append_bounded(buf, &text, limit, truncated);
                     }
-                } else if !text.is_empty() {
-                    if !capture.answer.is_empty() {
-                        append_bounded(&mut capture.answer, "\n", MAX_SIDE_QUESTION_ANSWER_CHARS, &mut capture.truncated);
-                    }
-                    append_bounded(&mut capture.answer, &text, MAX_SIDE_QUESTION_ANSWER_CHARS, &mut capture.truncated);
                 }
             }
             _ => {}
@@ -10137,6 +10260,7 @@ impl Session {
                 notice: Some("当前 ACP 适配器复用了主会话编号，为避免污染主对话上下文已中止旁路提问。".into()),
             });
         }
+        let done = Arc::new((Mutex::new(SideQuestionSignal::Pending), Condvar::new()));
         {
             let mut slot = guard(&self.side_question);
             if slot.is_some() {
@@ -10147,9 +10271,13 @@ impl Session {
                 side_session_id: side_native_id.clone(),
                 answer: String::new(),
                 thought: String::new(),
-                truncated: false,
+                answer_message_id: None,
+                thought_message_id: None,
+                answer_truncated: false,
+                thought_truncated: false,
                 request_id: None,
                 disconnected: false,
+                done: Arc::clone(&done),
             });
         }
         struct SideQuestionGuard<'a> {
@@ -10184,7 +10312,8 @@ impl Session {
             )
         };
         let blocks = vec![json!({ "type": "text", "text": prompt_body })];
-        let prompt_params = match self.version() {
+        let version = self.version();
+        let prompt_params = match version {
             WireVersion::V1 => protocol::v1::prompt(&side_native_id, &blocks),
             WireVersion::V2 => protocol::v2::prompt(&side_native_id, &blocks, None),
         };
@@ -10205,12 +10334,13 @@ impl Session {
         if let Some(cap) = guard(&self.side_question).as_mut() {
             cap.request_id = Some(req_id);
         }
+        let prompt_started = Instant::now();
         let prompt_timeout = self.timeout.min(Duration::from_secs(45));
-        let rpc_result = match receiver.recv_timeout(prompt_timeout) {
+        let mut rpc_result = match receiver.recv_timeout(prompt_timeout) {
             Ok(res) => res,
             Err(_) => {
                 guard(&self.requests).remove(&req_id);
-                let cancel_params = match self.version() {
+                let cancel_params = match version {
                     WireVersion::V1 => protocol::v1::cancel(&side_native_id),
                     WireVersion::V2 => protocol::v2::cancel(&side_native_id),
                 };
@@ -10222,10 +10352,59 @@ impl Session {
                 Err(RpcError::local("旁路提问等待超时，已自动取消且未影响主会话".to_owned()))
             }
         };
+        if rpc_result.is_ok() && version == WireVersion::V2 {
+            // ACP v2 `session/prompt` only acknowledges message insertion; the
+            // actual assistant output streams via `session/update` and settles on
+            // a terminal `state_update` (`idle` / `cancelled` / `failed`).
+            let (lock, cv) = &*done;
+            let mut signal = guard(lock);
+            let mut timed_out = false;
+            while *signal == SideQuestionSignal::Pending {
+                let remaining = prompt_timeout.saturating_sub(prompt_started.elapsed());
+                if remaining.is_zero() {
+                    timed_out = true;
+                    break;
+                }
+                let (next, wait_result) = cv
+                    .wait_timeout(signal, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+                signal = next;
+                if wait_result.timed_out() && *signal == SideQuestionSignal::Pending {
+                    timed_out = true;
+                    break;
+                }
+            }
+            let final_signal = *signal;
+            drop(signal);
+            if timed_out {
+                let _ = self.write_value(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": protocol::v2::cancel(&side_native_id),
+                }));
+                rpc_result = Err(RpcError::local(
+                    "旁路提问等待超时，已自动取消且未影响主会话".to_owned(),
+                ));
+            } else {
+                match final_signal {
+                    SideQuestionSignal::Completed => {}
+                    SideQuestionSignal::Disconnected => {
+                        rpc_result = Err(RpcError::local("agent 已退出".to_owned()));
+                    }
+                    SideQuestionSignal::Cancelled => {
+                        rpc_result = Err(RpcError::local("旁路查询已取消".to_owned()));
+                    }
+                    SideQuestionSignal::Failed => {
+                        rpc_result = Err(RpcError::local("旁路查询执行失败".to_owned()));
+                    }
+                    SideQuestionSignal::Pending => {}
+                }
+            }
+        }
         let captured = guard(&self.side_question).take();
         let latency_ms = started.elapsed().as_millis() as u64;
         let (mut answer, thought, truncated, disconnected) = captured
-            .map(|c| (c.answer, c.thought, c.truncated, c.disconnected))
+            .map(|c| (c.answer, c.thought, c.answer_truncated || c.thought_truncated, c.disconnected))
             .unwrap_or_default();
         let thought = (!thought.trim().is_empty()).then_some(thought.trim().to_owned());
 
@@ -12747,6 +12926,7 @@ mod refinement_tests {
             "acp-worker",
             &snap.id,
             Some(&launch_ctx.token),
+            None,
         )
         .unwrap();
         assert!(matches!(
@@ -13105,6 +13285,210 @@ mod refinement_tests {
         assert_eq!(snapshot_of(&snap.id).state, "ready");
 
         close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn side_question_v2_waits_for_terminal_state_update_and_replaces_whole_message() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "native-main-v2" }));
+
+            // Main prompt starts and stays running while `/btw` executes.
+            let main_prompt = agent.next_line();
+            assert_eq!(main_prompt["method"], "session/prompt");
+            assert_eq!(main_prompt["params"]["sessionId"], "native-main-v2");
+            reply(&agent, &main_prompt, json!({ "messageId": "main-u1" }));
+            update(
+                &agent,
+                "native-main-v2",
+                json!({ "sessionUpdate": "state_update", "state": "running" }),
+            );
+
+            // Auxiliary session/new for `/btw`.
+            let side_new = agent.next_line();
+            assert_eq!(side_new["method"], "session/new");
+            reply(&agent, &side_new, json!({ "sessionId": "native-side-v2" }));
+
+            // ACP v2 session/prompt returns messageId insertion ack immediately,
+            // BEFORE any assistant text streams.
+            let side_prompt = agent.next_line();
+            assert_eq!(side_prompt["method"], "session/prompt");
+            assert_eq!(side_prompt["params"]["sessionId"], "native-side-v2");
+            reply(&agent, &side_prompt, json!({ "messageId": "side-u1" }));
+
+            // Small pause to ensure run_side_question is genuinely waiting on the
+            // v2 terminal state_update rather than exiting on RPC ack.
+            std::thread::sleep(Duration::from_millis(30));
+            update(
+                &agent,
+                "native-side-v2",
+                json!({ "sessionUpdate": "state_update", "state": "running" }),
+            );
+            update(
+                &agent,
+                "native-side-v2",
+                json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": { "type": "text", "text": "Checking..." }
+                }),
+            );
+            update(
+                &agent,
+                "native-side-v2",
+                json!({
+                    "sessionUpdate": "agent_thought",
+                    "messageId": "side-t1",
+                    "content": [{ "type": "text", "text": "Checked cleanly" }]
+                }),
+            );
+            update(
+                &agent,
+                "native-side-v2",
+                json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "V2 answer: " }
+                }),
+            );
+            update(
+                &agent,
+                "native-side-v2",
+                json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "ok" }
+                }),
+            );
+            // Final whole message must REPLACE the streamed chunks rather than duplicating them.
+            update(
+                &agent,
+                "native-side-v2",
+                json!({
+                    "sessionUpdate": "agent_message",
+                    "messageId": "side-a1",
+                    "content": [{ "type": "text", "text": "V2 answer: ok" }]
+                }),
+            );
+            update(
+                &agent,
+                "native-side-v2",
+                json!({
+                    "sessionUpdate": "state_update",
+                    "state": "idle",
+                    "stopReason": "end_turn"
+                }),
+            );
+
+            // Auxiliary session is released only AFTER idle settled.
+            let close_aux = agent.next_line();
+            assert_eq!(close_aux["method"], "session/close");
+            assert_eq!(close_aux["params"]["sessionId"], "native-side-v2");
+            reply(&agent, &close_aux, json!({}));
+
+            // Main v2 turn finishes cleanly afterwards.
+            update(
+                &agent,
+                "native-main-v2",
+                json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Main v2 reply" }
+                }),
+            );
+            update(
+                &agent,
+                "native-main-v2",
+                json!({
+                    "sessionUpdate": "state_update",
+                    "state": "idle",
+                    "stopReason": "end_turn"
+                }),
+            );
+            agent.stay_connected();
+        });
+
+        let mut start = spec(directory.path());
+        start.protocol = ProtocolPreference::Auto;
+        let snap = open(start, io).unwrap();
+        let main_session_id = snap.id.clone();
+
+        prompt(&main_session_id, "Main v2 question").unwrap();
+
+        let side = side_question(&main_session_id, "Quick v2 check?").unwrap();
+        assert!(side.supported, "v2 side question should succeed: {side:?}");
+        assert_eq!(side.answer, "V2 answer: ok");
+        assert_eq!(side.thought.as_deref(), Some("Checked cleanly"));
+        assert!(!side.truncated);
+
+        wait_until_idle(&main_session_id, Duration::from_secs(5)).unwrap();
+        let final_snap = snapshot_of(&main_session_id);
+        let main_texts: Vec<String> = final_snap
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Message(m) => Some(m.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            main_texts.iter().any(|t| t.contains("Main v2 reply")),
+            "main v2 turn must finish intact: {main_texts:?}"
+        );
+        assert!(
+            main_texts.iter().all(|t| !t.contains("V2 answer")),
+            "v2 side answer must never leak into main timeline: {main_texts:?}"
+        );
+
+        close(&main_session_id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn side_question_marks_disconnected_before_waking_on_agent_exit() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(&agent, &init, json!({ "protocolVersion": 1, "agentCapabilities": {} }));
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "native-main-disc" }));
+
+            let side_new = agent.next_line();
+            reply(&agent, &side_new, json!({ "sessionId": "native-side-disc" }));
+            let _side_prompt = agent.next_line();
+
+            // Send partial chunk and then abruptly drop the agent pipe (EOF / disconnect).
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-side-disc",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Partial before crash" }
+                    }
+                }
+            }));
+            drop(agent);
+        });
+
+        let snap = open(spec(directory.path()), io).unwrap();
+        let res = side_question(&snap.id, "Will disconnect?").unwrap();
+        assert!(
+            !res.supported,
+            "abrupt disconnect must not be misreported as supported partial answer: {res:?}"
+        );
+        assert!(res.answer.is_empty());
         worker.join().unwrap();
     }
 

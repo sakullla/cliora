@@ -423,6 +423,14 @@ pub struct CreateTeamInput {
     pub tasks: Vec<CreateTeamTaskInput>,
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTeamTaskInput {
@@ -432,7 +440,7 @@ pub struct UpdateTeamTaskInput {
     pub goal: Option<String>,
     #[serde(default)]
     pub priority: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub assigned_member_id: Option<Option<String>>,
     #[serde(default)]
     pub depends_on: Option<Vec<String>>,
@@ -440,7 +448,7 @@ pub struct UpdateTeamTaskInput {
     pub owned_paths: Option<Vec<String>>,
     #[serde(default)]
     pub acceptance_criteria: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub verification_gate: Option<Option<VerificationGate>>,
     #[serde(default)]
     pub max_retries: Option<u32>,
@@ -681,6 +689,24 @@ pub fn has_live_teams(db: &Database) -> Result<bool, String> {
     db.with_read_connection(|conn| {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_teams WHERE status IN ('active', 'paused', 'waiting_human'))",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn has_active_member_sessions(db: &Database) -> Result<bool, String> {
+    db.with_read_connection(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM agent_team_members m
+                JOIN agent_teams t ON t.id = m.team_id
+                WHERE t.status IN ('active', 'paused', 'waiting_human')
+                  AND m.session_id IS NOT NULL
+                  AND TRIM(m.session_id) != ''
+                  AND m.status IN ('idle', 'busy', 'waiting_approval')
+            )",
             [],
             |r| r.get::<_, bool>(0),
         )
@@ -1179,6 +1205,18 @@ pub fn update_team_status(
     get_team(db, team_id)
 }
 
+fn paths_differ(a: &str, b: &str) -> bool {
+    let pa = std::path::Path::new(a);
+    let pb = std::path::Path::new(b);
+    if pa == pb {
+        return false;
+    }
+    match (std::fs::canonicalize(pa), std::fs::canonicalize(pb)) {
+        (Ok(ca), Ok(cb)) => ca != cb,
+        _ => true,
+    }
+}
+
 pub fn bind_member_session(
     db: &Database,
     team_id: &str,
@@ -1186,23 +1224,38 @@ pub fn bind_member_session(
     session_id: Option<&str>,
     transport_mode: Option<TransportMode>,
     status: Option<MemberStatus>,
+    worktree_path: Option<&str>,
 ) -> Result<TeamMemberRecord, String> {
     let now = now_ms();
     db.with_connection(|conn| {
+        let team = load_team_conn(conn, team_id)?;
         let member = load_member_conn(conn, member_id)?;
         if member.team_id != team_id {
             return Err("成员不属于指定团队".into());
         }
         let next_transport = transport_mode.unwrap_or(member.transport_mode);
         let next_status = status.unwrap_or(member.status);
+        let next_worktree = match worktree_path.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(dir) => {
+                let workspace = team.workspace_dir.trim();
+                let differs_from_workspace = !workspace.is_empty() && paths_differ(dir, workspace);
+                if !member.shared_directory || differs_from_workspace {
+                    Some(dir.to_owned())
+                } else {
+                    member.worktree_path.clone()
+                }
+            }
+            None => member.worktree_path.clone(),
+        };
         conn.execute(
             "UPDATE agent_team_members
-             SET session_id = ?1, transport_mode = ?2, status = ?3, last_active_at = ?4, updated_at = ?4
-             WHERE id = ?5 AND team_id = ?6",
+             SET session_id = ?1, transport_mode = ?2, status = ?3, worktree_path = ?4, last_active_at = ?5, updated_at = ?5
+             WHERE id = ?6 AND team_id = ?7",
             params![
                 session_id,
                 next_transport.as_str(),
                 next_status.as_str(),
+                next_worktree.as_deref(),
                 now,
                 member_id,
                 team_id

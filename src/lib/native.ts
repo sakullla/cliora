@@ -1495,7 +1495,11 @@ export const agentTeam = {
     command<TeamTaskActionResult>('team_retry_task', {
       teamId,
       taskId,
-      ...(reassignMemberId === undefined ? {} : { reassignMemberId }),
+      ...(reassignMemberId === undefined
+        ? {}
+        : reassignMemberId === null
+          ? { clearAssignee: true, reassignMemberId: null }
+          : { clearAssignee: false, reassignMemberId }),
     }),
   reassignTask: (teamId: string, taskId: string, memberId: string | null) =>
     command<TeamTaskActionResult>('team_reassign_task', { teamId, taskId, memberId }),

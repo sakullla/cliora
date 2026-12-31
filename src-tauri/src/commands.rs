@@ -6865,7 +6865,7 @@ fn launch_with_stage_and_policy(
     envelope: launch::LaunchEnvelope,
     policy: launch::TerminalPolicy,
 ) -> Result<launch::LaunchResult, Box<LaunchFailure>> {
-    launch_with_stage_and_policy_and_team(app, envelope, policy, None)
+    launch_with_stage_and_policy_and_team(app, envelope, policy, None).map(|(result, _)| result)
 }
 
 fn launch_with_stage_and_policy_and_team(
@@ -6873,19 +6873,19 @@ fn launch_with_stage_and_policy_and_team(
     envelope: launch::LaunchEnvelope,
     policy: launch::TerminalPolicy,
     team_context: Option<&crate::team::MemberLaunchContext>,
-) -> Result<launch::LaunchResult, Box<LaunchFailure>> {
+) -> Result<(launch::LaunchResult, String), Box<LaunchFailure>> {
     let reporter = WorktreeLaunchReporter::new(app, &envelope);
     reporter.stage(crate::git_worktree::STAGE_CREATING, None, None, None, None);
     match launch_now_reported(app, envelope, &reporter, policy, team_context) {
         Ok((result, directory)) => {
             reporter.stage(
                 crate::git_worktree::STAGE_SUCCEEDED,
-                Some(directory),
+                Some(directory.clone()),
                 None,
                 result.session_id.clone(),
                 None,
             );
-            Ok(result)
+            Ok((result, directory))
         }
         Err(failure) => {
             // The failure event carries the same operation id; the command
@@ -10670,7 +10670,26 @@ pub async fn team_launch_member(
         let db = app.state::<AppState>().database(&app)?;
         let ctx = crate::team::prepare_member_launch(&db, &team_id, &member_id)
             .map_err(native_error)?;
-        let launched = launch_with_stage_and_policy_and_team(
+        // Roll back the ephemeral IPC token (and stop idle IPC if no active
+        // sessions/tokens remain) if launch or session binding fails.
+        struct MemberLaunchRollbackGuard<'a> {
+            db: &'a crate::database::Database,
+            token: String,
+            committed: bool,
+        }
+        impl Drop for MemberLaunchRollbackGuard<'_> {
+            fn drop(&mut self) {
+                if !self.committed {
+                    crate::team::abort_member_launch(self.db, &self.token);
+                }
+            }
+        }
+        let mut rollback = MemberLaunchRollbackGuard {
+            db: &db,
+            token: ctx.token.clone(),
+            committed: false,
+        };
+        let (launched, directory) = launch_with_stage_and_policy_and_team(
             &app,
             request,
             launch::TerminalPolicy::Workbench,
@@ -10692,8 +10711,10 @@ pub async fn team_launch_member(
             &member_id,
             session_id,
             Some(&ctx.token),
+            Some(directory.as_str()),
         )
         .map_err(native_error)?;
+        rollback.committed = true;
         Ok(TeamMemberLaunchResult {
             member,
             launch: launched,
@@ -10711,7 +10732,7 @@ pub async fn team_bind_member_session(
 ) -> Result<crate::team::store::TeamMemberRecord, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
-        crate::team::bind_member_session(&db, &team_id, &member_id, &session_id, None)
+        crate::team::bind_member_session(&db, &team_id, &member_id, &session_id, None, None)
             .map_err(native_error)
     })
     .await
@@ -10868,18 +10889,35 @@ pub async fn team_approve_task_gate(
     .await
 }
 
+fn resolve_retry_reassign(
+    reassign_member_id: Option<&str>,
+    clear_assignee: Option<bool>,
+) -> Option<Option<&str>> {
+    if clear_assignee.unwrap_or(false) {
+        Some(None)
+    } else {
+        reassign_member_id.map(|id| {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+    }
+}
+
 #[tauri::command]
 pub async fn team_retry_task(
     app: AppHandle,
     team_id: String,
     task_id: String,
-    reassign_member_id: Option<Option<String>>,
+    reassign_member_id: Option<String>,
+    clear_assignee: Option<bool>,
 ) -> Result<TeamTaskActionResult, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
-        let member_ref = reassign_member_id
-            .as_ref()
-            .map(|inner| inner.as_deref());
+        let member_ref = resolve_retry_reassign(reassign_member_id.as_deref(), clear_assignee);
         let (task, dispatched) =
             crate::team::retry_task(&db, &team_id, &task_id, member_ref).map_err(native_error)?;
         Ok(TeamTaskActionResult { task, dispatched })
@@ -11633,6 +11671,44 @@ fn batch_check_cancels(
     BATCH_CHECK_CANCELS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+struct BatchCheckCancelGuard {
+    key: String,
+    flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for BatchCheckCancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = batch_check_cancels().lock() {
+            if map
+                .get(&self.key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.flag))
+            {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn register_batch_check_cancel(
+    batch_id: Option<String>,
+) -> (Arc<std::sync::atomic::AtomicBool>, BatchCheckCancelGuard) {
+    let key = batch_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut map = batch_check_cancels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.insert(key.clone(), Arc::clone(&cancel_flag));
+    }
+    let guard = BatchCheckCancelGuard {
+        key,
+        flag: Arc::clone(&cancel_flag),
+    };
+    (cancel_flag, guard)
+}
+
 #[tauri::command]
 pub async fn batch_check_registered_connections(
     app: AppHandle,
@@ -11640,26 +11716,10 @@ pub async fn batch_check_registered_connections(
     profile_ids: Option<Vec<String>>,
     batch_id: Option<String>,
 ) -> Result<Vec<models::BatchConnectionCheckResult>, ApiError> {
+    // Register the cancel flag BEFORE dispatching onto the blocking pool so an
+    // immediate `cancel_batch_connection_check` call can never race thread startup.
+    let (cancel_flag, _guard) = register_batch_check_cancel(batch_id);
     blocking(move || {
-        let key = batch_id
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            let mut map = batch_check_cancels()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            map.insert(key.clone(), Arc::clone(&cancel_flag));
-        }
-        struct CancelGuard(String);
-        impl Drop for CancelGuard {
-            fn drop(&mut self) {
-                if let Ok(mut map) = batch_check_cancels().lock() {
-                    map.remove(&self.0);
-                }
-            }
-        }
-        let _guard = CancelGuard(key);
         let db = app.state::<AppState>().database(&app)?;
         crate::native::workspace::batch_check_saved_profiles(
             &adapters::Registry::builtins(),
@@ -12131,5 +12191,34 @@ mod remote_project_ref_tests {
         assert_eq!(list_workbench_compare_groups_in_db(&db).unwrap().len(), 1);
         delete_workbench_session_meta_in_db(&db, "s-legacy").unwrap();
         assert_eq!(list_workbench_session_meta_in_db(&db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn resolve_retry_reassign_distinguishes_keep_clear_and_reassign() {
+        assert_eq!(resolve_retry_reassign(None, None), None);
+        assert_eq!(resolve_retry_reassign(None, Some(false)), None);
+        assert_eq!(resolve_retry_reassign(None, Some(true)), Some(None));
+        assert_eq!(resolve_retry_reassign(Some("worker-b"), Some(true)), Some(None));
+        assert_eq!(resolve_retry_reassign(Some("worker-b"), None), Some(Some("worker-b")));
+        assert_eq!(resolve_retry_reassign(Some(" worker-b "), Some(false)), Some(Some("worker-b")));
+        assert_eq!(resolve_retry_reassign(Some("   "), Some(false)), Some(None));
+    }
+
+    #[test]
+    fn register_batch_check_cancel_allows_immediate_cancellation_and_cleans_up_on_drop() {
+        let batch_id = format!("test-batch-{}", uuid::Uuid::new_v4());
+        let (flag, guard) = register_batch_check_cancel(Some(batch_id.clone()));
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+
+        // Cancel signal set before any blocking worker starts is immediately visible.
+        if let Ok(map) = batch_check_cancels().lock() {
+            let stored = map.get(&batch_id).expect("cancel flag must be registered eagerly");
+            stored.store(true, std::sync::atomic::Ordering::Release);
+        }
+        assert!(flag.load(std::sync::atomic::Ordering::Acquire));
+
+        drop(guard);
+        let remaining = batch_check_cancels().lock().unwrap().contains_key(&batch_id);
+        assert!(!remaining, "cancel guard drop must remove batch entry");
     }
 }

@@ -122,7 +122,7 @@ export function defaultInstalledTools(): InstalledToolScanItem[] {
       installed: true,
       version: '0.42.0',
       executablePath: '/usr/local/bin/codex',
-      launchForm: 'terminal_and_acp',
+      launchForm: 'terminal',
       managed: true,
       capabilities: {
         acp: true,
@@ -139,7 +139,7 @@ export function defaultInstalledTools(): InstalledToolScanItem[] {
       installed: true,
       version: '1.0.30',
       executablePath: '/usr/local/bin/claude',
-      launchForm: 'terminal_and_acp',
+      launchForm: 'terminal',
       managed: true,
       capabilities: {
         acp: true,
@@ -156,7 +156,7 @@ export function defaultInstalledTools(): InstalledToolScanItem[] {
       installed: false,
       version: null,
       executablePath: null,
-      launchForm: 'terminal_and_acp',
+      launchForm: 'terminal',
       managed: false,
       capabilities: {
         acp: true,
@@ -587,9 +587,10 @@ export async function installDesktopFeatureStubs(
                 sessionId: sid,
                 toolId: member.toolId,
                 projectId: detail.team.projectId,
-                directory: member.worktreePath ?? detail.team.workspaceDir,
                 mode: 'normal',
+                terminal: 'workbench',
                 interaction: member.launchMode,
+                status: member.launchMode === 'acp' ? 'acp_started' : 'session_started',
                 warnings: [],
               },
             },
@@ -681,9 +682,21 @@ export async function installDesktopFeatureStubs(
           if (patch.goal !== undefined) task.goal = patch.goal;
           if (patch.priority !== undefined) task.priority = patch.priority;
           if (patch.assignedMemberId !== undefined) task.assignedMemberId = patch.assignedMemberId;
+          if (patch.dependsOn !== undefined) {
+            task.dependsOn = patch.dependsOn;
+            if (task.status === 'blocked' || task.status === 'ready' || task.status === 'pending') {
+              const allDone = task.dependsOn.every(
+                (depId) => detail.tasks.find((d) => d.id === depId)?.status === 'completed',
+              );
+              task.status = allDone ? 'ready' : 'blocked';
+            }
+          }
           if (patch.ownedPaths !== undefined) task.ownedPaths = patch.ownedPaths;
           if (patch.acceptanceCriteria !== undefined) task.acceptanceCriteria = patch.acceptanceCriteria;
+          if (patch.verificationGate !== undefined) task.verificationGate = patch.verificationGate;
+          if (patch.maxRetries !== undefined) task.maxRetries = patch.maxRetries;
           task.updatedAt = nowMs();
+          recomputeMetrics(detail);
           return { handled: true, value: structuredClone(task) };
         }
         case 'team_claim_task': {
@@ -748,8 +761,11 @@ export async function installDesktopFeatureStubs(
           if (!detail || !task) throw new Error('任务不存在');
           task.status = 'ready';
           task.statusReason = '人工触发任务重试';
-          if ('reassignMemberId' in args) {
-            task.assignedMemberId = (args.reassignMemberId as string | null) ?? null;
+          if (args.clearAssignee === true) {
+            task.assignedMemberId = null;
+          } else if (typeof args.reassignMemberId === 'string') {
+            const trimmed = args.reassignMemberId.trim();
+            task.assignedMemberId = trimmed ? trimmed : null;
           }
           recomputeMetrics(detail);
           return { handled: true, value: { task: structuredClone(task), dispatched: [] } };
