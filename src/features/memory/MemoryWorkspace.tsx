@@ -87,6 +87,27 @@ const knownTypes = ['user', 'feedback', 'project', 'reference'];
 const MEMORY_CACHE_TTL = 30_000;
 const aggregateCache = new BoundedCache<string, MemoryAggregate>(12, MEMORY_CACHE_TTL);
 
+export const MEMORIES_CHANGED = 'cliora:memories-changed';
+
+export function invalidateMemoryCache(toolId?: string) {
+  if (toolId) aggregateCache.delete(`local:${toolId}`);
+  else aggregateCache.clear();
+}
+
+export function notifyMemoriesChanged(toolId?: string) {
+  invalidateMemoryCache(toolId);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(MEMORIES_CHANGED, { detail: { toolId } }));
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(MEMORIES_CHANGED, (event: Event) => {
+    const detail = (event as CustomEvent<{ toolId?: string }>).detail;
+    invalidateMemoryCache(detail?.toolId);
+  });
+}
+
 function isExternalChange(error: unknown): boolean {
   const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
   return message.includes('外部修改');
@@ -120,6 +141,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const isEnglish = (i18n.language || '').toLowerCase().startsWith('en');
   const remoteReads = useRemoteReads(remoteTargetId, toolId, active);
   const native = remoteReads.native;
   const feedback = useFeedback();
@@ -331,7 +353,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         if (retained) { value = { ...value, entries: [...value.entries, retained] }; setMissingDraft(true); }
       }
       setAggregate(value);
-      if (!remoteTargetId) aggregateCache.set(`${remoteTargetId ?? 'local'}:${toolId}`, value);
+      if (!remoteTargetId && value.toolId !== '__all__') aggregateCache.set(`local:${toolId}`, value);
       setListFailure(null);
       setAgentError(null);
       void loadDocs(value, epoch);
@@ -410,8 +432,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   useEffect(() => {
     if (!active) return;
     if (effectiveViewMode === 'single') {
-      const cached = !remoteTargetId ? aggregateCache.get(`${remoteTargetId ?? 'local'}:${toolId}`) : undefined;
-      if (cached) {
+      const cached = !remoteTargetId ? aggregateCache.get(`local:${toolId}`) : undefined;
+      if (cached && cached.toolId === toolId) {
         const epoch = ++loadEpoch.current;
         setAggregate(cached);
         setListFailure(null);
@@ -421,6 +443,17 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     }
     void reload(false);
   }, [active, toolId, effectiveViewMode, remoteTargetId, remoteReads.identity, loadDocs, reload]);
+  useEffect(() => {
+    if (!active || remoteTargetId) return;
+    const onChanged = (event: Event) => {
+      const changedToolId = (event as CustomEvent<{ toolId?: string }>).detail?.toolId;
+      if (!changedToolId || effectiveViewMode === 'all' || changedToolId === toolId) {
+        void reload(false);
+      }
+    };
+    window.addEventListener(MEMORIES_CHANGED, onChanged);
+    return () => window.removeEventListener(MEMORIES_CHANGED, onChanged);
+  }, [active, remoteTargetId, effectiveViewMode, toolId, reload]);
 
   const report = useCallback((error: unknown, summary: string, retry: (() => Promise<void>) | null) => {
     if (extractRemoteAgentFailure(error)) setAgentError(error);
@@ -804,7 +837,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   }
 
   async function confirmRemove(row: Row) {
-    const accepted = await confirmAction(t('common.memory.deleteMessage', { id: row.parsed?.title && row.parsed.title !== row.entry.id ? `${row.parsed.title}（${row.entry.id}）` : row.entry.id }), () => mounted.current, {
+    const labelWithId = isEnglish ? `${row.parsed?.title} (${row.entry.id})` : `${row.parsed?.title}（${row.entry.id}）`;
+    const accepted = await confirmAction(t('common.memory.deleteMessage', { id: row.parsed?.title && row.parsed.title !== row.entry.id ? labelWithId : row.entry.id }), () => mounted.current, {
       title: t('common.memory.deleteTitle'),
       confirmLabel: t('common.memory.deleteConfirm'),
       destructive: true,
@@ -915,9 +949,10 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         const reason = item.management?.memory
           ? (item.management.memory.limitation?.trim() || t('library.memory.copyReadOnlyFallback'))
           : (item.management?.memoryReason?.trim() || t('library.memory.copyUnsupportedFallback'));
-        return `${item.name}（${reason}）`;
+        return isEnglish ? `${item.name} (${reason})` : `${item.name}（${reason}）`;
       });
-  }, [catalogAdapters, copyDraft?.sourceToolId, currentToolId, t]);
+  }, [catalogAdapters, copyDraft?.sourceToolId, currentToolId, isEnglish, t]);
+  const copyExcludedList = copyExcludedTargets.join(isEnglish ? '; ' : '；');
 
   const copyTargetAdapter = copyDraft ? adapterById.get(copyDraft.targetToolId) ?? null : null;
   const copyTargetMemory = copyTargetAdapter?.management?.memory ?? null;
@@ -1086,7 +1121,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         confirmExternal: confirmOverwrite,
       });
       if (!mounted.current) return;
-      aggregateCache.delete(`local:${copyDraft.targetToolId}`);
+      invalidateMemoryCache(copyDraft.targetToolId);
       const targetName = toolLabelOf(copyDraft.targetToolId);
       const copiedTitle = copyDraft.sourceTitle;
       setCopyDraft(null);
@@ -1375,7 +1410,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       {copyWritableTargets.length === 0 ? (
         <>
           <p>{t('library.memory.copyNoTargets')}</p>
-          {copyExcludedTargets.length > 0 && <p className={styles.copyExcluded}>{t('library.memory.copyUnavailableReason', { list: copyExcludedTargets.join('；') })}</p>}
+          {copyExcludedTargets.length > 0 && <p className={styles.copyExcluded}>{t('library.memory.copyUnavailableReason', { list: copyExcludedList })}</p>}
           <div className="dialog-footer">
             <span className="dialog-footer-gap" />
             <Button onClick={() => setCopyDraft(null)}>{t('common.dialog.close')}</Button>
@@ -1458,7 +1493,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
             </small>
           </label>
           {copyExcludedTargets.length > 0 && (
-            <p className={styles.copyExcluded}>{t('library.memory.copyUnavailableReason', { list: copyExcludedTargets.join('；') })}</p>
+            <p className={styles.copyExcluded}>{t('library.memory.copyUnavailableReason', { list: copyExcludedList })}</p>
           )}
           <div className="dialog-footer">
             <Button disabled={copyBusy} onClick={() => setCopyDraft(null)}>{t('common.dialog.cancel')}</Button>

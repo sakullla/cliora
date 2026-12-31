@@ -36,7 +36,7 @@ const storedRange = (): UsageRange => {
     return rangeIds.some((id) => id === value) && value !== 'custom' ? value as UsageRange : 'today';
   } catch { return 'today'; }
 };
-const dateLocale = () => i18n.language === 'en' ? 'en-US' : 'zh-CN';
+const dateLocale = () => (i18n.language || '').toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
 
 const isoDay = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const parseDay = (iso: string) => { const [year, month, day] = iso.split('-').map(Number); return new Date(year, (month || 1) - 1, day || 1); };
@@ -349,7 +349,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
     if (!report || exporting) return;
     setExporting(format);
     try {
-      const locale = i18n.language === 'en' ? 'en' : 'zh';
+      const locale = (i18n.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
       const toolNames = Object.fromEntries(tools.map((item) => [item.id, item.name]));
       const projectNames = Object.fromEntries(projects.map((item) => [item.id, item.name]));
       const context = {

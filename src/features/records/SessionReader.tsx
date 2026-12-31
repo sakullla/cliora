@@ -27,7 +27,7 @@ import type { ReadingSettings } from './readingContext';
 import i18n from '../../i18n';
 import styles from './SessionReader.module.css';
 
-const readerLocale = () => i18n.language === 'en' ? 'en-US' : 'zh-CN';
+const readerLocale = () => (i18n.language || '').toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
 
 const CLAMP_LENGTH = 1800;
 const VIRTUAL_THRESHOLD = 100;
@@ -139,12 +139,12 @@ function validMemorySlug(id: string): boolean {
 }
 
 function buildSkillSkeleton(name: string, title: string, sourceText: string): string {
-  const safeDesc = title.replace(/[\r\n:]+/g, ' ').trim().slice(0, 140) || `Reusable workflow distilled from ${name}`;
+  const safeDesc = title.replace(/[\r\n]+/g, ' ').trim().slice(0, 140) || `Reusable workflow distilled from ${name}`;
   const snippet = sourceText.trim().slice(0, 4000);
   return [
     '---',
     `name: ${name}`,
-    `description: ${safeDesc}`,
+    `description: ${JSON.stringify(safeDesc)}`,
     '---',
     '',
     `# ${title || name}`,
@@ -162,11 +162,33 @@ function buildSkillSkeleton(name: string, title: string, sourceText: string): st
   ].join('\n');
 }
 
+function syncSkillFrontmatterName(body: string, nextName: string): string {
+  const lines = body.split('\n');
+  if (!lines.length || lines[0].replace(/^\uFEFF/, '').replace(/\r$/, '') !== '---') return body;
+  let closeIdx = -1;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i].replace(/\r$/, '') === '---') {
+      closeIdx = i;
+      break;
+    }
+  }
+  if (closeIdx < 0) return body;
+  const eol = lines[0].endsWith('\r') ? '\r' : '';
+  const nameLine = `name: ${nextName.trim()}${eol}`;
+  const nameIdx = lines.slice(1, closeIdx).findIndex((line) => /^name\s*:/.test(line));
+  if (nameIdx >= 0) {
+    lines[1 + nameIdx] = nameLine;
+  } else {
+    lines.splice(1, 0, nameLine);
+  }
+  return lines.join('\n');
+}
+
 function buildMemoryDraftText(title: string, sourceText: string): string {
-  const safeTitle = title.replace(/[\r\n"]+/g, ' ').trim().slice(0, 120) || 'Session Note';
+  const safeTitle = title.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) || 'Session Note';
   return [
     '---',
-    `name: "${safeTitle}"`,
+    `name: ${JSON.stringify(safeTitle)}`,
     'description: Distilled from session record',
     'type: reference',
     '---',
@@ -937,6 +959,9 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
           baseline,
           confirmExternal: confirmMemoryOverwrite,
         });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cliora:memories-changed', { detail: { toolId: distillMemoryAdapter.id } }));
+        }
         if (!mountedRef.current) return;
         setDistill(null);
         onDistillSuccess?.(t('records.reader.distillMemorySaved', { tool: distillMemoryAdapter.name, id }));
@@ -952,7 +977,8 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
         setDistillError(t('records.reader.distillSkillConflictNote', { name }));
         return;
       }
-      await native.saveSkillDraft(name, distill.body, distillSkillMatch && distill.skillOverwrite ? distillSkillMatch.digest : null);
+      const skillBody = syncSkillFrontmatterName(distill.body, name);
+      await native.saveSkillDraft(name, skillBody, distillSkillMatch && distill.skillOverwrite ? distillSkillMatch.digest : null);
       if (!mountedRef.current) return;
       setDistill(null);
       onDistillSuccess?.(t('records.reader.distillSkillSaved', { name }));
@@ -1155,7 +1181,12 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
               spellCheck={false}
               onChange={(event) => {
                 const v = event.currentTarget.value;
-                setDistill((prev) => prev ? { ...prev, skillName: v, skillOverwrite: false } : prev);
+                setDistill((prev) => prev ? {
+                  ...prev,
+                  skillName: v,
+                  skillOverwrite: false,
+                  body: syncSkillFrontmatterName(prev.body, v),
+                } : prev);
               }}
             />
             <small className={styles.distillHint} data-tone={distill.skillName.trim() && !validSkillSlug(distill.skillName.trim()) ? 'error' : undefined}>

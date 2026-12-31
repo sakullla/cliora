@@ -1473,10 +1473,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           if (filterLoading || loadedFilter.current !== filterKey) pendingQueryKey.current = { key: filterKey, action };
           else runQueryKey(action);
         }} />
+      {remoteTargetId === 'local' && <IconButton variant="ghost" className={styles.batchToggle} data-records-batch-toggle="" data-active={batchMode || undefined} aria-pressed={batchMode} aria-label={t(batchMode ? 'records.page.batchSelectExit' : 'records.page.batchSelect')} title={t(batchMode ? 'records.page.batchSelectExit' : 'records.page.batchSelect')} icon={<Icon name="download" size={16} />} onClick={toggleBatchMode} />}
       {/* The group has no box of its own: its buttons stand beside the search, what they open below it. */}
       <div className={styles.filterBar} role="group" aria-label={t('records.page.filterBarAria')}>
         {remoteTargetId === 'local' && <IconButton variant="ghost" className={styles.favoriteBtn} data-active={favoriteOnly || undefined} aria-pressed={favoriteOnly} aria-label={t('records.page.favoriteOnly')} title={t('records.page.favoriteOnly')} icon={<Icon name="star" size={16} />} onClick={() => setFavoriteOnly((value) => !value)} />}
-        {remoteTargetId === 'local' && <IconButton variant="ghost" className={styles.batchToggle} data-records-batch-toggle="" data-active={batchMode || undefined} aria-pressed={batchMode} aria-label={t(batchMode ? 'records.page.batchSelectExit' : 'records.page.batchSelect')} title={t(batchMode ? 'records.page.batchSelectExit' : 'records.page.batchSelect')} icon={<Icon name="download" size={16} />} onClick={toggleBatchMode} />}
         <IconButton variant="ghost" className={styles.moreFilters} data-active={filterCount > 0 || undefined} aria-expanded={moreFilters} aria-controls="records-more-filters" aria-label={filterCount ? `${t('records.page.moreFilters')} ${filterCount}` : t('records.page.moreFilters')} title={t('records.page.moreFiltersHint')} icon={<Icon name="sliders" size={16} />} onClick={() => setMoreFilters((open) => !open)} />
         <div className={styles.advancedContent} id="records-more-filters" hidden={!moreFilters}>
           <FilterSelect label={t('records.page.toolFilter')} value={toolId} options={[{ value: '', label: t('records.page.allTools') }, ...toolOptions(tools)]} onChange={setToolId} />
