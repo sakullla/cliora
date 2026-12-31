@@ -170,6 +170,12 @@ pub(super) fn reserve_tx(
     Ok(inserted == 1)
 }
 
+pub(in crate::team) fn may_start_wake(db: &Database, team_id: &str) -> Result<bool, String> {
+    db.with_connection(|conn| {
+        Ok(Database::agent_teams_enabled(conn)? && load_team_conn(conn, team_id)?.status == TeamStatus::Active)
+    })
+}
+
 pub(in crate::team) fn finish_wake(
     db: &Database,
     member: &TeamMemberRecord,

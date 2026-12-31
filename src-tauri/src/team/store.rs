@@ -2858,7 +2858,7 @@ mod leases;
 pub(super) mod interrupt;
 pub(super) use leases::LeaseIndex;
 pub use limits::{update_limits, TeamLimits};
-pub(super) use limits::finish_wake;
+pub(super) use limits::{finish_wake, may_start_wake};
 
 fn record_auto_wake_tx(
     tx: &Connection,

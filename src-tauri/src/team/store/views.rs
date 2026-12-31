@@ -80,6 +80,7 @@ struct Candidate {
     updated_at: i64,
     assigned_member_id: Option<String>,
     claimed_by_member_id: Option<String>,
+    reviewer_id: Option<String>,
     paths_json: String,
 }
 
@@ -97,7 +98,8 @@ fn candidates(
     let mut stmt = conn
         .prepare(
             "SELECT id, title, status, priority, created_at, updated_at, assigned_member_id,
-                    claimed_by_member_id, CASE WHEN ?3 AND status = 'ready' THEN owned_paths_json ELSE '[]' END
+                    claimed_by_member_id, CASE WHEN ?3 AND status = 'ready' THEN owned_paths_json ELSE '[]' END,
+                    json_extract(verification_gate_json, '$.reviewerMemberId')
              FROM agent_team_tasks
              WHERE team_id = ?1 AND (?2 OR status NOT IN ('completed', 'cancelled'))",
         )
@@ -117,6 +119,7 @@ fn candidates(
                         assigned_member_id: r.get(6)?,
                         claimed_by_member_id: r.get(7)?,
                         paths_json: r.get(8)?,
+                        reviewer_id: r.get(9)?,
                     })
                 })()
                 .map_err(|e: rusqlite::Error| e.to_string())
@@ -150,23 +153,30 @@ fn sort_candidates(tasks: &mut [Candidate], conflicts: &HashMap<String, LeaseWar
     });
 }
 
-fn member_root<'a>(
-    team: &'a TeamRecord,
-    members: &'a [TeamMemberRecord],
+/// The scheduler offers an unassigned task to every member but its reviewer, so it only
+/// has to wait when all of their directories are taken.
+fn conflict(
+    team: &TeamRecord,
+    members: &[TeamMemberRecord],
+    leases: &LeaseIndex,
+    task_id: &str,
     assigned: Option<&str>,
-) -> &'a str {
-    assigned
-        .and_then(|id| members.iter().find(|m| m.id == id))
-        .and_then(|member| member.worktree_path.as_deref())
-        .unwrap_or(&team.workspace_dir)
-}
-
-fn warning(leases: &LeaseIndex, root: &str, task_id: &str, paths: &[String]) -> Option<LeaseWarning> {
-    leases.first(root, task_id, paths).map(|(lease, requested)| LeaseWarning {
-        conflicting_task_id: lease.task_id.clone(),
-        existing_pattern: lease.path_pattern.clone(),
-        requested_pattern: requested.into(),
-    })
+    reviewer: Option<&str>,
+    paths: &[String],
+) -> Option<LeaseWarning> {
+    let mut found = None;
+    for member in members {
+        if assigned.map_or(reviewer == Some(member.id.as_str()), |id| id != member.id) {
+            continue;
+        }
+        let (lease, requested) = leases.first(&effective_member_worktree(team, member), task_id, paths)?;
+        found.get_or_insert_with(|| LeaseWarning {
+            conflicting_task_id: lease.task_id.clone(),
+            existing_pattern: lease.path_pattern.clone(),
+            requested_pattern: requested.into(),
+        });
+    }
+    found
 }
 
 #[derive(Debug, Serialize)]
@@ -221,8 +231,9 @@ pub fn overview(db: &Database, team_id: &str, offset: usize) -> Result<TeamOverv
             if task.paths_json == "[]" {
                 continue;
             }
-            let root = member_root(&team, &members, task.assigned_member_id.as_deref());
-            if let Some(found) = warning(&leases, root, &task.id, &decode_owned_paths(&task.paths_json)?) {
+            let paths = decode_owned_paths(&task.paths_json)?;
+            let (assigned, reviewer) = (task.assigned_member_id.as_deref(), task.reviewer_id.as_deref());
+            if let Some(found) = conflict(&team, &members, &leases, &task.id, assigned, reviewer, &paths) {
                 conflicts.insert(task.id.clone(), found);
             }
         }
@@ -424,17 +435,21 @@ pub fn task(db: &Database, team_id: &str, task_id: &str) -> Result<TeamTaskView,
             .map_err(|e| e.to_string())?;
         let leases = list_active_leases_conn(conn, team_id)?;
         let active_leases = leases.iter().filter(|lease| lease.task_id == task.id).cloned().collect();
-        let mut conflict = None;
+        let mut found = None;
         if !leases.is_empty()
             && matches!(task.status, TaskStatus::Ready | TaskStatus::Pending | TaskStatus::Blocked)
         {
             let members = list_members_conn(conn, team_id)?;
-            let root = member_root(&team, &members, task.assigned_member_id.as_deref());
+            let assigned = task.assigned_member_id.as_deref();
+            let reviewer = match &task.verification_gate {
+                Some(VerificationGate::Reviewer { reviewer_member_id, .. }) => Some(reviewer_member_id.as_str()),
+                _ => None,
+            };
             let mut index = LeaseIndex::default();
             index.extend(leases);
-            conflict = warning(&index, root, &task.id, &task.owned_paths);
+            found = conflict(&team, &members, &index, &task.id, assigned, reviewer, &task.owned_paths);
         }
-        Ok(TeamTaskView { task, dependencies, dependents, dependent_count, active_leases, conflict })
+        Ok(TeamTaskView { task, dependencies, dependents, dependent_count, active_leases, conflict: found })
     })
 }
 

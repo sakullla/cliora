@@ -199,3 +199,52 @@ fn helpers_of_a_running_member_hear_that_the_team_is_paused() {
     assert!(!is_ipc_running());
     shutdown();
 }
+
+#[test]
+fn a_stop_between_the_reservation_and_the_turn_starts_nothing() {
+    // Each trigger lands in the transaction that reserves the work, after its own checks.
+    for stop in [
+        "UPDATE agent_teams SET status = 'paused' WHERE id = new.team_id",
+        "UPDATE app_settings SET value = json_set(value, '$.agent_teams_enabled', json('false')) WHERE key = 'preferences'",
+    ] {
+        for path in ["task", "kickoff", "mail"] {
+            let (_dir, db) = open_test_db();
+            let mut input = sample_team_input("/repo");
+            if path == "task" {
+                input.tasks = vec![CreateTeamTaskInput { title: "First".into(), ..Default::default() }];
+            }
+            let detail = store::create_team(&db, input).unwrap();
+            let id = detail.team.id.as_str();
+            let transport = MockWakeTransport::default();
+            transport.set_idle(if path == "kickoff" { "lead" } else { "worker-a" });
+            fail_on(&db, &format!(
+                "CREATE TRIGGER stop_now AFTER INSERT ON agent_team_wake_reservations BEGIN {stop}; END"
+            ));
+            if path == "mail" {
+                scheduler::handle_send_message(
+                    &db, &transport, id, Some("lead"), Some("worker-a"), None, MailboxKind::Direct, "Hi", "Body",
+                )
+                .unwrap();
+            } else {
+                scheduler::dispatch_ready_or_kickoff(&db, &transport, id).unwrap();
+            }
+            let count = |sql: &str| {
+                db.with_connection(|conn| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string()))
+                    .unwrap()
+            };
+            assert!(transport.wake_log().is_empty(), "{path}: {stop}");
+            assert_eq!(store::get_team(&db, id).unwrap().auto_wake_count, 0, "{path}: {stop}");
+            assert_eq!(count("SELECT COUNT(*) FROM agent_team_wake_reservations"), 0, "{path}: {stop}");
+            assert_eq!(count("SELECT COUNT(*) FROM agent_team_mailbox_receipts WHERE state = 'deferred'"), 1, "{path}: {stop}");
+
+            // The work was kept. It starts once the user continues.
+            fail_on(&db, "DROP TRIGGER stop_now");
+            set(&db, true);
+            if store::get_team(&db, id).unwrap().status != TeamStatus::Active {
+                store::update_team_status(&db, id, TeamStatus::Active, None).unwrap();
+            }
+            scheduler::dispatch_ready_or_kickoff(&db, &transport, id).unwrap();
+            assert_eq!(transport.wake_log().len(), 1, "{path}: {stop}");
+        }
+    }
+}

@@ -353,3 +353,38 @@ fn response_sizes_stay_bounded_with_long_contracts() {
         assert!(overview < 128 * 1024 && graph < 256 * 1024 && task < 16 * 1024 && activity < 64 * 1024);
     }
 }
+
+#[test]
+fn an_unassigned_task_only_conflicts_when_no_member_has_a_free_directory() {
+    let (_dir, db) = open_test_db();
+    let team = new_team(&db, "");
+    put(&db, &team, "running", "in_progress", 0, 1);
+    put(&db, &team, "open", "ready", 0, 2);
+    sql(&db, |conn| {
+        conn.execute_batch(
+            r#"UPDATE agent_team_tasks SET owned_paths_json = '["src/a.ts"]';
+               UPDATE agent_team_members SET worktree_path = '/tree-b' WHERE id = 'worker-b';"#,
+        )?;
+        conn.execute(
+            "INSERT INTO agent_team_leases (id, team_id, task_id, member_id, worktree_root, path_pattern, acquired_at)
+             VALUES ('l', ?1, 'running', 'worker-a', '/repo', 'src', 1)",
+            [&team],
+        )
+        .map(drop)
+    });
+    let conflicts = || {
+        let row = views::overview(&db, &team, 0).unwrap().tasks.into_iter().find(|t| t.id == "open").unwrap();
+        (row.conflict.is_some(), views::task(&db, &team, "open").unwrap().conflict.is_some())
+    };
+    let change = |set: &str| {
+        sql(&db, |conn| conn.execute(&format!("UPDATE agent_team_tasks SET {set} WHERE id = 'open'"), []).map(drop))
+    };
+    assert_eq!(conflicts(), (false, false));
+    // A reviewer never gets the task, so the free directory does not help.
+    change(r#"verification_gate_json = '{"kind":"reviewer","reviewerMemberId":"worker-b"}'"#);
+    assert_eq!(conflicts(), (true, true));
+    change("verification_gate_json = NULL, assigned_member_id = 'worker-a'");
+    assert_eq!(conflicts(), (true, true));
+    change("assigned_member_id = 'worker-b'");
+    assert_eq!(conflicts(), (false, false));
+}

@@ -661,6 +661,23 @@ pub(super) fn deliver_message(
     })
 }
 
+/// A pause or the feature switch can land after the work was reserved. Read both again
+/// before a paid turn starts. The caller then keeps the work as deferred mail. No lock is
+/// held during the delivery, so an agent that stopped reading cannot block a pause.
+fn start_wake(
+    db: &Database,
+    transport: &dyn WakeTransport,
+    member: &TeamMemberRecord,
+    prompt: &str,
+    permit: TurnPermit,
+) -> WakeDelivery {
+    match store::may_start_wake(db, &member.team_id) {
+        Ok(true) => transport.deliver_wake(member, prompt, permit),
+        Ok(false) => WakeDelivery::Deferred { reason: "团队已暂停，消息已保留在收件箱".into() },
+        Err(reason) => WakeDelivery::Deferred { reason },
+    }
+}
+
 fn deliver_mail(
     db: &Database,
     transport: &dyn WakeTransport,
@@ -688,7 +705,7 @@ fn deliver_mail(
         store::WakeReservation::Reserved(batch) => batch,
     };
     let prompt = format_mailbox_batch(member, &batch);
-    let outcome = transport.deliver_wake(member, &prompt, permit);
+    let outcome = start_wake(db, transport, member, &prompt, permit);
     let delivered = matches!(outcome, WakeDelivery::Delivered | WakeDelivery::Queued);
     let tripped = store::finish_delivery(db, member, &batch, delivered.then_some(prompt.len()))?;
     Ok((outcome, tripped))
@@ -729,7 +746,7 @@ fn try_kickoff_lead_if_empty(
         return Ok(false);
     }
     let prompt = format_lead_kickoff_prompt(&detail.team, lead, &detail.members);
-    let delivery = transport.deliver_wake(lead, &prompt, permit);
+    let delivery = start_wake(db, transport, lead, &prompt, permit);
     let delivered = matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued);
     store::finish_wake(db, lead, None, delivered.then_some(prompt.len()))?;
     if !delivered {
@@ -850,7 +867,7 @@ fn dispatch_cycle(
                     ClaimOutcome::Claimed { contract, leases: acquired, .. } => {
                         leases.extend(acquired);
                         let prompt = format_task_contract_prompt(member, &contract);
-                        let delivery = transport.deliver_wake(member, &prompt, permit);
+                        let delivery = start_wake(db, transport, member, &prompt, permit);
                         let delivered = matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued);
                         cycle.budget_tripped = store::finish_wake(db, member, Some(&task.id), delivered.then_some(prompt.len()))?;
                         if !delivered {
