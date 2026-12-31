@@ -335,3 +335,121 @@ test('deleting an active sole profile unbinds it, keeps native files visible, an
   ]);
 });
 
+
+test('speed checks retain completed rows on cancellation, distinguish skips and discard a superseded batch', async ({ page }) => {
+  await installConfigurationWorkspace(page, 'codex');
+  await page.addInitScript(() => {
+    const host = window as any;
+    const fixture = host.workspaceFixture;
+    fixture.profiles = ['a', 'b', 'c', 'd', 'e'].map(id => ({ ...fixture.profiles[0], id, name: 'Profile ' + id }));
+    fixture.binding = null;
+    const { invoke } = host.__TAURI_INTERNALS__;
+    host.speedCalls = [];
+    host.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'batch_check_registered_connections') {
+        host.speedCalls.push(args);
+        const check = (id: string, state: string, format = 'passed') => ({
+          id, toolId: args.toolId, checkedAt: 123, cancelled: id === 'd',
+          check: { format: { state: format, message: '地址格式有误' }, connectivity: { state, latencyMs: state === 'passed' ? 37 : null, message: '目录' } },
+        });
+        return new Promise(resolve => {
+          host.completeSpeed = () => resolve([check('a', 'passed'), check('b', 'skipped'), check('c', 'skipped', 'failed'), check('d', 'skipped')]);
+        });
+      }
+      if (command === 'cancel_batch_connection_check') {
+        host.speedCalls.push(args);
+        if (host.speedCalls.length === 2) host.completeSpeed();
+        return;
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
+  const all = page.getByRole('button', { name: '全部测速', exact: true });
+  const row = (id: string) => page.locator('[data-profile-id="' + id + '"]');
+  await all.click();
+  await expect(row('a')).toContainText('测速中');
+  await page.getByRole('button', { name: '取消测速' }).click();
+  await expect(row('a')).toContainText('37 ms');
+  await expect(row('b')).toContainText('已跳过');
+  await expect(row('c')).toContainText('连接失败');
+  await expect(row('d')).toContainText('已取消');
+  await expect(row('e')).toContainText('无结果');
+  await row('a').getByRole('button', { name: 'Profile a 更多操作' }).click();
+  await page.getByRole('menuitem', { name: '测试连通性' }).click();
+  await expect(row('a')).toContainText('测速中');
+  await row('b').getByRole('button', { name: 'Profile b 更多操作' }).click();
+  await expect(page.getByRole('menuitem', { name: '测试连通性' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    (window as any).workspaceFixture.profiles[0].version++;
+    window.dispatchEvent(new CustomEvent('cliora:profile-switched', { detail: { toolId: 'codex' } }));
+  });
+  await expect(all).toBeVisible();
+  const requests = await page.evaluate(() => {
+    (window as any).completeSpeed();
+    return (window as any).speedCalls;
+  });
+  expect(requests).toHaveLength(4);
+  expect(requests[0].profileIds).toEqual(['a', 'b', 'c', 'd', 'e']);
+  expect(requests[2].profileIds).toEqual(['a']);
+  expect(requests[1].batchId).toBe(requests[0].batchId);
+  expect(requests[3].batchId).toBe(requests[2].batchId);
+  await expect(row('a')).not.toContainText(/37 ms|测速中/);
+});
+
+test('palette loads saved choices once without tool probes and requires review of external changes', async ({ page }) => {
+  await installConfigurationWorkspace(page, 'codex', true, false, ['codex', 'kimi_code']);
+  await page.goto('/');
+  await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
+  await page.evaluate(() => {
+    const host = window as any;
+    host.workspaceFixture.calls = [];
+    host.workspaceFixture.binding = null;
+    host.workspaceFixture.nativeFile = { format: 'toml', current: 'model = "external"', proposed: 'model = "one"' };
+    host.configurationProtocol.applyFailure = '外部修改，请确认接管';
+  });
+  await page.keyboard.press('Control+K');
+  const palette = page.getByRole('dialog', { name: '快速前往' });
+  await palette.getByRole('combobox').fill('工作配置');
+  await expect(palette.getByRole('option', { name: /切换配置.*工作配置/ })).toBeVisible();
+  const calls = await page.evaluate(() => (window as any).workspaceFixture.calls.map((item: any) => item.command));
+  expect(calls.filter((name: string) => name === 'list_profile_choices')).toHaveLength(1);
+  expect(calls).not.toContain('get_registered_tool_workspace');
+  await palette.getByRole('combobox').press('Enter');
+  const comparison = page.getByRole('dialog', { name: '比较当前文件与本次配置' });
+  await expect(comparison).toBeVisible();
+  await expect(comparison.getByText('model = "external"')).toBeVisible();
+  const writes = await page.evaluate(() => (window as any).workspaceFixture.calls
+    .filter((item: any) => item.command === 'apply_registered_native_profile'));
+  expect(writes).toHaveLength(1);
+  expect(writes[0].args).toMatchObject({ toolId: 'codex', profileId: 'existing', scope: 'global', allowTakeover: false });
+});
+
+test('a failed all-CLI diagnostic cannot leave the previous CLI’s fixes actionable', async ({ page }) => {
+  await installConfigurationWorkspace(page, 'codex');
+  await page.addInitScript(() => {
+    const host = window as any;
+    const { invoke } = host.__TAURI_INTERNALS__;
+    host.workspaceFixture.appliedFileState = 'changed';
+    host.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command !== 'run_doctor') return invoke(command, args);
+      if (!args.toolId) throw { message: '不可用' };
+      return {
+        scopeToolId: args.toolId, summary: { total: 1, errors: 1, warnings: 0, ok: 0, info: 0 },
+        items: [{ id: 'single', title: '当前 CLI 的诊断项', toolId: args.toolId, category: 'configuration',
+          severity: 'error', detail: '测试', actions: [{ kind: 'open_config', label: '修复当前配置' }] }],
+      };
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
+  await page.getByRole('button', { name: '工具诊断' }).click();
+  const report = page.locator('[data-doctor-view]');
+  await expect(report.getByText('当前 CLI 的诊断项')).toBeVisible();
+  await report.getByText('全部已启用 CLI', { exact: true }).click();
+  await expect(report.getByText(/环境诊断运行失败/)).toBeVisible();
+  await expect(report.getByText('当前 CLI 的诊断项')).toHaveCount(0);
+  await expect(report.getByText('修复当前配置')).toHaveCount(0);
+});

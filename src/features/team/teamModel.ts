@@ -5,11 +5,12 @@ import type {
   CreateTeamTaskInput,
   TaskStatus,
   TeamDetail,
-  TeamLeaseRecord,
-  TeamMemberRecord,
+  TeamLimits,
   TeamRecord,
   TeamStatus,
   TeamTaskRecord,
+  TeamTokenUsage,
+  TeamUpdate,
 } from '../../types/team';
 
 export const DEFAULT_MAX_CONCURRENCY = 4;
@@ -75,13 +76,14 @@ export function inferRolePresetId(role?: string | null): TeamRolePresetId {
 
 export type TeamDraftValidationIssue =
   | { kind: 'empty_name' }
+  | { kind: 'empty_workspace' | 'missing_goal' | 'team_size' }
   | { kind: 'no_members' }
   | { kind: 'no_lead' }
   | { kind: 'missing_member_tool'; index: number }
   | { kind: 'missing_member_name'; index: number }
-  | { kind: 'invalid_guardrail'; field: 'maxConcurrency' | 'maxAutoRounds' | 'maxGateRetries' | 'costBudgetUsd' }
-  | { kind: 'missing_task_title'; index: number }
-  | { kind: 'missing_reviewer_member'; index: number }
+  | { kind: 'member_size'; index: number }
+  | { kind: 'invalid_guardrail'; field: keyof TeamLimits | 'maxGateRetries' }
+  | { kind: TaskIssue; index: number }
   | { kind: 'task_cycle'; cycle: string[] };
 
 export type TeamCoordinationSummary = {
@@ -101,14 +103,6 @@ export type TeamCoordinationSummary = {
   activeLeases: number;
 };
 
-export type TaskLeaseOverlapWarning = {
-  taskId: string;
-  conflictingLeaseId: string;
-  conflictingTaskId: string;
-  existingPattern: string;
-  requestedPattern: string;
-};
-
 /** Returns true for teams that are still live or waiting on human action. */
 export function isTeamActive(team: Pick<TeamRecord, 'status'>): boolean {
   return team.status === 'active' || team.status === 'paused' || team.status === 'waiting_human';
@@ -119,27 +113,6 @@ export function isTeamTerminal(status: TeamStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'disbanded';
 }
 
-/** Normalizes a relative path pattern for prefix overlap checks. */
-export function normalizePathPattern(raw: string): string {
-  return raw
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\.\//, '')
-    .replace(/\/\*+$/, '')
-    .replace(/\/+$/, '')
-    .replace(/^\/+/, '');
-}
-
-/** Pure path prefix overlap check matching backend owned_paths lease semantics. */
-export function pathsOverlap(aRaw: string, bRaw: string): boolean {
-  const a = normalizePathPattern(aRaw);
-  const b = normalizePathPattern(bRaw);
-  if (!a || !b) return false;
-  if (a === '.' || b === '.' || a === '*' || b === '*') return true;
-  if (a === b) return true;
-  return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-}
-
 /**
  * Detects a dependency cycle across task drafts or records using DFS.
  * Returns the cycle key sequence if a cycle exists, or null when acyclic.
@@ -147,44 +120,74 @@ export function pathsOverlap(aRaw: string, bRaw: string): boolean {
 export function detectTaskCycle(
   nodes: ReadonlyArray<{ key: string; dependsOn?: readonly string[] }>,
 ): string[] | null {
-  const adj = new Map<string, string[]>();
-  const known = new Set<string>();
+  const adjacency = new Map<string, readonly string[]>();
   for (const node of nodes) {
-    if (!node.key) continue;
-    known.add(node.key);
-    adj.set(node.key, [...(node.dependsOn ?? [])]);
+    if (node.key) adjacency.set(node.key, node.dependsOn ?? []);
   }
-  const color = new Map<string, 0 | 1 | 2>();
-  const stack: string[] = [];
-
-  function dfs(u: string): string[] | null {
-    color.set(u, 1);
-    stack.push(u);
-    for (const dep of adj.get(u) ?? []) {
-      if (!known.has(dep)) continue;
-      if (dep === u) return [u, u];
-      const state = color.get(dep) ?? 0;
-      if (state === 1) {
-        const idx = stack.indexOf(dep);
-        return idx >= 0 ? [...stack.slice(idx), dep] : [u, dep];
-      }
-      if (state === 0) {
-        const found = dfs(dep);
-        if (found) return found;
-      }
-    }
-    stack.pop();
-    color.set(u, 2);
-    return null;
+  // A deep chain must not exhaust the webview's call stack. Keep each
+  // active node's position for cycle reporting and mark finished nodes -1.
+  const position = new Map<string, number>();
+  const path: { key: string; edges: readonly string[]; next: number }[] = [];
+  function enter(key: string, edges: readonly string[]) {
+    position.set(key, path.length);
+    path.push({ key, edges, next: 0 });
   }
-
-  for (const node of nodes) {
-    if (!node.key) continue;
-    if ((color.get(node.key) ?? 0) === 0) {
-      const cycle = dfs(node.key);
-      if (cycle) return cycle;
+  for (const [key, edges] of adjacency) {
+    if (position.has(key)) continue;
+    enter(key, edges);
+    while (path.length) {
+      const last = path[path.length - 1];
+      if (last.next >= last.edges.length) {
+        position.set(last.key, -1);
+        path.pop();
+        continue;
+      }
+      const dep = last.edges[last.next++];
+      const earlier = position.get(dep);
+      if (earlier === -1) continue;
+      if (earlier !== undefined) return [...path.slice(earlier).map((entry) => entry.key), dep];
+      const children = adjacency.get(dep);
+      if (children) enter(dep, children);
     }
   }
+  return null;
+}
+
+export type TaskIssue = 'missing_task_title' | 'invalid_task_size' | 'invalid_task_paths'
+  | 'missing_reviewer_member' | 'invalid_gate_command' | 'invalid_assignee';
+
+export function taskIssue(task: CreateTeamTaskInput, members: readonly CreateTeamMemberInput[]): TaskIssue | null {
+  if (!task.title.trim()) return 'missing_task_title';
+  if (utf8ByteLength(task.title.trim()) > 240 || utf8ByteLength(task.goal?.trim() ?? '') > 4096
+      || (task.acceptanceCriteria?.length ?? 0) > 32
+      || task.acceptanceCriteria?.some((c) => utf8ByteLength(c) > 512)) return 'invalid_task_size';
+  if ((task.ownedPaths?.length ?? 0) > 64) return 'invalid_task_paths';
+  let total = 0;
+  for (const raw of task.ownedPaths ?? []) {
+    const path = raw.trim();
+    const parts = path.split(/[/\\]/).map((part) => part.trim()).filter((part) => part && part !== '.');
+    const bytes = utf8ByteLength(path);
+    total += bytes;
+    if (/^[/\\]|[\0\r\n]/.test(path) || /^[A-Za-z]:/.test(parts[0] ?? '') || parts.includes('..')
+      || bytes > 4096 || total > 65536) return 'invalid_task_paths';
+  }
+  const gate = task.verificationGate;
+  if (gate?.kind === 'reviewer' && utf8ByteLength(gate.instructions?.trim() ?? '') > 4096) return 'invalid_task_size';
+  if (task.assignedMemberId && !members.some((member) => member.id === task.assignedMemberId)) return 'invalid_assignee';
+  if (gate?.kind === 'command' && !gate.command.trim()) return 'invalid_gate_command';
+  if (gate?.kind === 'reviewer' && (!gate.reviewerMemberId?.trim() || members.length < 2
+      || gate.reviewerMemberId === task.assignedMemberId
+      || !members.some((member) => member.id === gate.reviewerMemberId))) return 'missing_reviewer_member';
+  return null;
+}
+
+export function invalidTeamLimit(input: Partial<Record<keyof TeamLimits | 'maxGateRetries', number | null>>) {
+  const bounds = { maxConcurrency: [1, 32], maxAutoRounds: [1, 100], maxGateRetries: [0, 20], maxTotalWakes: [1, 4294967295] };
+  for (const key of Object.keys(bounds) as Array<keyof typeof bounds>) {
+    const value = input[key];
+    if (value != null && (!Number.isInteger(value) || value < bounds[key][0] || value > bounds[key][1])) return key;
+  }
+  if (input.costBudgetUsd != null && (!Number.isFinite(input.costBudgetUsd) || input.costBudgetUsd <= 0)) return 'costBudgetUsd';
   return null;
 }
 
@@ -192,38 +195,31 @@ export function detectTaskCycle(
 export function validateTeamDraft(input: CreateTeamInput): TeamDraftValidationIssue[] {
   const issues: TeamDraftValidationIssue[] = [];
   if (!input.name.trim()) issues.push({ kind: 'empty_name' });
+  if (!input.workspaceDir?.trim()) issues.push({ kind: 'empty_workspace' });
+  if (!input.goal?.trim() && !input.tasks?.length) issues.push({ kind: 'missing_goal' });
+  if (utf8ByteLength(input.name.trim()) > 200 || utf8ByteLength(input.goal?.trim() ?? '') > 4096) {
+    issues.push({ kind: 'team_size' });
+  }
   const members = input.members ?? [];
   if (members.length === 0) {
     issues.push({ kind: 'no_members' });
   } else {
-    if (!members.some((m) => m.isLead)) issues.push({ kind: 'no_lead' });
+    if (members.filter((m) => m.isLead).length !== 1) issues.push({ kind: 'no_lead' });
     members.forEach((member, index) => {
       if (!member.name.trim()) issues.push({ kind: 'missing_member_name', index });
       if (!member.toolId.trim()) issues.push({ kind: 'missing_member_tool', index });
+      if (utf8ByteLength(member.name.trim()) > 120 || utf8ByteLength(member.role?.trim() ?? '') > 64
+          || utf8ByteLength(member.rolePrompt?.trim() ?? '') > 4096) issues.push({ kind: 'member_size', index });
     });
   }
-  if (input.maxConcurrency != null && (!Number.isInteger(input.maxConcurrency) || input.maxConcurrency < 1 || input.maxConcurrency > 16)) {
-    issues.push({ kind: 'invalid_guardrail', field: 'maxConcurrency' });
-  }
-  if (input.maxAutoRounds != null && (!Number.isInteger(input.maxAutoRounds) || input.maxAutoRounds < 1 || input.maxAutoRounds > 50)) {
-    issues.push({ kind: 'invalid_guardrail', field: 'maxAutoRounds' });
-  }
-  if (input.maxGateRetries != null && (!Number.isInteger(input.maxGateRetries) || input.maxGateRetries < 0 || input.maxGateRetries > 10)) {
-    issues.push({ kind: 'invalid_guardrail', field: 'maxGateRetries' });
-  }
-  if (input.costBudgetUsd != null && (!Number.isFinite(input.costBudgetUsd) || input.costBudgetUsd <= 0)) {
-    issues.push({ kind: 'invalid_guardrail', field: 'costBudgetUsd' });
-  }
-  const memberIds = new Set(members.map((m) => m.id?.trim()).filter((id): id is string => Boolean(id)));
+  const invalidLimit = invalidTeamLimit({
+    ...input, maxTotalWakes: input.config?.maxTotalWakes,
+  });
+  if (invalidLimit) issues.push({ kind: 'invalid_guardrail', field: invalidLimit });
   const tasks = input.tasks ?? [];
   tasks.forEach((task, index) => {
-    if (!task.title.trim()) issues.push({ kind: 'missing_task_title', index });
-    if (task.verificationGate?.kind === 'reviewer') {
-      const reviewerId = task.verificationGate.reviewerMemberId?.trim() ?? '';
-      if (!reviewerId || (memberIds.size > 0 && !memberIds.has(reviewerId))) {
-        issues.push({ kind: 'missing_reviewer_member', index });
-      }
-    }
+    const kind = taskIssue(task, members);
+    if (kind) issues.push({ kind, index });
   });
   const cycle = detectTaskCycle(
     tasks.map((task, idx) => ({
@@ -263,43 +259,6 @@ export function filterAndSortTeamTasks(
     });
 }
 
-/** Detects potential ownedPaths write overlaps between pending/ready tasks and currently active write leases. */
-export function findTaskLeaseOverlaps(
-  tasks: readonly TeamTaskRecord[],
-  activeLeases: readonly TeamLeaseRecord[],
-  members: readonly TeamMemberRecord[],
-  workspaceDir: string,
-): TaskLeaseOverlapWarning[] {
-  const memberById = new Map(members.map((m) => [m.id, m]));
-  const writeLeases = activeLeases.filter((lease) => lease.active && lease.accessMode === 'write');
-  if (!writeLeases.length) return [];
-
-  const warnings: TaskLeaseOverlapWarning[] = [];
-  for (const task of tasks) {
-    if (task.status !== 'ready' && task.status !== 'pending' && task.status !== 'blocked') continue;
-    if (!task.ownedPaths.length) continue;
-    const assigned = task.assignedMemberId ? memberById.get(task.assignedMemberId) : null;
-    const taskRoot = assigned?.worktreePath || workspaceDir;
-    for (const lease of writeLeases) {
-      if (lease.taskId === task.id) continue;
-      if (lease.worktreeRoot !== taskRoot) continue;
-      for (const reqPath of task.ownedPaths) {
-        if (pathsOverlap(reqPath, lease.pathPattern)) {
-          warnings.push({
-            taskId: task.id,
-            conflictingLeaseId: lease.id,
-            conflictingTaskId: lease.taskId,
-            existingPattern: lease.pathPattern,
-            requestedPattern: reqPath,
-          });
-          break;
-        }
-      }
-    }
-  }
-  return warnings;
-}
-
 /** Computes coordination overhead and progress indicators for Mission Control. */
 export function computeCoordinationOverhead(detail: TeamDetail): TeamCoordinationSummary {
   const { team, metrics } = detail;
@@ -329,10 +288,10 @@ export function computeCoordinationOverhead(detail: TeamDetail): TeamCoordinatio
 
 /** Builds an initial cross-CLI Lead + Worker member pair strictly from enabled adapter descriptors (no hardcoded CLI IDs). */
 export function buildDefaultTeamMembers(
-  tools: readonly Pick<AdapterDescriptor, 'id' | 'name' | 'launchForm' | 'acp'>[],
+  tools: readonly Pick<AdapterDescriptor, 'id' | 'name' | 'launchForm' | 'acp' | 'launch'>[],
   preferredToolId?: string | null,
 ): CreateTeamMemberInput[] {
-  const launchable = tools.filter((tool) => tool.launchForm !== 'desktop');
+  const launchable = tools.filter(isTeamTool);
   if (!launchable.length) return [];
   const leadTool = launchable.find((tool) => tool.id === preferredToolId) ?? launchable[0];
   const workerTool = launchable.find((tool) => tool.id !== leadTool.id) ?? leadTool;
@@ -344,7 +303,7 @@ export function buildDefaultTeamMembers(
       isLead: true,
       toolId: leadTool.id,
       launchMode: leadTool.acp?.state === 'supported' ? 'acp' : 'terminal',
-      permissionProfile: 'workspace_safe',
+      permissionProfile: leadTool.acp?.state === 'supported' ? 'workspace_safe' : 'manual',
       sharedDirectory: true,
     },
     {
@@ -354,10 +313,14 @@ export function buildDefaultTeamMembers(
       isLead: false,
       toolId: workerTool.id,
       launchMode: workerTool.acp?.state === 'supported' ? 'acp' : 'terminal',
-      permissionProfile: 'workspace_safe',
+      permissionProfile: workerTool.acp?.state === 'supported' ? 'workspace_safe' : 'manual',
       sharedDirectory: false,
     },
   ];
+}
+
+export function isTeamTool(tool: Pick<AdapterDescriptor, 'launchForm' | 'launch'>): boolean {
+  return tool.launchForm === 'terminal' && tool.launch?.state !== 'unsupported' && tool.launch?.state !== 'planned';
 }
 
 /** Helper to parse newline/comma-separated ownedPaths or acceptance criteria cleanly. */
@@ -374,3 +337,66 @@ export function utf8ByteLength(text: string): number {
 }
 
 export type TeamTaskDraft = CreateTeamTaskInput & { clientKey: string };
+
+function maxReported(a?: number | null, b?: number | null) {
+  if (a == null || b == null) return b ?? a;
+  return Math.max(a, b);
+}
+
+export function mergeTokenUsage(a: TeamTokenUsage, b: TeamTokenUsage): TeamTokenUsage {
+  return {
+    tokensUsed: Math.max(a.tokensUsed, b.tokensUsed),
+    reportedInputTokens: maxReported(a.reportedInputTokens, b.reportedInputTokens),
+    reportedOutputTokens: maxReported(a.reportedOutputTokens, b.reportedOutputTokens),
+    reportedTurns: Math.max(a.reportedTurns ?? 0, b.reportedTurns ?? 0),
+  };
+}
+
+/** Absolute member counters can arrive out of order or during a board read. */
+export function mergeTeamUsage<T extends TeamDetail>(
+  detail: T,
+  updates: Iterable<NonNullable<TeamUpdate['usage']>>,
+): T {
+  let totalTokens = detail.metrics.totalTokens;
+  let estimatedCostUsd = detail.metrics.estimatedCostUsd;
+  let members = detail.members;
+  for (const update of updates) {
+    const index = members.findIndex((member) => member.id === update.memberId);
+    if (index < 0) continue;
+    const member = members[index];
+    const tokens = mergeTokenUsage(member, update);
+    const cost = Math.max(member.estimatedCostUsd, update.estimatedCostUsd);
+    estimatedCostUsd = Math.max(estimatedCostUsd, update.teamCostUsd ?? 0);
+    if (tokens.tokensUsed === member.tokensUsed && cost === member.estimatedCostUsd
+      && tokens.reportedInputTokens === member.reportedInputTokens
+      && tokens.reportedOutputTokens === member.reportedOutputTokens
+      && tokens.reportedTurns === (member.reportedTurns ?? 0)) continue;
+    totalTokens += tokens.tokensUsed - member.tokensUsed;
+    if (members === detail.members) members = [...members];
+    members[index] = { ...member, ...tokens, estimatedCostUsd: cost };
+  }
+  if (members === detail.members && estimatedCostUsd === detail.metrics.estimatedCostUsd) return detail;
+  return {
+    ...detail, members,
+    team: { ...detail.team, estimatedCostUsd },
+    metrics: { ...detail.metrics, totalTokens, estimatedCostUsd },
+  };
+}
+
+export function formatReportedUsd(usd: number) {
+  if (!Number.isFinite(usd) || usd <= 0) return '—';
+  if (usd < 0.000001) return '<$0.000001';
+  return '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+}
+
+export function wakeLimitReached(team: TeamRecord) {
+  const cap = team.config?.maxTotalWakes;
+  return (cap != null && team.autoWakeCount >= cap)
+    || (team.costBudgetUsd != null && team.estimatedCostUsd >= team.costBudgetUsd);
+}
+
+export function formatPromptBytes(bytes: number) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + ' KiB';
+  return (bytes / (1024 ** 2)).toFixed(1) + ' MiB';
+}

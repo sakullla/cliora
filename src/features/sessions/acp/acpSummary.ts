@@ -1,11 +1,12 @@
 import type { AcpAttachmentLabel, AcpMessage, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { displayPath, previewText, visibleControls, visibleMessageText } from './acpView.ts';
 import { extractChangedFiles } from './changedFilesModel.ts';
+import { contextExcerpt, redactContextText, safeTruncatePreservingSecrets } from '../../../lib/contextText.ts';
+export { safeTruncatePreservingSecrets } from '../../../lib/contextText.ts';
 
 /** Upper bound for a generated session continuation summary prompt (ADR-6). */
 export const ACP_SUMMARY_MAX_CHARS = 8_000;
 
-const SECRET_PLACEHOLDER = /\{\{cliora-secret:[0-9a-f-]+\}\}/gi;
 const MAX_GOAL_CHARS = 800;
 const MAX_TURN_USER_CHARS = 500;
 const MAX_TURN_AGENT_CHARS = 900;
@@ -23,32 +24,11 @@ export type AcpSummaryOptions = {
   locale?: 'zh' | 'en' | string;
   /** Maximum character budget (clamped to `ACP_SUMMARY_MAX_CHARS`). */
   maxChars?: number;
+  /** Omit timeline files when the latest worktree list is supplied separately. */
+  includeChangedFiles?: boolean;
+  /** Role prompts and knowledge drafts should not instruct the reader to take action. */
+  handoff?: boolean;
 };
-
-/**
- * Truncates text to at most `limit` characters without ever cutting inside a
- * `{{cliora-secret:<uuid>}}` placeholder.
- */
-export function safeTruncatePreservingSecrets(text: string, limit: number, suffix = '…'): string {
-  const max = Math.max(0, Math.floor(limit));
-  if (text.length <= max) return text;
-  if (max === 0) return '';
-  if (max <= suffix.length) return suffix.slice(0, max);
-
-  let cut = max - suffix.length;
-  SECRET_PLACEHOLDER.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = SECRET_PLACEHOLDER.exec(text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (start < cut && end > cut) {
-      cut = start;
-      break;
-    }
-    if (start >= cut) break;
-  }
-  return `${text.slice(0, Math.max(0, cut)).trimEnd()}${suffix}`;
-}
 
 function sliceUpTo(items: readonly AcpTimelineItem[], upToTurnId: string | null | undefined): readonly AcpTimelineItem[] {
   const target = (upToTurnId ?? '').trim();
@@ -60,144 +40,157 @@ function sliceUpTo(items: readonly AcpTimelineItem[], upToTurnId: string | null 
       lastIndex = index;
     }
   }
-  return lastIndex >= 0 ? items.slice(0, lastIndex + 1) : items;
+  return lastIndex >= 0 ? items.slice(0, lastIndex + 1) : [];
 }
 
 type TurnBucket = {
+  number: number;
   turnId: string;
-  users: string[];
-  agents: string[];
+  user?: AcpMessage;
+  agents: AcpMessage[];
+  stop?: string;
 };
 
-function collectMainTurns(items: readonly AcpTimelineItem[]): TurnBucket[] {
-  const buckets: TurnBucket[] = [];
-  let current: TurnBucket | null = null;
-
+/** Retain references to the goal and recent turns only. Large old message
+ * bodies should never need formatting or copying to produce a short handoff. */
+function summaryData(items: readonly AcpTimelineItem[], options: AcpSummaryOptions) {
+  const turns: TurnBucket[] = [];
+  let firstUser: AcpMessage | undefined;
+  let current: TurnBucket | undefined;
+  let count = 0;
   for (const item of items) {
-    if (item.kind !== 'message' || item.subagent) continue;
-    if (item.role !== 'user' && item.role !== 'agent') continue;
-    const cleaned = visibleControls(visibleMessageText(item as AcpMessage)).trim();
-    if (!cleaned) continue;
-
-    if (item.role === 'user') {
-      current = { turnId: item.turnId || `turn-${buckets.length + 1}`, users: [cleaned], agents: [] };
-      buckets.push(current);
+    if (item.kind === 'turn') {
+      if (current?.turnId === item.turnId && item.reason !== 'end_turn') current.stop = item.reason;
       continue;
     }
-    if (!current || (item.turnId && current.turnId && current.turnId !== item.turnId && current.agents.length > 0)) {
-      current = { turnId: item.turnId || `turn-${buckets.length + 1}`, users: [], agents: [cleaned] };
-      buckets.push(current);
+    if (item.kind !== 'message' || item.subagent || (item.role !== 'user' && item.role !== 'agent')) continue;
+    if (!firstUser && !item.text && !item.attachments?.length) continue;
+    if (!current || item.role === 'user' || (item.turnId && current.turnId !== item.turnId)) {
+      current = { turnId: item.turnId, number: ++count, agents: [] };
+      turns.push(current);
+      if (turns.length > MAX_RECENT_TURNS) turns.shift();
+    }
+    if (item.role === 'user') {
+      firstUser ??= item;
+      current.user = item;
     } else {
-      current.agents.push(cleaned);
+      // Intermediate progress notes must not displace the last answer.
+      current.agents.push(item);
+      if (current.agents.length > 3) current.agents.splice(1, 1);
     }
   }
-
-  return buckets;
+  return { firstUser, turns, count, files: options.includeChangedFiles === false ? [] : extractChangedFiles(items) };
 }
 
-function buildSummaryBodyFromItems(
+function cleanText(value: string) {
+  return visibleControls(redactContextText(value)).trim();
+}
+
+function messageBody(item: AcpMessage): string {
+  const body = cleanText(visibleMessageText(item));
+  const labels = item.attachments?.slice(0, 5).map((label) => cleanText(label.name || label.type));
+  return [item.truncated ? body + '…' : body, labels?.length ? '[' + labels.join(', ') + ']' : ''].filter(Boolean).join('\n');
+}
+
+function buildSummaryBody(
   snapshot: Pick<AcpSessionSnapshot, 'directory' | 'info'>,
-  items: readonly AcpTimelineItem[],
+  data: ReturnType<typeof summaryData>,
   options: AcpSummaryOptions,
-  mode: 'continuation' | 'branch',
+  mode: 'continuation' | 'branch' | 'handoff',
+  limit: number,
 ): string {
-  const isZh = (options.locale ?? 'en').toLowerCase().startsWith('zh');
-  const turns = collectMainTurns(items);
-  const changedFiles = extractChangedFiles(items);
-
-  const lines: string[] = [];
-  if (mode === 'branch') {
-    lines.push(
-      isZh
-        ? '以下是该分支节点之前的上下文摘要，请基于这些背景继续处理下方提问：'
-        : 'Here is the context summary prior to this branch point. Please use it as background for the prompt below:',
-    );
-  } else {
-    lines.push(
-      isZh
-        ? '以下是上一轮会话的上下文摘要，请基于这些信息在当前新会话中继续：'
-        : 'Here is a summary from the previous conversation. Please continue from this context:',
-    );
+  const { firstUser, turns, count, files } = data;
+  const zh = (options.locale ?? 'en').toLowerCase().startsWith('zh');
+  const compact = limit < 700;
+  const parts: string[] = [];
+  if (!compact && mode !== 'handoff') {
+    parts.push(mode === 'branch'
+      ? (zh ? '以下是分支提问前的上下文摘要。' : 'Context before the branch point.')
+      : (zh ? '以下是上一轮会话的上下文摘要。' : 'Summary of the previous conversation.'));
   }
 
-  const meta: string[] = [];
-  const title = snapshot.info?.title ? previewText(snapshot.info.title) : '';
-  if (title) meta.push(isZh ? `- 会话标题：${title}` : `- Session title: ${title}`);
-  if (options.toolName?.trim()) meta.push(isZh ? `- 原助手：${visibleControls(options.toolName.trim())}` : `- Previous agent: ${visibleControls(options.toolName.trim())}`);
-  if (snapshot.directory?.trim()) meta.push(isZh ? `- 工作目录：${visibleControls(snapshot.directory.trim())}` : `- Working directory: ${visibleControls(snapshot.directory.trim())}`);
-  if (options.branch?.trim()) meta.push(isZh ? `- Git 分支：${visibleControls(options.branch.trim())}` : `- Git branch: ${visibleControls(options.branch.trim())}`);
-  if (meta.length) {
-    lines.push('', isZh ? '## 背景信息' : '## Context', ...meta);
+  if (!compact) {
+    const meta = [
+      [zh ? '工作目录' : 'Working directory', snapshot.directory],
+      [zh ? 'Git 分支' : 'Git branch', options.branch],
+      [zh ? '会话标题' : 'Session title', snapshot.info?.title ? previewText(cleanText(snapshot.info.title)) : ''],
+      [zh ? '原助手' : 'Previous agent', options.toolName],
+    ];
+    let room = Math.min(700, Math.floor(limit * 0.14));
+    for (const [label, value] of meta) {
+      if (!value?.trim()) continue;
+      const line = '- ' + label + ': ' + cleanText(value);
+      if (line.length + 1 > room) continue;
+      parts.push(line);
+      room -= line.length + 1;
+    }
   }
-
-  const firstUser = turns.find((turn) => turn.users.length > 0)?.users[0] ?? '';
   if (firstUser) {
-    lines.push(
-      '',
-      isZh ? '## 初始目标' : '## Initial Goal',
-      safeTruncatePreservingSecrets(firstUser, MAX_GOAL_CHARS),
-    );
+    parts.push((zh ? '## 初始目标\n' : '## Initial Goal\n')
+      + contextExcerpt(messageBody(firstUser), Math.min(MAX_GOAL_CHARS, Math.floor(limit * 0.2))));
   }
 
-  const recentTurns = turns.slice(-MAX_RECENT_TURNS);
-  if (recentTurns.length) {
-    lines.push('', isZh ? '## 近期对话进展' : '## Recent Turns & Outcomes');
-    const offset = turns.length - recentTurns.length;
-    for (let index = 0; index < recentTurns.length; index += 1) {
-      const turn = recentTurns[index];
-      const num = offset + index + 1;
-      const userText = turn.users.join('\n\n').trim();
-      const agentText = turn.agents.join('\n\n').trim();
-      const parts: string[] = [];
-      if (userText) {
-        parts.push(
-          `${isZh ? '用户' : 'User'}: ${safeTruncatePreservingSecrets(userText, MAX_TURN_USER_CHARS)}`,
-        );
-      }
-      if (agentText) {
-        parts.push(
-          `${isZh ? '助手' : 'Assistant'}: ${safeTruncatePreservingSecrets(agentText, MAX_TURN_AGENT_CHARS)}`,
-        );
-      }
-      if (parts.length) {
-        lines.push(`### ${isZh ? `第 ${num} 轮` : `Turn ${num}`}`, ...parts, '');
-      }
+  const tail: string[] = [];
+  if (files.length) {
+    const lines: string[] = [];
+    let room = Math.floor(limit * (turns.length ? 0.22 : 0.65));
+    for (const file of files) {
+      const path = cleanText(displayPath(snapshot.directory, file.path)).replace(/[\r\n]/g, ' ');
+      const stat = file.isBinary ? 'binary'
+        : file.added || file.removed ? '+' + file.added + '/-' + file.removed : file.change;
+      const line = '- ' + path + (compact ? '' : ' (' + file.change + (file.change === stat ? '' : ', ' + stat) + ')');
+      if (line.length + 1 > room) continue;
+      lines.push(line);
+      room -= line.length + 1;
+      if (lines.length >= MAX_CHANGED_FILES) break;
     }
-  } else if (mode === 'continuation') {
-    lines.push(
-      '',
-      isZh ? '（原会话暂无已记录的对话消息。）' : '(No recorded conversation messages in the previous session.)',
-    );
+    const omitted = files.length - lines.length;
+    if (omitted) lines.push(zh ? '…另有 ' + omitted + ' 个文件' : '…' + omitted + ' more files');
+    tail.push((zh ? '## 涉及变更的文件\n' : '## Changed Files\n') + lines.join('\n'));
+  }
+  if (!compact && mode === 'continuation') {
+    tail.push(zh ? '请结合以上进度继续处理下一步需求。' : 'Continue from the progress above.');
   }
 
-  if (changedFiles.length) {
-    lines.push(isZh ? '## 涉及变更的文件' : '## Changed Files');
-    for (const file of changedFiles.slice(0, MAX_CHANGED_FILES)) {
-      const rel = visibleControls(displayPath(snapshot.directory, file.path));
-      const stat = file.isBinary
-        ? 'binary'
-        : (file.added > 0 || file.removed > 0 ? `+${file.added}/-${file.removed}` : file.change);
-      lines.push(`- \`${rel}\` (${file.change}${stat !== file.change ? `, ${stat}` : ''})`);
+  const recent: string[] = [];
+  const heading = compact ? '' : zh ? '## 近期对话进展' : '## Recent Turns & Outcomes';
+  // Reserve space for the complete file list preview and the conclusion first,
+  // then fill backwards, returning the selected turns in chronological order.
+  let room = limit - [...parts, heading, ...tail].join('\n\n').length - 6;
+  for (let index = turns.length - 1; index >= 0; index--) {
+    const turn = turns[index];
+    const title = compact ? '' : '### ' + (zh ? '第 ' + turn.number + ' 轮' : 'Turn ' + turn.number);
+    const stop = turn.stop ? (zh ? '结束状态: ' : 'Turn status: ') + turn.stop : '';
+    const budget = room - title.length - stop.length - 27;
+    if (budget < 36 && recent.length) break;
+    const question = turn.user && turn.user !== firstUser ? messageBody(turn.user) : '';
+    const answer = turn.agents.map(messageBody).filter(Boolean).join('\n');
+    const user = contextExcerpt(question, Math.max(0, Math.min(MAX_TURN_USER_CHARS, Math.floor(budget * (answer ? 0.4 : 1)))));
+    const agent = contextExcerpt(answer, Math.max(0, Math.min(MAX_TURN_AGENT_CHARS, budget - user.length)));
+    const block = [
+      title, user && (zh ? '用户: ' : 'User: ') + user, agent && (zh ? '助手: ' : 'Assistant: ') + agent, stop,
+    ].filter(Boolean).join('\n');
+    if (!block || (recent.length && block === title)) continue;
+    recent.unshift(block);
+    room -= block.length + 2;
+  }
+  if (recent.length) {
+    if (heading) parts.push(heading);
+    if (count > recent.length && room > 42) {
+      const n = count - recent.length;
+      parts.push(zh ? '（省略较早的 ' + n + ' 轮对话）' : '(' + n + ' earlier turns omitted)');
     }
-    if (changedFiles.length > MAX_CHANGED_FILES) {
-      lines.push(
-        isZh
-          ? `- ……另有 ${changedFiles.length - MAX_CHANGED_FILES} 个文件`
-          : `- ...and ${changedFiles.length - MAX_CHANGED_FILES} more files`,
-      );
-    }
+    parts.push(...recent);
+  } else if (!turns.length && mode === 'continuation') {
+    parts.push(zh ? '（原会话暂无已记录的对话消息。）' : '(No recorded messages in the previous session.)');
   }
+  return safeTruncatePreservingSecrets([...parts, ...tail].join('\n\n').trim(), limit);
+}
 
-  if (mode === 'continuation') {
-    lines.push(
-      '',
-      isZh
-        ? '请确认以上上下文，并继续处理下一步需求：'
-        : 'Please acknowledge this context and continue with the next steps:',
-    );
-  }
-
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+function summaryLimit(maxChars?: number) {
+  return Number.isFinite(maxChars)
+    ? Math.max(200, Math.min(ACP_SUMMARY_MAX_CHARS, Math.floor(maxChars!)))
+    : ACP_SUMMARY_MAX_CHARS;
 }
 
 /**
@@ -210,15 +203,9 @@ export function buildAcpConversationSummary(
   snapshot: Pick<AcpSessionSnapshot, 'directory' | 'timeline' | 'info'>,
   options: AcpSummaryOptions = {},
 ): string {
-  const isZh = (options.locale ?? 'en').toLowerCase().startsWith('zh');
-  const maxChars = Math.min(
-    ACP_SUMMARY_MAX_CHARS,
-    Math.max(200, Math.floor(options.maxChars ?? ACP_SUMMARY_MAX_CHARS)),
-  );
   const sliced = sliceUpTo(snapshot.timeline ?? [], options.upToTurnId);
-  const raw = buildSummaryBodyFromItems(snapshot, sliced, options, 'continuation');
-  const truncationNote = isZh ? '\n\n…（摘要已按长度上限截断）' : '\n\n... (summary truncated to length limit)';
-  return safeTruncatePreservingSecrets(raw, maxChars, truncationNote);
+  return buildSummaryBody(snapshot, summaryData(sliced, options), options,
+    options.handoff ? 'handoff' : 'continuation', summaryLimit(options.maxChars));
 }
 
 /** Alias matching ADR-6 naming. */
@@ -282,16 +269,11 @@ export function buildBranchDraftFromMessage(
   }
 
   const isZh = (options.locale ?? 'en').toLowerCase().startsWith('zh');
-  const maxChars = Math.min(
-    ACP_SUMMARY_MAX_CHARS,
-    Math.max(200, Math.floor(options.maxChars ?? ACP_SUMMARY_MAX_CHARS)),
-  );
+  const maxChars = summaryLimit(options.maxChars);
   const targetMessage = items[targetIndex] as AcpMessage;
-  const messageText = visibleControls(visibleMessageText(targetMessage)).trim();
-  const priorItems = items.slice(0, targetIndex);
-  const priorTurns = collectMainTurns(priorItems);
-  const priorChangedFiles = extractChangedFiles(priorItems);
-  const hasPriorContext = priorTurns.length > 0 || priorChangedFiles.length > 0;
+  const messageText = cleanText(visibleMessageText(targetMessage));
+  const prior = summaryData(items.slice(0, targetIndex), options);
+  const hasPriorContext = prior.turns.length > 0 || prior.files.length > 0;
 
   if (!hasPriorContext) {
     const truncationNote = isZh ? '…' : '...';
@@ -305,11 +287,8 @@ export function buildBranchDraftFromMessage(
     };
   }
 
-  const rawPriorSummary = buildSummaryBodyFromItems(snapshot, priorItems, options, 'branch');
-  const truncationNote = isZh ? '\n\n…（摘要已按长度上限截断）' : '\n\n... (summary truncated to length limit)';
-
   if (!messageText) {
-    const boundedSummary = safeTruncatePreservingSecrets(rawPriorSummary, maxChars, truncationNote);
+    const boundedSummary = buildSummaryBody(snapshot, prior, options, 'branch', maxChars);
     return {
       found: true,
       hasPriorContext: true,
@@ -324,7 +303,7 @@ export function buildBranchDraftFromMessage(
   const boundedMessage = safeTruncatePreservingSecrets(messageText, reservedForPrompt, '…');
   const summaryBudget = Math.max(0, maxChars - promptHeading.length - boundedMessage.length);
   const contextSummary = summaryBudget >= 80
-    ? safeTruncatePreservingSecrets(rawPriorSummary, summaryBudget, truncationNote)
+    ? buildSummaryBody(snapshot, prior, options, 'branch', summaryBudget)
     : '';
   const draft = contextSummary
     ? `${contextSummary}${promptHeading}${boundedMessage}`

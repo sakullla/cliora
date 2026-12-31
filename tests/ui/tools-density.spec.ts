@@ -35,6 +35,7 @@ type Options = {
   fileState?: 'changed' | 'unknown';
   /** No configuration has a quota. */
   noQuota?: boolean;
+  queryCount?: number;
   /** Let the test release the first quota read after the configurations are in place. */
   holdQuotas?: boolean;
   /** A third quota, and names and reset times that are long. */
@@ -60,7 +61,7 @@ async function setup(page: Page, options: Options = {}) {
     const window5h = { durationSeconds: 18000, resetsAt: options.noReset ? null : new Date(now + (options.draining ? 4.9 : 2.2) * 3_600_000).toISOString(), recovery: 'rolling' };
     const window7d = { durationSeconds: 604800, resetsAt: options.noReset ? null : new Date(now + 76 * 3_600_000).toISOString(), recovery: 'fixed' };
     const metric = (id: string, label: string, used: number, window: unknown) => ({ id, label, subject: 'plan', subjectId: null, unit: { kind: 'requests' }, used, remaining: 1000 - used, total: 1000, sourcePercent: used / 10, unlimited: false, expiresAt: null, neverExpires: false, window, missingReason: null });
-    const ids = ['p1', 'p2'];
+    const ids = Array.from({ length: options.queryCount ?? 2 }, (_, index) => 'p' + (index + 1));
     const queries = ids.map((id, index) => ({ id: `q-${id}`, version: 1, generation: 1, credentials: [], config: { schemaVersion: 1, label: index ? '备用套餐' : '主力套餐', site: 'https://quota.example', identity: { profileId: id, accountId: null, contextId: null, subject: 'plan', subjectId: null }, program: { kind: 'builtin', provider: 'glm', templateVersion: 1 }, parameters: {}, targets: [], enabled: true, refreshIntervalSeconds: 0 } }));
     const used = (window as any).usedOverride as Record<string, [number, number]> | undefined;
     const result = (index: number) => ({ schemaVersion: 1, status: 'success', metrics: [metric('hour', '5 小时额度', used?.[ids[index]][0] ?? (index ? 310 : 620), window5h), metric('week', '每周额度', used?.[ids[index]][1] ?? (index ? 120 : 480), window7d), ...(options.longQuotas ? [
@@ -523,4 +524,35 @@ test('profiles without quotas keep the whole More button at the switch to inline
       await expectReadable(row, `${width}px`);
     }
   }
+});
+test('bulk quota refresh holds three native slots, reports one failure and still reaches the last query', async ({ page }) => {
+  await setup(page, { queryCount: 7 });
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    const stats = { active: 0, peak: 0, attempted: [] as string[], waited: 0 };
+    const gate = Promise.withResolvers<void>();
+    Object.assign(window, { quotaRefresh: stats, releaseQuotaRefresh: gate.resolve });
+    bridge.invoke = async (cmd: string, args: { id: string; waitForCompletion?: boolean }) => {
+      if (cmd !== 'refresh_usage_query') return invoke(cmd, args);
+      stats.peak = Math.max(stats.peak, ++stats.active);
+      stats.attempted.push(args.id);
+      if (args.waitForCompletion) stats.waited++;
+      try {
+        await gate.promise;
+        if (args.id === 'q-p2') throw new Error('busy');
+      } finally {
+        stats.active--;
+      }
+    };
+  });
+  const overview = page.locator('[data-quota-overview]');
+  await overview.getByRole('button', { name: '刷新全部' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).quotaRefresh.active)).toBe(3);
+  await page.evaluate(() => (window as any).releaseQuotaRefresh());
+  await expect(overview).toContainText('1 项未能启动刷新');
+  const result = await page.evaluate(() => (window as any).quotaRefresh);
+  expect(result.peak).toBe(3);
+  expect(result.waited).toBe(7);
+  expect(result.attempted).toEqual(['q-p1', 'q-p2', 'q-p3', 'q-p4', 'q-p5', 'q-p6', 'q-p7']);
 });

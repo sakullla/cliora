@@ -25,7 +25,9 @@ import type {
   CreateTeamInput,
   CreateTeamMemberInput,
   CreateTeamTaskInput,
+  TeamBoardQuery,
   TeamDetail,
+  TeamLimits,
   TeamMailboxRecord,
   TeamMemberRecord,
   TeamRecord,
@@ -35,6 +37,7 @@ import type {
 import type { QuotaAlert } from '../../src/types/usage';
 import type {
   WorkbenchCompareGroupRecord,
+  WorkbenchEdit,
   WorkbenchLegacyMetaMigration,
   WorkbenchMetaMigrationResult,
   WorkbenchSessionMetaPatch,
@@ -54,6 +57,7 @@ export type DesktopFeatureFixtureOptions = {
   onboardingCompleted?: boolean;
   teams?: TeamDetail[];
   compareGroups?: WorkbenchCompareGroupRecord[];
+  legacyMigrated?: boolean;
   sessionMeta?: WorkbenchSessionMetaRecord[];
   doctorReport?: DoctorReport;
   installedTools?: InstalledToolScanItem[];
@@ -257,6 +261,7 @@ export async function installDesktopFeatureStubs(
     onboardingCompleted: options.onboardingCompleted ?? true,
     teams: options.teams ?? [],
     compareGroups: options.compareGroups ?? [],
+    legacyMigrated: options.legacyMigrated ?? false,
     sessionMeta: options.sessionMeta ?? [],
     doctorReport: options.doctorReport ?? defaultDoctorReport(null),
     installedTools: options.installedTools ?? defaultInstalledTools(),
@@ -367,7 +372,7 @@ export async function installDesktopFeatureStubs(
       (init.sessionMeta as WorkbenchSessionMetaRecord[]).map((m) => [m.sessionId, structuredClone(m)]),
     );
     const quotaAlerts: QuotaAlert[] = structuredClone(init.quotaAlerts as QuotaAlert[]);
-    let legacyMigrated = false;
+    let legacyMigrated = init.legacyMigrated;
     let onboardingCompleted = Boolean(init.onboardingCompleted);
     let idSeq = 1;
     const nextId = (prefix: string) => `${prefix}-${idSeq++}`;
@@ -433,9 +438,12 @@ export async function installDesktopFeatureStubs(
     win.__TAURI_EVENT_PLUGIN_INTERNALS__ = win.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {
       unregisterListener: () => {},
     };
-    win.__featureStubState = { teams, compareGroups, sessionMeta, quotaAlerts, teamLaunchRequests, teamPermissionProfiles };
+    const teamCalls: string[] = [];
+    const workbenchEdits: WorkbenchEdit[][] = [];
+    win.__featureStubState = { teams, compareGroups, sessionMeta, workbenchEdits, quotaAlerts, teamLaunchRequests, teamPermissionProfiles, teamCalls };
 
     const handleCommand = async (cmd: string, args: Record<string, unknown> = {}): Promise<{ handled: boolean; value?: unknown }> => {
+      if (cmd.startsWith('team_')) teamCalls.push(cmd);
       switch (cmd) {
         case 'set_onboarding_completed': {
           onboardingCompleted = Boolean(args.completed);
@@ -474,6 +482,40 @@ export async function installDesktopFeatureStubs(
         // ---- Agent Team ----
         case 'team_list':
           return { handled: true, value: [...teams.values()].map((d) => d.team) };
+        case 'team_get_board': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          recomputeMetrics(detail);
+          const query = args.query as TeamBoardQuery;
+          const order = ['waiting_human', 'verifying', 'in_progress', 'ready', 'blocked', 'pending', 'paused', 'failed', 'completed', 'cancelled'];
+          const needle = query.search?.trim().toLowerCase();
+          const matchingTasks = query.view === 'tasks' ? detail.tasks.filter((task) =>
+            (!query.status || task.status === query.status)
+            && (!query.memberId || [task.claimedByMemberId, task.assignedMemberId].includes(query.memberId))
+            && (!query.dependsOn || task.dependsOn.includes(query.dependsOn))
+            && (!needle || [task.title, task.goal, ...task.ownedPaths, task.id].some((field) => field.toLowerCase().includes(needle)))
+          ).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)
+            || b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id)) : [];
+          const pageSize = 24;
+          const matching = query.view === 'mailbox' ? detail.mailbox.length : matchingTasks.length;
+          const page = Math.min(query.page, Math.max(0, Math.ceil(matching / pageSize) - 1));
+          const start = page * pageSize;
+          const tasks = matchingTasks.slice(start, start + pageSize);
+          const mailbox = query.view === 'mailbox'
+            ? [...detail.mailbox].reverse().slice(start, start + pageSize).reverse() : [];
+          const targets = new Set([...tasks.flatMap((task) => task.dependsOn), ...mailbox.map((msg) => msg.taskId)]);
+          const references = detail.tasks.filter((task) => targets.has(task.id)).map(({ id, title, status }) => ({ id, title, status }));
+          return { handled: true, value: structuredClone({ leaseWarnings: {}, ...detail, tasks, mailbox, references, page, pageSize, matching }) };
+        }
+        case 'team_task_choices': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const needle = String(args.search).trim().toLowerCase();
+          const start = Number(args.page) * 24;
+          const matches = [...detail.tasks].reverse().filter((task) => task.title.toLowerCase().includes(needle) || task.id.includes(needle));
+          const tasks = matches.slice(start, start + 24).map(({ id, title, status }) => ({ id, title, status }));
+          return { handled: true, value: { tasks, hasMore: matches.length > start + 24 } };
+        }
         case 'team_get_detail': {
           const detail = teams.get(String(args.teamId));
           if (!detail) throw new Error('团队不存在');
@@ -528,9 +570,11 @@ export async function installDesktopFeatureStubs(
             updatedAt: now,
           }));
           const keyToId = new Map<string, string>();
+          for (const task of input.tasks ?? []) {
+            if (task.clientKey) keyToId.set(task.clientKey, nextId('task'));
+          }
           const tasks: TeamTaskRecord[] = (input.tasks ?? []).map((t: CreateTeamTaskInput) => {
-            const tid = nextId('task');
-            if (t.clientKey) keyToId.set(t.clientKey, tid);
+            const tid = t.clientKey ? keyToId.get(t.clientKey)! : nextId('task');
             const deps = (t.dependsOn ?? []).map((d) => keyToId.get(d) ?? d);
             return {
               id: tid,
@@ -626,6 +670,9 @@ export async function installDesktopFeatureStubs(
           });
           const sid = nextId('team-session');
           teamSessionIds.add(sid);
+          if (member.launchMode === 'acp' && member.permissionProfile === 'workspace_safe') {
+            teamPermissionProfiles.push([sid, member.permissionProfile]);
+          }
           member.sessionId = sid;
           member.status = 'idle';
           member.updatedAt = nowMs();
@@ -668,8 +715,22 @@ export async function installDesktopFeatureStubs(
           if (!detail) throw new Error('团队不存在');
           const member = detail.members.find((m) => m.id === String(args.memberId));
           if (!member) throw new Error('成员不存在');
+          if (member.sessionId) teamSessionIds.delete(member.sessionId);
+          member.sessionId = null;
           member.status = 'stopped';
           return { handled: true, value: structuredClone(member) };
+        }
+        case 'team_update_limits': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const { maxTotalWakes, ...rest } = args.limits as TeamLimits;
+          Object.assign(detail.team, rest);
+          detail.team.config = { ...detail.team.config, maxTotalWakes };
+          if (detail.team.status === 'active' && (
+            (maxTotalWakes != null && detail.team.autoWakeCount >= maxTotalWakes)
+            || (rest.costBudgetUsd != null && detail.team.estimatedCostUsd >= rest.costBudgetUsd)
+          )) detail.team.status = 'waiting_human';
+          return { handled: true, value: structuredClone(detail.team) };
         }
         case 'team_pause': {
           const detail = teams.get(String(args.teamId));
@@ -736,6 +797,7 @@ export async function installDesktopFeatureStubs(
           const task = detail?.tasks.find((t) => t.id === String(args.taskId));
           if (!detail || !task) throw new Error('任务不存在');
           const patch = (args.patch ?? {}) as UpdateTeamTaskInput;
+          if (patch.expectedUpdatedAt != null && patch.expectedUpdatedAt !== task.updatedAt) throw new Error('任务已被修改');
           if (patch.title !== undefined) task.title = patch.title;
           if (patch.goal !== undefined) task.goal = patch.goal;
           if (patch.priority !== undefined) task.priority = patch.priority;
@@ -788,6 +850,12 @@ export async function installDesktopFeatureStubs(
           const detail = teams.get(String(args.teamId));
           const task = detail?.tasks.find((t) => t.id === String(args.taskId));
           if (!detail || !task) throw new Error('任务不存在');
+          if (cmd === 'team_approve_task_gate') {
+            const expected = args.expected as Pick<TeamTaskRecord, 'status' | 'startedAt' | 'gateRetries'>;
+            if (expected.startedAt !== task.startedAt || expected.status !== task.status || expected.gateRetries !== task.gateRetries) {
+              throw new Error('待验证的结果已变化');
+            }
+          }
           task.status = 'completed';
           task.resultSummary = String(args.resultSummary ?? args.note ?? task.resultSummary);
           task.completedAt = nowMs();
@@ -856,7 +924,7 @@ export async function installDesktopFeatureStubs(
             kind: (args.kind as TeamMailboxRecord['kind']) ?? (args.toMemberId ? 'direct' : 'broadcast'),
             subject: String(args.subject ?? ''),
             body: String(args.body ?? ''),
-            deliveryState: 'delivered',
+            deliveryState: args.inboxOnly ? 'inbox_only' : 'delivered',
             readAt: null,
             createdAt: nowMs(),
           };
@@ -886,6 +954,33 @@ export async function installDesktopFeatureStubs(
           return { handled: true, value: false };
 
         // ---- Workbench Meta & Compare Groups ----
+        case 'read_workbench_meta':
+          return { handled: true, value: structuredClone({
+            compareGroups: [...compareGroups.values()], sessionMeta: [...sessionMeta.values()], legacyMigrated,
+          }) };
+        case 'apply_workbench_edits': {
+          const edits = args.edits as WorkbenchEdit[];
+          workbenchEdits.push(structuredClone(edits));
+          for (const edit of edits) {
+            if (edit.kind === 'patch') await handleCommand('upsert_workbench_session_meta', { meta: edit.meta });
+            if (edit.kind === 'saveGroup') await handleCommand('save_workbench_compare_group', { group: edit.group });
+            if (edit.kind === 'deleteGroup') compareGroups.delete(edit.id);
+            if (edit.kind !== 'restore') continue;
+            for (const [oldId, sessionId] of Object.entries(edit.restored)) {
+              if (oldId === sessionId) continue;
+              const old = sessionMeta.get(oldId);
+              if (old) {
+                sessionMeta.set(sessionId, { ...old, ...sessionMeta.get(sessionId), sessionId });
+                sessionMeta.delete(oldId);
+              }
+              for (const row of sessionMeta.values()) {
+                if (row.parentSessionId === oldId) row.parentSessionId = sessionId;
+                if (row.handoffSourceId === oldId) row.handoffSourceId = sessionId;
+              }
+            }
+          }
+          return { handled: true, value: undefined };
+        }
         case 'list_workbench_compare_groups':
           return { handled: true, value: structuredClone([...compareGroups.values()]) };
         case 'save_workbench_compare_group': {

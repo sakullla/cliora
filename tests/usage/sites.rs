@@ -83,6 +83,20 @@ fn sub2api_wallet_and_multiple_plans_keep_windows_expiry_and_overage() {
 }
 
 #[test]
+fn newapi_key_and_optional_owner_wallet_remain_separate_metrics() {
+    let mut responses = fixture("newapi");
+    let both = parse("newapi-key", responses.clone());
+    assert_eq!(both.metrics.len(), 2);
+    assert_eq!(both.metrics[0].subject, UsageSubject::Key);
+    assert_eq!(both.metrics[0].remaining, Some(150_000.0));
+    assert_eq!(both.metrics[1].subject, UsageSubject::Account);
+    assert_eq!(both.metrics[1].remaining, Some(90_000_000.0));
+    responses["/api/usage/token/"]["data"].as_object_mut().unwrap().remove("user_quota");
+    let key_only = parse("newapi-key", responses);
+    assert_eq!(key_only.metrics, both.metrics[..1]);
+}
+
+#[test]
 #[ignore = "requires freshly built cliora binary; run with --include-ignored"]
 fn actual_helper_runs_multisite_builtins_and_copied_multiple_request_script() {
     use std::{
@@ -91,12 +105,12 @@ fn actual_helper_runs_multisite_builtins_and_copied_multiple_request_script() {
         sync::atomic::AtomicBool,
         time::{Duration, Instant},
     };
-    let exe = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
+    // Cargo may put the test executable under deps/ or build/.../out/.
+    let test_exe = std::env::current_exe().unwrap();
+    let exe = test_exe
+        .ancestors()
+        .find(|dir| dir.ends_with("debug") || dir.ends_with("release"))
+        .unwrap_or_else(|| test_exe.parent().unwrap().parent().unwrap())
         .join(if cfg!(windows) {
             "cliora.exe"
         } else {
@@ -138,7 +152,7 @@ fn actual_helper_runs_multisite_builtins_and_copied_multiple_request_script() {
             true,
         ),
         ("sub2api-key", vec!["/v1/usage"], 2, false),
-        ("newapi-key", vec!["/api/usage/token/"], 1, false),
+        ("newapi-key", vec!["/api/usage/token/"], 2, false),
         (
             "javascript-multiple-plans",
             vec!["/balance", "/plans"],

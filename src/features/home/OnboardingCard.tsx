@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { StatusBanner } from '../../components/StatusBanner';
 import { Badge, Button, IconButton } from '../../components/ui';
-import { native, nativeAvailable } from '../../lib/native';
+import { nativeAvailable } from '../../lib/native';
+import { useInstalledTools } from '../tools/useInstalledTools';
 import type { InstalledToolScanItem } from '../../types/native';
 import styles from './OnboardingCard.module.css';
 
@@ -30,6 +31,8 @@ export function OnboardingCard({
   onCreateConfig,
   onGoLaunch,
   onClose,
+  managed,
+  busy,
   onBatchEnableTools,
 }: {
   doneTools: boolean;
@@ -39,64 +42,34 @@ export function OnboardingCard({
   onCreateConfig: () => void;
   onGoLaunch: () => void;
   onClose: () => void;
-  onBatchEnableTools?: (ids: string[]) => Promise<void>;
+  managed: string[];
+  busy: boolean;
+  onBatchEnableTools: (ids: string[]) => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const [scanItems, setScanItems] = useState<InstalledToolScanItem[]>([]);
-  const [scanning, setScanning] = useState(false);
+  const { items: scanItems, scanning, failed, rescan } = useInstalledTools();
   const [showAll, setShowAll] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selection, setSelection] = useState<Map<string, boolean>>(() => new Map());
   const [enabling, setEnabling] = useState(false);
   const [scanNotice, setScanNotice] = useState('');
   const [scanError, setScanError] = useState('');
-
-  const runScan = useCallback(async () => {
-    if (!nativeAvailable) return;
-    setScanning(true);
-    setScanError('');
-    try {
-      const items = await native.scanInstalledToolsFast(true);
-      if (!Array.isArray(items)) return;
-      setScanItems(items);
-      setSelectedIds(new Set(items.filter(item => item.installed && !item.managed).map(item => item.toolId)));
-    } catch {
-      /* Non-blocking scan: keep checklist usable even if scan fails. */
-    } finally {
-      setScanning(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void runScan();
-  }, [runScan]);
-
   const installedItems = useMemo(() => scanItems.filter(item => item.installed), [scanItems]);
   const visibleScanItems = showAll ? scanItems : installedItems;
-
-  function toggleTool(toolId: string) {
-    setSelectedIds(current => {
-      const next = new Set(current);
-      if (next.has(toolId)) next.delete(toolId);
-      else next.add(toolId);
-      return next;
-    });
-  }
+  const enabled = new Set(managed);
+  const selectedIds = new Set(visibleScanItems
+    .filter(item => !enabled.has(item.toolId) && (selection.get(item.toolId) ?? item.installed))
+    .map(item => item.toolId));
+  const disabled = enabling || scanning || busy;
 
   async function enableSelected() {
     const ids = [...selectedIds];
-    if (!ids.length || enabling) return;
+    if (!ids.length || disabled) return;
     setEnabling(true);
     setScanError('');
     setScanNotice('');
     try {
-      if (onBatchEnableTools) {
-        await onBatchEnableTools(ids);
-      } else {
-        const currentManaged = scanItems.filter(item => item.managed).map(item => item.toolId);
-        await native.setRegisteredManagedTools([...new Set([...currentManaged, ...ids])]);
-      }
-      setScanItems(items => items.map(item => (selectedIds.has(item.toolId) ? { ...item, managed: true } : item)));
-      setSelectedIds(new Set());
+      await onBatchEnableTools(ids);
+      setSelection(new Map());
       setScanNotice(t('home.onboardingScan.enabledNotice', { count: ids.length }));
     } catch (err) {
       const detail = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
@@ -137,37 +110,39 @@ export function OnboardingCard({
           <strong>{t('home.onboardingScan.title')}</strong>
           <div className={styles.scanHeadActions}>
             {scanItems.length > installedItems.length && (
-              <Button size="sm" variant="ghost" onClick={() => setShowAll(value => !value)}>
+              <Button size="sm" variant="ghost" disabled={enabling} onClick={() => setShowAll(value => !value)}>
                 {showAll ? t('home.onboardingScan.showDetected') : t('home.onboardingScan.showAll', { count: scanItems.length })}
               </Button>
             )}
-            <Button size="sm" variant="ghost" loading={scanning} disabled={scanning} icon={<Icon name="refresh" size={13} />} onClick={() => void runScan()}>
+            <Button size="sm" variant="ghost" loading={scanning} disabled={disabled} icon={<Icon name="refresh" size={13} />} onClick={() => { setScanNotice(''); setScanError(''); void rescan(); }}>
               {t('home.onboardingScan.rescan')}
             </Button>
           </div>
         </div>
 
+        {failed && <StatusBanner tone="error">{t('settings.managedScan.failed')}</StatusBanner>}
         {scanNotice && <StatusBanner tone="success">{scanNotice}</StatusBanner>}
         {scanError && <StatusBanner tone="error">{scanError}</StatusBanner>}
 
         {scanning && !scanItems.length ? (
           <p className={styles.muted} role="status">{t('home.onboardingScan.scanning')}</p>
-        ) : !visibleScanItems.length ? (
+        ) : failed && !visibleScanItems.length ? null : !visibleScanItems.length ? (
           <p className={styles.muted}>{t('home.onboardingScan.empty')}</p>
         ) : (
           <>
             <ul className={styles.scanList}>
               {visibleScanItems.map((item) => {
                 const caps = capabilityLabels(item, t);
-                const checked = item.managed || selectedIds.has(item.toolId);
+                const managedHere = enabled.has(item.toolId);
+                const checked = managedHere || selectedIds.has(item.toolId);
                 return (
                   <li key={item.toolId} className={styles.scanItem} data-scan-tool={item.toolId}>
                     <label className={styles.scanRow}>
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={item.managed || enabling}
-                        onChange={() => toggleTool(item.toolId)}
+                        disabled={managedHere || disabled}
+                        onChange={() => setSelection(current => new Map(current).set(item.toolId, !checked))}
                       />
                       <ToolIcon toolId={item.toolId} size={18} />
                       <div className={styles.scanCopy}>
@@ -180,7 +155,7 @@ export function OnboardingCard({
                           ) : (
                             <Badge>{t('home.onboardingScan.notInstalled')}</Badge>
                           )}
-                          {item.managed && <Badge>{t('home.onboardingScan.alreadyEnabled')}</Badge>}
+                          {managedHere && <Badge>{t('home.onboardingScan.alreadyEnabled')}</Badge>}
                         </div>
                         {caps.length > 0 && (
                           <div className={styles.capTags}>
@@ -199,7 +174,7 @@ export function OnboardingCard({
                   size="sm"
                   variant="secondary"
                   loading={enabling}
-                  disabled={enabling}
+                  disabled={disabled}
                   icon={<Icon name="check" size={14} />}
                   onClick={() => void enableSelected()}
                 >

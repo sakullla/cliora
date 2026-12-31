@@ -113,6 +113,19 @@ test('narrowing hands the focus to the document when the browser dropped it, or 
   await separator.focus();
   await page.setViewportSize({ width: 880, height: 710 });
   await expect(pane(page)).toBeFocused();
+  // A rapid wide–narrow transition can finish between two resize callbacks.
+  // The resulting size is unchanged, so the browser need not notify again.
+  await settled(page);
+  const focusedDivider = await shell(page).evaluate(element => {
+    const divider = element.querySelector<HTMLElement>('[role="separator"]')!;
+    element.style.minWidth = '1040px';
+    divider.focus();
+    const focused = document.activeElement === divider;
+    element.style.minWidth = '';
+    return focused;
+  });
+  expect(focusedDivider).toBe(true);
+  await expect(pane(page)).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(rows(page).first()).toBeFocused();
 });

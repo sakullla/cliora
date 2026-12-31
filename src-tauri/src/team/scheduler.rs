@@ -4,8 +4,8 @@
 //! Safety invariants:
 //! - Never bypasses ACP permission approvals, elicitations, or Prompt Secrets
 //!   desktop confirmations.
-//! - Never blindly injects input into a busy PTY; waits for confirmed idle
-//!   silence on both `last_input_ms` and `last_output_ms` or defers to inbox.
+//! - Terminal members pull through the session CLI. A quiet PTY can be
+//!   waiting for approval or holding unsent user input.
 //! - Command verification gates run in an isolated process group with a hard
 //!   timeout and redact sensitive tokens from diagnostics.
 //! - Enforces `max_concurrency`, `max_auto_rounds`, `max_gate_retries`, 8 KiB
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::database::Database;
+use super::{turns::Unavailable, TurnPermit};
 use crate::team::dag::{
     self, DeliveryState, MailboxKind, MemberLaunchMode, MemberStatus, TaskContract, TaskStatus,
     TeamStatus, VerificationGate,
@@ -29,16 +30,15 @@ use crate::team::store::{
     TeamTaskRecord,
 };
 
-pub const DEFAULT_PTY_IDLE_QUIET_MS: u64 = 2_500;
 const DEFAULT_GATE_TIMEOUT_SECS: u64 = 60;
-const MAX_GATE_TIMEOUT_SECS: u64 = 300;
+pub(super) const MAX_GATE_TIMEOUT_SECS: u64 = 300;
 const MAX_GATE_CAPTURE_BYTES: usize = 64 * 1024;
 const MAX_GATE_DIAGNOSTIC_BYTES: usize = 3_072;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum WakeDelivery {
-    /// Delivered directly to an idle ACP session or quiet PTY.
+    /// Delivered directly to an idle ACP session.
     Delivered,
     /// Appended to an active ACP session's non-steer prompt queue.
     Queued,
@@ -54,15 +54,21 @@ pub trait WakeTransport: Send + Sync {
         &self,
         member: &TeamMemberRecord,
         wake_prompt: &str,
-        pty_quiet_ms: u64,
+        permit: TurnPermit,
     ) -> WakeDelivery;
 
     fn is_member_waiting_approval(&self, member: &TeamMemberRecord) -> bool;
 
-    fn is_member_idle_for_dispatch(&self, member: &TeamMemberRecord, pty_quiet_ms: u64) -> bool;
+    // Live ACP waits behind user input, then batches messages on the existing
+    // queue's idle event instead of submitting one model turn per send.
+    fn can_receive_mail(&self, _member: &TeamMemberRecord) -> bool {
+        true
+    }
+
+    fn is_member_idle_for_dispatch(&self, member: &TeamMemberRecord) -> bool;
 }
 
-/// Live desktop runtime transport backed by `crate::acp` and `crate::session_host`.
+/// Live desktop runtime transport backed by `crate::acp`.
 pub struct LiveWakeTransport;
 
 impl WakeTransport for LiveWakeTransport {
@@ -70,7 +76,7 @@ impl WakeTransport for LiveWakeTransport {
         &self,
         member: &TeamMemberRecord,
         wake_prompt: &str,
-        pty_quiet_ms: u64,
+        permit: TurnPermit,
     ) -> WakeDelivery {
         let Some(session_id) = member.session_id.as_deref() else {
             return WakeDelivery::Deferred {
@@ -78,37 +84,14 @@ impl WakeTransport for LiveWakeTransport {
             };
         };
         match member.launch_mode {
-            MemberLaunchMode::Acp => match crate::acp::team_enqueue_wake(session_id, wake_prompt.to_owned()) {
+            MemberLaunchMode::Acp => match crate::acp::team_enqueue_wake(session_id, wake_prompt, permit) {
                 Ok(crate::acp::AcpWakeOutcome::Sent) => WakeDelivery::Delivered,
-                Ok(crate::acp::AcpWakeOutcome::Queued) => WakeDelivery::Queued,
                 Ok(crate::acp::AcpWakeOutcome::Deferred(reason)) => WakeDelivery::Deferred { reason },
                 Err(reason) => WakeDelivery::Deferred { reason },
             },
-            MemberLaunchMode::Terminal => {
-                let Some(activity) = crate::session_host::activity_state(session_id) else {
-                    return WakeDelivery::Deferred {
-                        reason: "终端会话不存在或已关闭，消息已暂存收件箱".into(),
-                    };
-                };
-                if !activity.running {
-                    return WakeDelivery::Deferred {
-                        reason: "终端会话未运行，消息已暂存收件箱".into(),
-                    };
-                }
-                let now = store::now_ms().max(0) as u64;
-                if !is_pty_quiet(&activity, now, pty_quiet_ms) {
-                    return WakeDelivery::Deferred {
-                        reason: "终端正在输出或输入，已避免盲注并暂存待投递收件箱".into(),
-                    };
-                }
-                // Inject a single clean sanitized line without control sequences.
-                let line = sanitize_pty_wake_line(wake_prompt);
-                let payload = format!("{line}\r");
-                match crate::session_host::write_bytes(session_id, payload.as_bytes()) {
-                    Ok(()) => WakeDelivery::Delivered,
-                    Err(reason) => WakeDelivery::Deferred { reason },
-                }
-            }
+            MemberLaunchMode::Terminal => WakeDelivery::Deferred {
+                reason: "终端成员请通过团队 CLI 拉取任务与收件箱".into(),
+            },
         }
     }
 
@@ -127,54 +110,20 @@ impl WakeTransport for LiveWakeTransport {
         false
     }
 
-    fn is_member_idle_for_dispatch(&self, member: &TeamMemberRecord, pty_quiet_ms: u64) -> bool {
-        if member.status != MemberStatus::Idle {
-            return false;
-        }
-        let Some(session_id) = member.session_id.as_deref() else {
-            return false;
-        };
-        match member.launch_mode {
-            MemberLaunchMode::Acp => crate::acp::team_session_activity(session_id).is_some_and(|a| {
-                a.state == "ready" && !a.has_pending_approval
-            }),
-            MemberLaunchMode::Terminal => {
-                let now = store::now_ms().max(0) as u64;
-                crate::session_host::activity_state(session_id)
-                    .is_some_and(|a| a.running && is_pty_quiet(&a, now, pty_quiet_ms))
-            }
-        }
+    fn can_receive_mail(&self, member: &TeamMemberRecord) -> bool {
+        member.launch_mode == MemberLaunchMode::Acp && member.session_id.as_deref()
+            .and_then(crate::acp::team_session_activity)
+            .is_some_and(|a| a.state == "ready" && !a.has_pending_approval && !a.has_queued_input)
+    }
+
+    fn is_member_idle_for_dispatch(&self, member: &TeamMemberRecord) -> bool {
+        member.status == MemberStatus::Idle && self.can_receive_mail(member)
     }
 }
 
-pub(crate) fn is_pty_quiet(
-    activity: &crate::session_host::SessionActivity,
-    now_ms: u64,
-    quiet_threshold_ms: u64,
-) -> bool {
-    if !activity.running {
-        return false;
-    }
-    let last_in = activity.last_input_ms.max(activity.started_at_ms);
-    let last_out = activity.last_output_ms.max(activity.started_at_ms);
-    now_ms.saturating_sub(last_in) >= quiet_threshold_ms
-        && now_ms.saturating_sub(last_out) >= quiet_threshold_ms
-}
-
-/// Sanitize text before writing to a quiet PTY so control characters or multi-line
-/// escapes can never corrupt the interactive terminal state.
-pub fn sanitize_pty_wake_line(prompt: &str) -> String {
-    let single_line: String = prompt
-        .chars()
-        .map(|ch| match ch {
-            '\r' | '\n' | '\t' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect();
-    let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
-    dag::truncate_utf8(&collapsed, 512).to_owned()
-}
+mod prompts;
+use prompts::{format_mailbox_batch, review_handoff};
+pub use prompts::{format_lead_kickoff_prompt, format_mailbox_wake_prompt, format_task_contract_prompt};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -212,6 +161,13 @@ pub fn run_command_gate(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | CREATE_SUSPENDED. Assign the job before the
+        // verifier can start any children.
+        cmd.creation_flags(0x0800_0004);
+    }
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -228,6 +184,18 @@ pub fn run_command_gate(
         }
     };
 
+    #[cfg(windows)]
+    let job = match cliora_core::process_tree::Job::resume_child(&mut child) {
+        Ok(job) => job,
+        Err(message) => {
+            return GateRunOutcome {
+                passed: false,
+                exit_code: None,
+                timed_out: false,
+                diagnostic: message.into(),
+            };
+        }
+    };
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let stdout_thread = thread::spawn(move || read_bounded(stdout_pipe, MAX_GATE_CAPTURE_BYTES));
@@ -257,6 +225,14 @@ pub fn run_command_gate(
         }
     }
 
+    // A command may exit successfully while a background child still holds
+    // stdout/stderr. Stop the remaining group before waiting on the readers.
+    #[cfg(unix)]
+    if exit_status.is_some() {
+        let _ = crate::background_process::kill_process_group(child.id());
+    }
+    #[cfg(windows)]
+    drop(job);
     let stdout_text = stdout_thread.join().unwrap_or_default();
     let stderr_text = stderr_thread.join().unwrap_or_default();
     let exit_code = exit_status.and_then(|s| s.code());
@@ -319,11 +295,12 @@ fn read_bounded(pipe: Option<impl Read>, limit: usize) -> String {
 pub fn redact_gate_output(text: &str, extra_redactions: &[String]) -> String {
     let mut out = text.to_owned();
     for secret in extra_redactions {
-        if secret.len() >= 8 {
+        if !secret.is_empty() {
             out = out.replace(secret, "[REDACTED]");
         }
     }
-    // Redact common bearer/API key prefixes if printed by a failing command.
+    out = super::redact_team_text(&out);
+    // Also mask loose bearer/API key prefixes embedded in command output.
     for prefix in ["sk-ant-", "sk-proj-", "sk-", "ghp_", "gho_", "github_pat_", "Bearer "] {
         let mut cursor = 0;
         let mut rebuilt = String::with_capacity(out.len());
@@ -380,16 +357,12 @@ pub fn handle_complete_task(
     result_summary: &str,
     reviewer_decision: Option<&str>,
     reviewer_notes: Option<&str>,
-    pty_quiet_ms: u64,
     extra_redactions: &[String],
 ) -> Result<CompleteTaskResult, String> {
-    let detail = store::get_team_detail(db, team_id)?;
-    let task = detail
-        .tasks
-        .iter()
-        .find(|t| t.id == task_id)
-        .cloned()
-        .ok_or_else(|| "任务不存在于当前团队".to_owned())?;
+    let task = store::get_task(db, task_id)?;
+    if task.team_id != team_id {
+        return Err("任务不存在于当前团队".into());
+    }
 
     // Case 1: Reviewer (or human) submitting verdict on a `verifying` task.
     if task.status == TaskStatus::Verifying {
@@ -400,7 +373,7 @@ pub fn handle_complete_task(
         if let Some(actor) = actor_member_id {
             match &task.verification_gate {
                 Some(VerificationGate::Reviewer { reviewer_member_id, .. })
-                    if reviewer_member_id == actor => {}
+                    if reviewer_member_id == actor && task.claimed_by_member_id.as_deref() != Some(actor) => {}
                 Some(VerificationGate::Reviewer { reviewer_member_id, .. }) => {
                     return Err(format!(
                         "仅指定 Reviewer（{reviewer_member_id}）或人工可提交复核结论"
@@ -417,13 +390,12 @@ pub fn handle_complete_task(
             "approve" | "approved" | "pass" | "passed" => {
                 let (completed, unlocked) = store::finalize_task_completed(
                     db,
-                    team_id,
-                    task_id,
+                    &task,
                     None,
                     Some("Reviewer 验证门禁已通过"),
                 )?;
                 let dispatched =
-                    try_auto_dispatch_ready_tasks(db, transport, team_id, pty_quiet_ms)?;
+                    try_auto_dispatch_ready_tasks(db, transport, team_id)?;
                 Ok(CompleteTaskResult {
                     task: completed,
                     gate_outcome: Some(GateRunOutcome {
@@ -441,7 +413,7 @@ pub fn handle_complete_task(
                 let diag = reviewer_notes
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("Reviewer 未通过验证，请按验收标准修复");
-                handle_gate_rejection(db, transport, team_id, &task, diag, pty_quiet_ms)
+                handle_gate_rejection(db, transport, team_id, &task, diag)
             }
             other => Err(format!("无效的 reviewerDecision：{other}（仅支持 approve 或 reject）")),
         };
@@ -468,33 +440,9 @@ pub fn handle_complete_task(
                 timeout_secs,
                 cwd,
             } => {
-                let member = task
-                    .claimed_by_member_id
-                    .as_deref()
-                    .and_then(|mid| detail.members.iter().find(|m| m.id == mid));
-                let default_root = member
-                    .and_then(|m| m.worktree_path.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| detail.team.workspace_dir.trim());
-                let mut allowed_roots: Vec<String> = Vec::new();
-                if !detail.team.workspace_dir.trim().is_empty() {
-                    allowed_roots.push(detail.team.workspace_dir.trim().to_owned());
-                }
-                for m in &detail.members {
-                    if let Some(wt) = m.worktree_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        if !allowed_roots.iter().any(|existing| existing == wt) {
-                            allowed_roots.push(wt.to_owned());
-                        }
-                    }
-                }
-                let run_path = store::validate_command_gate_cwd(
-                    cwd.as_deref().unwrap_or(""),
-                    default_root,
-                    &allowed_roots,
-                )?;
+                let run_path = store::gate_working_directory(db, &task, cwd.as_deref())?;
                 let verifying_task =
-                    store::mark_task_verifying(db, team_id, task_id, result_summary)?;
+                    store::mark_task_verifying(db, &task, result_summary)?;
                 let outcome = run_command_gate(
                     command,
                     args,
@@ -505,13 +453,12 @@ pub fn handle_complete_task(
                 if outcome.passed {
                     let (completed, unlocked) = store::finalize_task_completed(
                         db,
-                        team_id,
-                        task_id,
+                        &verifying_task,
                         Some(result_summary),
                         Some("命令验证门禁已通过"),
                     )?;
                     let dispatched =
-                        try_auto_dispatch_ready_tasks(db, transport, team_id, pty_quiet_ms)?;
+                        try_auto_dispatch_ready_tasks(db, transport, team_id)?;
                     return Ok(CompleteTaskResult {
                         task: completed,
                         gate_outcome: Some(outcome),
@@ -526,7 +473,6 @@ pub fn handle_complete_task(
                     team_id,
                     &verifying_task,
                     &outcome.diagnostic,
-                    pty_quiet_ms,
                 )?;
                 rejected.gate_outcome = Some(outcome);
                 return Ok(rejected);
@@ -535,24 +481,15 @@ pub fn handle_complete_task(
                 reviewer_member_id,
                 instructions,
             } => {
-                if !detail.members.iter().any(|m| m.id == *reviewer_member_id) {
+                let reviewer = store::get_member(db, reviewer_member_id)?;
+                if reviewer.team_id != team_id {
                     return Err(format!(
                         "Reviewer 成员不存在于当前团队：{reviewer_member_id}"
                     ));
                 }
                 let verifying_task =
-                    store::mark_task_verifying(db, team_id, task_id, result_summary)?;
-                let mut body = format!(
-                    "任务 [{}]「{}」已提交完成，请按验收标准复核并通过 complete_task 提交 reviewerDecision=approve|reject。\n产物摘要：{}",
-                    verifying_task.id,
-                    verifying_task.title,
-                    verifying_task.result_summary
-                );
-                if let Some(instr) = instructions.as_deref().filter(|s| !s.trim().is_empty()) {
-                    body.push_str("\n复核重点：");
-                    body.push_str(instr.trim());
-                }
-                let bounded_body = dag::truncate_utf8(&body, dag::MAX_MAILBOX_BODY_BYTES).to_owned();
+                    store::mark_task_verifying(db, &task, result_summary)?;
+                let body = review_handoff(&verifying_task, &reviewer, instructions.as_deref());
                 let handoff = handle_send_message(
                     db,
                     transport,
@@ -562,8 +499,7 @@ pub fn handle_complete_task(
                     Some(task_id),
                     MailboxKind::Handoff,
                     &format!("请复核任务：{}", verifying_task.title),
-                    &bounded_body,
-                    pty_quiet_ms,
+                    &body,
                 )?;
                 let refreshed = store::get_task(db, task_id)?;
                 return Ok(CompleteTaskResult {
@@ -579,8 +515,8 @@ pub fn handle_complete_task(
 
     // Case 3: No verification gate -> complete directly and unlock downstream tasks.
     let (completed, unlocked) =
-        store::finalize_task_completed(db, team_id, task_id, Some(result_summary), None)?;
-    let dispatched = try_auto_dispatch_ready_tasks(db, transport, team_id, pty_quiet_ms)?;
+        store::finalize_task_completed(db, &task, Some(result_summary), None)?;
+    let dispatched = try_auto_dispatch_ready_tasks(db, transport, team_id)?;
     Ok(CompleteTaskResult {
         task: completed,
         gate_outcome: None,
@@ -596,39 +532,23 @@ fn handle_gate_rejection(
     team_id: &str,
     task: &TeamTaskRecord,
     diagnostic: &str,
-    pty_quiet_ms: u64,
 ) -> Result<CompleteTaskResult, String> {
-    let (updated_task, escalated) = store::record_gate_failure(db, team_id, &task.id, diagnostic)?;
+    let (updated_task, escalated) = store::record_gate_failure(db, task, diagnostic)?;
     if !escalated {
         if let Some(worker_id) = updated_task.claimed_by_member_id.as_deref() {
             let feedback = format!(
-                "任务「{}」验证门禁未通过（第 {} 次重试，上限 {} 次）。请基于以下精简诊断修复后重新提交 complete_task：\n{}",
+                "任务「{}」验证门禁未通过（第 {} 次重试，上限 {} 次）。请根据诊断修复并重新提交结果。\n{}",
                 updated_task.title,
                 updated_task.gate_retries,
                 updated_task.max_retries,
                 diagnostic
             );
             let bounded = dag::truncate_utf8(&feedback, dag::MAX_MAILBOX_BODY_BYTES).to_owned();
-            let msg = store::insert_mailbox(
-                db,
-                InsertMailboxParams {
-                    team_id,
-                    from_member_id: None,
-                    to_member_id: Some(worker_id),
-                    task_id: Some(&updated_task.id),
-                    kind: MailboxKind::GateFeedback,
-                    subject: &format!("验证门禁未通过：{}", updated_task.title),
-                    body: &bounded,
-                    delivery_state: DeliveryState::Pending,
-                },
+            handle_send_message(
+                db, transport, team_id, None, Some(worker_id), Some(&updated_task.id),
+                MailboxKind::GateFeedback, &format!("验证门禁未通过：{}", updated_task.title),
+                &bounded,
             )?;
-            let member = store::get_member(db, worker_id)?;
-            let delivery = wake_member_for_message(db, transport, team_id, &member, &msg, pty_quiet_ms)?;
-            let next_state = match delivery {
-                WakeDelivery::Delivered | WakeDelivery::Queued => DeliveryState::Delivered,
-                WakeDelivery::Deferred { .. } => DeliveryState::Deferred,
-            };
-            store::update_mailbox_delivery(db, &msg.id, next_state)?;
         }
     }
     Ok(CompleteTaskResult {
@@ -640,6 +560,15 @@ fn handle_gate_rejection(
     })
 }
 
+/// Identify the exact result the user saw before opening the confirmation.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateAttempt {
+    pub started_at: i64,
+    pub gate_retries: u32,
+    pub status: TaskStatus,
+}
+
 /// Human approval/override of a `verifying` or `waiting_human` task gate.
 pub fn approve_task_gate_human(
     db: &Database,
@@ -647,12 +576,24 @@ pub fn approve_task_gate_human(
     team_id: &str,
     task_id: &str,
     note: Option<&str>,
-    pty_quiet_ms: u64,
+    expected: GateAttempt,
 ) -> Result<CompleteTaskResult, String> {
     let reason = note.unwrap_or("人工放行验证门禁");
+    let task = store::get_task(db, task_id)?;
+    if task.started_at != Some(expected.started_at) || task.gate_retries != expected.gate_retries
+        || task.status != expected.status
+    {
+        return Err("待验证的结果已变化，请重新检查再放行".into());
+    }
+    if task.team_id != team_id
+        || !matches!(task.status, TaskStatus::Verifying | TaskStatus::WaitingHuman)
+        || task.verification_gate.is_none()
+    {
+        return Err("只能放行本团队中等待验证的任务".into());
+    }
     let (completed, unlocked) =
-        store::finalize_task_completed(db, team_id, task_id, None, Some(reason))?;
-    let dispatched = try_auto_dispatch_ready_tasks(db, transport, team_id, pty_quiet_ms)?;
+        store::finalize_task_completed(db, &task, None, Some(reason))?;
+    let dispatched = try_auto_dispatch_ready_tasks(db, transport, team_id)?;
     Ok(CompleteTaskResult {
         task: completed,
         gate_outcome: None,
@@ -675,310 +616,89 @@ pub fn handle_send_message(
     kind: MailboxKind,
     subject: &str,
     body: &str,
-    pty_quiet_ms: u64,
 ) -> Result<SendMessageResult, String> {
-    let detail = store::get_team_detail(db, team_id)?;
-    if let Some(target_id) = to_member_id {
-        if !detail.members.iter().any(|m| m.id == target_id) {
-            return Err(format!("目标成员不存在于当前团队：{target_id}"));
-        }
-    }
-    let effective_kind = if to_member_id.is_none() && kind == MailboxKind::Direct {
+    let kind = if to_member_id.is_none() && kind == MailboxKind::Direct {
         MailboxKind::Broadcast
     } else {
         kind
     };
-
+    // Persist first. The same reservation path handles a live send, resume
+    // after pause, an idle session and restart recovery.
     let message = store::insert_mailbox(
-        db,
-        InsertMailboxParams {
-            team_id,
-            from_member_id,
-            to_member_id,
-            task_id,
-            kind: effective_kind,
-            subject,
-            body,
-            delivery_state: DeliveryState::Pending,
+        db, InsertMailboxParams {
+            team_id, from_member_id, to_member_id, task_id, kind, subject, body,
+            delivery_state: DeliveryState::Deferred,
         },
     )?;
+    deliver_message(db, transport, message)
+}
 
-    // Do not auto-wake if team is not active (e.g. paused or waiting_human).
-    if detail.team.status != TeamStatus::Active {
-        store::update_mailbox_delivery(db, &message.id, DeliveryState::Deferred)?;
-        let mut msg = message;
-        msg.delivery_state = DeliveryState::Deferred;
-        return Ok(SendMessageResult {
-            message: msg,
-            deliveries: Vec::new(),
-            circuit_breaker_tripped: false,
-        });
+pub(super) fn deliver_message(
+    db: &Database,
+    transport: &dyn WakeTransport,
+    message: TeamMailboxRecord,
+) -> Result<SendMessageResult, String> {
+    if message.delivery_state == DeliveryState::InboxOnly {
+        return Ok(SendMessageResult { message, deliveries: Vec::new(), circuit_breaker_tripped: false });
     }
-
-    // Check optional cost budget soft cap.
-    if let Some(budget) = detail.team.cost_budget_usd {
-        if detail.team.estimated_cost_usd >= budget {
-            let reason = format!(
-                "团队估算费用（${:.2}）已达软上限（${:.2}），已停止自动唤醒并等待人工处理",
-                detail.team.estimated_cost_usd, budget
-            );
-            store::update_team_status(db, team_id, TeamStatus::WaitingHuman, Some(&reason))?;
-            store::update_mailbox_delivery(db, &message.id, DeliveryState::Deferred)?;
-            let mut msg = message;
-            msg.delivery_state = DeliveryState::Deferred;
-            return Ok(SendMessageResult {
-                message: msg,
-                deliveries: Vec::new(),
-                circuit_breaker_tripped: true,
-            });
-        }
-    }
-
-    // Circuit breaker: cap automated ping-pong wake rounds per task and per team cycle.
-    let task_round_exceeded = task_id.is_some_and(|tid| {
-        detail
-            .tasks
-            .iter()
-            .find(|t| t.id == tid)
-            .is_some_and(|t| t.auto_rounds >= detail.team.max_auto_rounds)
-    });
-    let team_loop_limit = u64::from(detail.team.max_auto_rounds)
-        .saturating_mul((detail.tasks.len().max(1)) as u64);
-    let cycle_wakes = detail
-        .team
-        .auto_wake_count
-        .saturating_sub(detail.team.wake_cycle_base());
-    let team_round_exceeded = from_member_id.is_some() && cycle_wakes >= team_loop_limit;
-
-    if task_round_exceeded || team_round_exceeded {
-        let reason = format!(
-            "自动通信/唤醒轮次达到上限（maxAutoRounds={}），已熔断暂停自动派发等待人工介入",
-            detail.team.max_auto_rounds
-        );
-        if let Some(tid) = task_id {
-            let _ = store::transition_task_status(
-                db,
-                team_id,
-                tid,
-                TaskStatus::WaitingHuman,
-                Some(&reason),
-                None,
-            );
-        }
-        store::update_team_status(db, team_id, TeamStatus::WaitingHuman, Some(&reason))?;
-        store::update_mailbox_delivery(db, &message.id, DeliveryState::Deferred)?;
-        let mut msg = message;
-        msg.delivery_state = DeliveryState::Deferred;
-        return Ok(SendMessageResult {
-            message: msg,
-            deliveries: Vec::new(),
-            circuit_breaker_tripped: true,
-        });
-    }
-
-    // Determine recipients to wake (never wake sender itself).
-    let recipients: Vec<&TeamMemberRecord> = match to_member_id {
-        Some(target_id) => detail
-            .members
-            .iter()
-            .filter(|m| m.id == target_id && Some(m.id.as_str()) != from_member_id)
-            .collect(),
-        None => detail
-            .members
-            .iter()
-            .filter(|m| Some(m.id.as_str()) != from_member_id)
-            .collect(),
-    };
-
+    let (limit, recipients) = store::delivery_targets(db, &message.team_id, message.to_member_id.as_deref())?;
     let mut deliveries = Vec::new();
-    let mut any_delivered = false;
-    for recipient in recipients {
-        let outcome = wake_member_for_message(db, transport, team_id, recipient, &message, pty_quiet_ms)?;
-        if matches!(outcome, WakeDelivery::Delivered | WakeDelivery::Queued) {
-            any_delivered = true;
+    let mut circuit_breaker_tripped = false;
+    for member in recipients {
+        if Some(member.id.as_str()) == message.from_member_id.as_deref() {
+            continue;
         }
-        deliveries.push((recipient.id.clone(), outcome));
+        let (delivery, tripped) = deliver_mail(
+            db, transport, &member, Some(&message.id), limit,
+        )?;
+        deliveries.push((member.id, delivery));
+        circuit_breaker_tripped |= tripped;
     }
-
-    let final_state = if any_delivered {
-        DeliveryState::Delivered
-    } else {
-        DeliveryState::Deferred
-    };
-    store::update_mailbox_delivery(db, &message.id, final_state)?;
-    let mut msg = message;
-    msg.delivery_state = final_state;
-
     Ok(SendMessageResult {
-        message: msg,
+        message: store::get_message(db, &message.id)?,
         deliveries,
-        circuit_breaker_tripped: false,
+        circuit_breaker_tripped,
     })
 }
 
-fn wake_member_for_message(
+fn deliver_mail(
     db: &Database,
     transport: &dyn WakeTransport,
-    team_id: &str,
     member: &TeamMemberRecord,
-    msg: &TeamMailboxRecord,
-    pty_quiet_ms: u64,
-) -> Result<WakeDelivery, String> {
-    if matches!(
-        member.status,
-        MemberStatus::Stopped | MemberStatus::Failed | MemberStatus::Paused
-    ) {
-        return Ok(WakeDelivery::Deferred {
-            reason: format!("成员状态为 {}，消息已暂存收件箱", member.status.as_str()),
-        });
+    immediate: Option<&str>,
+    max_concurrency: u32,
+) -> Result<(WakeDelivery, bool), String> {
+    let deferred = |reason: &str| WakeDelivery::Deferred { reason: reason.to_owned() };
+    if !matches!(member.status, MemberStatus::Idle | MemberStatus::Busy) {
+        return Ok((deferred("成员暂不可用，消息已保留在收件箱"), false));
     }
     if transport.is_member_waiting_approval(member) {
-        let _ = store::set_member_status(db, team_id, &member.id, MemberStatus::WaitingApproval);
-        return Ok(WakeDelivery::Deferred {
-            reason: "成员正在等待人工审批或秘密确认，严禁绕过；消息已暂存收件箱".into(),
-        });
+        store::set_member_status(db, &member.team_id, &member.id, MemberStatus::WaitingApproval)?;
+        return Ok((deferred("等待人工审批，消息已保留在收件箱"), false));
     }
-    let wake_text = format_mailbox_wake_prompt(member, msg);
-    let outcome = transport.deliver_wake(member, &wake_text, pty_quiet_ms);
-    if matches!(outcome, WakeDelivery::Delivered | WakeDelivery::Queued) {
-        let _ = store::record_auto_wake(db, team_id, &member.id, msg.task_id.as_deref());
+    if !transport.can_receive_mail(member) {
+        return Ok((deferred("会话尚未就绪，消息已保留在收件箱"), false));
     }
-    Ok(outcome)
-}
-
-/// Format a concise wake prompt for an ACP or Terminal member receiving a Mailbox message.
-pub fn format_mailbox_wake_prompt(member: &TeamMemberRecord, msg: &TeamMailboxRecord) -> String {
-    match member.launch_mode {
-        MemberLaunchMode::Acp => {
-            let from = msg.from_member_id.as_deref().unwrap_or("system");
-            let task_ref = msg
-                .task_id
-                .as_deref()
-                .map(|id| format!(" | taskId={id}"))
-                .unwrap_or_default();
-            let subj = if msg.subject.is_empty() {
-                String::new()
-            } else {
-                format!(" [{}]", msg.subject)
-            };
-            format!(
-                "[Cliora Team Mailbox from={from}{task_ref}]{subj}\n{}\n\n请处理后通过团队协作工具（read_inbox / complete_task / send_message）回报结果。",
-                msg.body
-            )
-        }
-        MemberLaunchMode::Terminal => {
-            format!(
-                "# [Cliora Team] 新消息 ({}): 请运行 \"$CLIORA_TEAM_HELPER\" --cliora-internal-team-cli-v1 inbox 查看并处理",
-                msg.id
-            )
-        }
-    }
-}
-
-const MAX_ROLE_SNIPPET_BYTES: usize = 400;
-
-/// Produce a compact, bounded single-paragraph role snippet from `member.role_prompt`
-/// so task contracts and kickoff wakes carry role guidance without bloating context.
-pub fn compact_role_snippet(role_prompt: &str) -> String {
-    let collapsed = role_prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    dag::truncate_utf8(&collapsed, MAX_ROLE_SNIPPET_BYTES).to_owned()
-}
-
-/// Format a concise structured task assignment prompt containing ONLY the
-/// TaskContract (goal, owned_paths, acceptance_criteria, upstream_summary) plus
-/// a compact role instruction snippet when configured on the member.
-pub fn format_task_contract_prompt(member: &TeamMemberRecord, contract: &TaskContract) -> String {
-    match member.launch_mode {
-        MemberLaunchMode::Acp => {
-            let mut out = format!(
-                "[Cliora Team Task Claimed] taskId={}\n标题：{}\n目标：{}\n",
-                contract.task_id, contract.title, contract.goal
-            );
-            let role_snippet = compact_role_snippet(&member.role_prompt);
-            if !role_snippet.is_empty() {
-                out.push_str(&format!("角色说明：{role_snippet}\n"));
-            }
-            if !contract.owned_paths.is_empty() {
-                out.push_str(&format!("负责路径范围（ownedPaths）：{}\n", contract.owned_paths.join(", ")));
-            }
-            if !contract.acceptance_criteria.is_empty() {
-                out.push_str("验收标准：\n");
-                for item in &contract.acceptance_criteria {
-                    out.push_str(&format!("- {item}\n"));
-                }
-            }
-            if !contract.upstream_summary.is_empty() {
-                out.push_str(&format!("上游产物摘要：\n{}\n", contract.upstream_summary));
-            }
-            out.push_str("完成后请调用 complete_task 提交精简结构化产物摘要。");
-            out
-        }
-        MemberLaunchMode::Terminal => {
-            format!(
-                "# [Cliora Team] 已分配任务 {} ({}): 运行 \"$CLIORA_TEAM_HELPER\" --cliora-internal-team-cli-v1 status 查看契约，完成后运行 complete",
-                contract.task_id, contract.title
-            )
-        }
-    }
-}
-
-/// Format a compact one-shot kickoff prompt for the Lead member when a team is
-/// launched with no preset tasks, carrying `team.goal`, `lead.role_prompt`, and
-/// the member roster so the Lead can decompose the initial task DAG.
-pub fn format_lead_kickoff_prompt(
-    team: &TeamRecord,
-    lead: &TeamMemberRecord,
-    members: &[TeamMemberRecord],
-) -> String {
-    match lead.launch_mode {
-        MemberLaunchMode::Acp => {
-            let mut out = format!(
-                "[Cliora Team Kickoff] team={} ({})\n团队目标：{}\n",
-                team.name, team.id, team.goal
-            );
-            let role_snippet = compact_role_snippet(&lead.role_prompt);
-            if !role_snippet.is_empty() {
-                out.push_str(&format!("角色说明：{role_snippet}\n"));
-            }
-            if !members.is_empty() {
-                out.push_str("团队成员：\n");
-                for member in members {
-                    let dir_mode = if member.shared_directory {
-                        "shared_dir"
-                    } else {
-                        "worktree"
-                    };
-                    let lead_tag = if member.is_lead { ", lead" } else { "" };
-                    out.push_str(&format!(
-                        "- {} (memberId={}, role={}, mode={}, {}{})\n",
-                        member.name,
-                        member.id,
-                        member.role,
-                        member.launch_mode.as_str(),
-                        dir_mode,
-                        lead_tag
-                    ));
-                }
-            }
-            out.push_str(&format!(
-                "当前任务板为空。请先将团队目标拆解为结构化任务 DAG 并调用 create_tasks 创建任务（包含 title、goal、dependsOn、ownedPaths、acceptanceCriteria，可选 assignedMemberId 或 reviewer 门禁），遵守最大并发 {} 且避免共享目录下并发任务 ownedPaths 重叠。",
-                team.max_concurrency
-            ));
-            out
-        }
-        MemberLaunchMode::Terminal => {
-            let goal_short = dag::truncate_utf8(&team.goal, 180);
-            sanitize_pty_wake_line(&format!(
-                "# [Cliora Team Kickoff] 目标：{goal_short} — 请运行 \"$CLIORA_TEAM_HELPER\" --cliora-internal-team-cli-v1 status 并使用 create-task 拆解任务 DAG"
-            ))
-        }
-    }
+    let Ok(permit) = TurnPermit::acquire(&member.team_id, &member.id, max_concurrency) else {
+        return Ok((deferred("已达自动唤醒并发上限，消息已保留在收件箱"), false));
+    };
+    let batch = match store::begin_delivery(db, member, immediate)? {
+        store::WakeReservation::Empty => return Ok((deferred("当前无可自动投递的消息"), false)),
+        store::WakeReservation::Tripped => return Ok((deferred("已达到团队开销上限"), true)),
+        store::WakeReservation::Reserved(batch) => batch,
+    };
+    let prompt = format_mailbox_batch(member, &batch);
+    let outcome = transport.deliver_wake(member, &prompt, permit);
+    let delivered = matches!(outcome, WakeDelivery::Delivered | WakeDelivery::Queued);
+    let tripped = store::finish_delivery(db, member, &batch, delivered.then_some(prompt.len()))?;
+    Ok((outcome, tripped))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DispatchCycleResult {
     pub dispatched_tasks: Vec<String>,
     pub lead_kicked_off: bool,
+    pub mailbox_wakes: usize,
     pub budget_tripped: bool,
 }
 
@@ -986,46 +706,35 @@ pub struct DispatchCycleResult {
 /// wake an idle bound Lead member once with a compact kickoff prompt carrying
 /// `team.goal` and `lead.role_prompt`. Tracked idempotently in SQLite so
 /// concurrent binds or subsequent idle events never double-fire.
-pub fn try_kickoff_lead_if_empty(
+fn try_kickoff_lead_if_empty(
     db: &Database,
     transport: &dyn WakeTransport,
-    team_id: &str,
-    pty_quiet_ms: u64,
-) -> Result<(bool, bool), String> {
-    let detail = store::get_team_detail(db, team_id)?;
-    if detail.team.status != TeamStatus::Active
-        || !detail.tasks.is_empty()
-        || detail.team.lead_kickoff_sent()
-    {
-        return Ok((false, false));
-    }
-    if let Some(budget) = detail.team.cost_budget_usd {
-        if detail.team.estimated_cost_usd >= budget {
-            let reason = format!(
-                "团队估算费用（${:.2}）已达软上限（${:.2}），已暂停自动派发",
-                detail.team.estimated_cost_usd, budget
-            );
-            store::update_team_status(db, team_id, TeamStatus::WaitingHuman, Some(&reason))?;
-            return Ok((false, true));
-        }
+    detail: &store::DispatchSnapshot,
+) -> Result<bool, String> {
+    let team_id = &detail.team.id;
+    if detail.team.goal.trim().is_empty() {
+        return Ok(false);
     }
     let Some(lead) = detail.members.iter().find(|m| {
         m.is_lead
             && !transport.is_member_waiting_approval(m)
-            && transport.is_member_idle_for_dispatch(m, pty_quiet_ms)
+            && transport.is_member_idle_for_dispatch(m)
     }) else {
-        return Ok((false, false));
+        return Ok(false);
     };
-    if !store::try_claim_lead_kickoff(db, team_id)? {
-        return Ok((false, false));
+    let Ok(permit) = TurnPermit::acquire(team_id, &lead.id, detail.team.max_concurrency) else {
+        return Ok(false);
+    };
+    if !store::try_claim_lead_kickoff(db, lead)? {
+        return Ok(false);
     }
     let prompt = format_lead_kickoff_prompt(&detail.team, lead, &detail.members);
-    let delivery = transport.deliver_wake(lead, &prompt, pty_quiet_ms);
-    if matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued) {
-        let _ = store::record_auto_wake(db, team_id, &lead.id, None);
-    } else {
+    let delivery = transport.deliver_wake(lead, &prompt, permit);
+    let delivered = matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued);
+    store::finish_wake(db, lead, None, delivered.then_some(prompt.len()))?;
+    if !delivered {
         let bounded = dag::truncate_utf8(&prompt, dag::MAX_MAILBOX_BODY_BYTES).to_owned();
-        let _ = store::insert_mailbox(
+        store::insert_mailbox(
             db,
             InsertMailboxParams {
                 team_id,
@@ -1037,145 +746,152 @@ pub fn try_kickoff_lead_if_empty(
                 body: &bounded,
                 delivery_state: DeliveryState::Deferred,
             },
-        );
+        )?;
     }
-    Ok((true, false))
+    Ok(true)
 }
 
-/// Run a full dispatch cycle: first dispatch any ready tasks to idle members;
-/// if the task board is empty, trigger the one-shot Lead kickoff when the Lead
-/// is bound and idle.
+/// Mail first. A member who receives a batch does not also get a new task
+/// in the same dispatch cycle. The next idle event resumes the DAG.
 pub fn dispatch_ready_or_kickoff(
     db: &Database,
     transport: &dyn WakeTransport,
     team_id: &str,
-    pty_quiet_ms: u64,
 ) -> Result<DispatchCycleResult, String> {
-    let detail_before = store::get_team_detail(db, team_id)?;
-    let was_active = detail_before.team.status == TeamStatus::Active;
-    let dispatched_tasks = try_auto_dispatch_ready_tasks(db, transport, team_id, pty_quiet_ms)?;
-    if !dispatched_tasks.is_empty() {
-        return Ok(DispatchCycleResult {
-            dispatched_tasks,
-            lead_kicked_off: false,
-            budget_tripped: false,
-        });
-    }
-    let (lead_kicked_off, budget_from_kickoff) =
-        try_kickoff_lead_if_empty(db, transport, team_id, pty_quiet_ms)?;
-    let budget_tripped = budget_from_kickoff
-        || (was_active
-            && store::get_team_detail(db, team_id)
-                .is_ok_and(|after| after.team.status == TeamStatus::WaitingHuman));
-    Ok(DispatchCycleResult {
-        dispatched_tasks,
-        lead_kicked_off,
-        budget_tripped,
-    })
+    dispatch_cycle(db, transport, team_id, true)
 }
 
-/// Attempt to auto-claim and wake idle members for any currently `ready` tasks
-/// while respecting `max_concurrency`, `cost_budget_usd`, `owned_paths` leases,
-/// and approval redlines. Returns IDs of dispatched tasks.
 pub fn try_auto_dispatch_ready_tasks(
     db: &Database,
     transport: &dyn WakeTransport,
     team_id: &str,
-    pty_quiet_ms: u64,
 ) -> Result<Vec<String>, String> {
-    let detail = store::get_team_detail(db, team_id)?;
+    Ok(dispatch_cycle(db, transport, team_id, false)?.dispatched_tasks)
+}
+
+fn dispatch_cycle(
+    db: &Database,
+    transport: &dyn WakeTransport,
+    team_id: &str,
+    on_idle: bool,
+) -> Result<DispatchCycleResult, String> {
+    let mut cycle = DispatchCycleResult::default();
+    let detail = store::dispatch_snapshot(db, team_id, on_idle)?;
     if detail.team.status != TeamStatus::Active {
-        return Ok(Vec::new());
+        return Ok(cycle);
     }
-    if let Some(budget) = detail.team.cost_budget_usd {
-        if detail.team.estimated_cost_usd >= budget {
-            let reason = format!(
-                "团队估算费用（${:.2}）已达软上限（${:.2}），已暂停自动派发",
-                detail.team.estimated_cost_usd, budget
-            );
-            store::update_team_status(db, team_id, TeamStatus::WaitingHuman, Some(&reason))?;
-            return Ok(Vec::new());
-        }
+    if let Some(reason) = detail.team.exhausted_budget() {
+        store::update_team_status(db, team_id, TeamStatus::WaitingHuman, Some(&reason))?;
+        cycle.budget_tripped = true;
+        return Ok(cycle);
     }
-
-    let mut dispatched = Vec::new();
-    let ready_tasks: Vec<TeamTaskRecord> = detail
-        .tasks
-        .into_iter()
-        .filter(|t| t.status == TaskStatus::Ready && t.claimed_by_member_id.is_none())
-        .collect();
-    if ready_tasks.is_empty() {
-        return Ok(dispatched);
-    }
-
     let mut used_members = std::collections::HashSet::new();
-
-    for task in ready_tasks {
-        let candidate = if let Some(assigned_id) = task.assigned_member_id.as_deref() {
-            detail
-                .members
-                .iter()
-                .find(|m| {
-                    m.id == assigned_id
-                        && !used_members.contains(&m.id)
-                        && !transport.is_member_waiting_approval(m)
-                        && transport.is_member_idle_for_dispatch(m, pty_quiet_ms)
-                })
-        } else {
-            detail
-                .members
-                .iter()
-                .find(|m| {
-                    !m.is_lead
-                        && !used_members.contains(&m.id)
-                        && !transport.is_member_waiting_approval(m)
-                        && transport.is_member_idle_for_dispatch(m, pty_quiet_ms)
-                })
-                .or_else(|| {
-                    detail.members.iter().find(|m| {
-                        !used_members.contains(&m.id)
-                            && !transport.is_member_waiting_approval(m)
-                            && transport.is_member_idle_for_dispatch(m, pty_quiet_ms)
-                    })
-                })
-        };
-
-        let Some(member) = candidate else {
-            continue;
-        };
-
-        match store::claim_task_atomic(db, team_id, &task.id, &member.id)? {
-            ClaimOutcome::Claimed { contract, .. } => {
-                let prompt = format_task_contract_prompt(member, &contract);
-                let delivery = transport.deliver_wake(member, &prompt, pty_quiet_ms);
-                if matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued) {
-                    let _ = store::record_auto_wake(db, team_id, &member.id, Some(&task.id));
-                } else {
-                    // Persist as deferred handoff message so the member/user can see it in inbox.
-                    let bounded = dag::truncate_utf8(&prompt, dag::MAX_MAILBOX_BODY_BYTES).to_owned();
-                    let _ = store::insert_mailbox(
-                        db,
-                        InsertMailboxParams {
-                            team_id,
-                            from_member_id: None,
-                            to_member_id: Some(&member.id),
-                            task_id: Some(&task.id),
-                            kind: MailboxKind::Handoff,
-                            subject: &format!("待执行任务：{}", contract.title),
-                            body: &bounded,
-                            delivery_state: DeliveryState::Deferred,
-                        },
-                    );
-                }
-                used_members.insert(member.id.clone());
-                dispatched.push(task.id);
+    if on_idle {
+        for member in &detail.members {
+            if !detail.deferred.contains(&member.id) {
+                continue;
             }
-            ClaimOutcome::ConcurrencyLimit { .. }
-            | ClaimOutcome::CircuitBreaker { .. }
-            | ClaimOutcome::TeamNotActive { .. } => break,
-            ClaimOutcome::LeaseConflict { .. } | ClaimOutcome::AlreadyClaimed { .. } => continue,
+            let (delivery, tripped) = deliver_mail(db, transport, member, None, detail.team.max_concurrency)?;
+            if matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued) {
+                cycle.mailbox_wakes += 1;
+                used_members.insert(member.id.clone());
+            }
+            if tripped {
+                cycle.budget_tripped = true;
+                return Ok(cycle);
+            }
+        }
+        if detail.board_empty && !detail.members.iter().any(|m| m.is_lead && used_members.contains(&m.id)) {
+            cycle.lead_kicked_off = try_kickoff_lead_if_empty(db, transport, &detail)?;
         }
     }
+    if !detail.has_ready {
+        return Ok(cycle);
+    }
 
-    Ok(dispatched)
+    // Try other idle members when an unassigned task collides with a lease
+    // in the first member's worktree. Keep the Lead as the last resort.
+    let mut members: Vec<_> = detail.members.iter()
+        .filter(|m| !used_members.contains(&m.id) && !transport.is_member_waiting_approval(m)
+            && transport.is_member_idle_for_dispatch(m))
+        .collect();
+    members.sort_by_key(|member| member.is_lead);
+    if members.is_empty() {
+        return Ok(cycle);
+    }
+    let mut leases = store::LeaseIndex::load(db, team_id)?;
+    let mut after = None;
+    while !members.is_empty() {
+        let idle = members.iter().map(|member| member.id.as_str()).collect::<Vec<_>>();
+        let mut page = store::dispatch_candidates(db, team_id, &idle, after.as_ref())?;
+        'tasks: for task in &page {
+            let paths = if leases.is_empty() || task.paths_json == "[]" {
+                Vec::new()
+            } else {
+                store::decode_owned_paths(&task.paths_json)?
+            };
+            for index in 0..members.len() {
+                let member = members[index];
+                if task.assigned_member_id.as_ref().is_some_and(|id| id != &member.id)
+                    || task.reviewer_id.as_ref() == Some(&member.id) {
+                    continue;
+                }
+                if !paths.is_empty() && leases.first(
+                    &store::effective_member_worktree(&detail.team, member), &task.id, &paths,
+                ).is_some() {
+                    continue;
+                }
+                let permit = match TurnPermit::acquire(team_id, &member.id, detail.team.max_concurrency) {
+                    Ok(permit) => permit,
+                    Err(Unavailable::Full) => return Ok(cycle),
+                    Err(Unavailable::MemberBusy) => continue,
+                };
+                match store::claim_for_dispatch(db, &task.id, member)? {
+                    ClaimOutcome::Claimed { contract, leases: acquired, .. } => {
+                        leases.extend(acquired);
+                        let prompt = format_task_contract_prompt(member, &contract);
+                        let delivery = transport.deliver_wake(member, &prompt, permit);
+                        let delivered = matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued);
+                        cycle.budget_tripped = store::finish_wake(db, member, Some(&task.id), delivered.then_some(prompt.len()))?;
+                        if !delivered {
+                            // Persist as deferred handoff message so the member/user can see it in inbox.
+                            let bounded = dag::truncate_utf8(&prompt, dag::MAX_MAILBOX_BODY_BYTES).to_owned();
+                            store::insert_mailbox(
+                                db,
+                                InsertMailboxParams {
+                                    team_id,
+                                    from_member_id: None,
+                                    to_member_id: Some(&member.id),
+                                    task_id: Some(&task.id),
+                                    kind: MailboxKind::Handoff,
+                                    subject: &format!("待执行任务：{}", contract.title),
+                                    body: &bounded,
+                                    delivery_state: DeliveryState::Deferred,
+                                },
+                            )?;
+                        }
+                        members.remove(index);
+                        cycle.dispatched_tasks.push(task.id.clone());
+                        if cycle.budget_tripped || members.is_empty() {
+                            return Ok(cycle);
+                        }
+                        continue 'tasks;
+                    }
+                    ClaimOutcome::CircuitBreaker { .. } => {
+                        cycle.budget_tripped = true;
+                        return Ok(cycle);
+                    }
+                    ClaimOutcome::ConcurrencyLimit { .. }
+                    | ClaimOutcome::TeamNotActive { .. } => return Ok(cycle),
+                    ClaimOutcome::LeaseConflict { .. } | ClaimOutcome::AlreadyClaimed { .. } => continue,
+                }
+            }
+        }
+
+        if page.len() < store::DISPATCH_PAGE_SIZE {
+            break;
+        }
+        after = page.pop();
+    }
+    Ok(cycle)
 }

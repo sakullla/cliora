@@ -459,6 +459,8 @@ fn save(
             id: id.into(),
             text: text.into(),
             baseline: baseline.into(),
+            expected_exists: Some(confirm || !baseline.is_empty()),
+            copy_source: None,
             confirm_external: confirm,
         },
     )
@@ -614,6 +616,58 @@ fn account_json(db: &Database, id: &str) -> String {
         .map_err(|error| error.to_string())
     })
     .unwrap()
+}
+
+#[test]
+fn copying_a_memory_validates_both_adapter_paths_and_never_edits_the_source() {
+    let harness = harness();
+    let source = memory_target(WRITABLE.id, Scope::Global, None, None);
+    let target = memory_target(OTHER.id, Scope::Global, None, None);
+    let original = save(&harness, source.clone(), "note", "original", "", false).unwrap();
+    let mut request = MemorySave {
+        target,
+        id: "note".into(),
+        text: "edited copy".into(),
+        baseline: String::new(),
+        expected_exists: Some(false),
+        copy_source: Some(MemoryReadRequest { target: source.clone(), id: "note".into() }),
+        confirm_external: false,
+    };
+    let copy = |request: &MemorySave| {
+        save_memory(&harness.db, &harness.store, &harness.registry, &harness.home, request)
+    };
+    let saved = copy(&request).unwrap();
+    assert_ne!(original.path, saved.path);
+    assert_eq!(fs::read_to_string(saved.path).unwrap(), "edited copy");
+    request.target = source;
+    request.expected_exists = Some(true);
+    request.baseline = "original".into();
+    request.confirm_external = true;
+    assert!(copy(&request).is_err());
+    assert_eq!(fs::read_to_string(original.path).unwrap(), "original");
+}
+
+#[test]
+fn confirmed_memory_write_is_bound_to_the_preview_even_after_delete_or_recreation() {
+    let harness = harness();
+    let target = memory_target(WRITABLE.id, Scope::Global, None, None);
+    let inspect = |id| read_memory_if_present(
+        &harness.db, &harness.registry, &harness.home, &target, id,
+    );
+    assert!(inspect("note").unwrap().is_none());
+    assert!(inspect("../invalid").is_err());
+    let saved = save(&harness, target.clone(), "note", "", "", false).unwrap();
+    assert_eq!(inspect("note").unwrap().unwrap().text, "");
+    assert!(save(&harness, target.clone(), "note", "new", "", false).is_err());
+    fs::write(&saved.path, "unseen update").unwrap();
+    assert!(save(&harness, target.clone(), "note", "new", "", true).is_err());
+    assert_eq!(fs::read_to_string(&saved.path).unwrap(), "unseen update");
+    save(&harness, target.clone(), "note", "new", "unseen update", true).unwrap();
+    fs::remove_file(&saved.path).unwrap();
+    assert!(save(&harness, target.clone(), "note", "redo", "new", true).is_err());
+    assert!(!Path::new(&saved.path).exists());
+    fs::write(&saved.path, [0xff]).unwrap();
+    assert!(inspect("note").is_err());
 }
 
 #[test]

@@ -563,6 +563,7 @@ export default {
     emptyFailed: 'Some sources could not be read; refresh after fixing them to see their entries.',
   },
   paletteSwitch: {
+    pending: 'A configuration switch for {{tool}} is already in progress.',
     group: 'Switch Configuration',
     label: 'Switch config · {{tool}} → {{profile}}',
     hintApply: 'Apply now',

@@ -1529,6 +1529,12 @@ pub(crate) fn zip_files(bytes: Vec<u8>) -> Result<BTreeMap<String, Vec<u8>>, Str
     let mut total = 0_usize;
     for index in 0..archive.len() {
         let mut item = archive.by_index(index).map_err(|error| error.to_string())?;
+        let name = item.name().map_err(|_| "ZIP 文件名无法识别")?;
+        if name.contains(['\\', ':']) || name.split('/').any(|part| part == "..")
+            || name.chars().any(char::is_control)
+        {
+            return Err("ZIP 包含越界路径".into());
+        }
         let path = item.enclosed_name().ok_or("ZIP 包含越界路径")?;
         let relative = path
             .components()
@@ -1676,26 +1682,21 @@ pub fn list(db: &Database) -> Result<Vec<SkillPackage>, String> {
 
 pub(crate) fn update_last_checked(
     db: &Database,
-    id: &str,
+    package: &SkillPackage,
     checked_at: u64,
     etag: Option<&str>,
 ) -> Result<(), String> {
     db.with_connection(|conn| {
-        if let Some(etag) = etag {
-            conn.execute(
-                "UPDATE skill_packages SET last_checked_at = ?2, upstream_etag = ?3 WHERE id = ?1",
-                params![id, checked_at as i64, etag],
-            )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-        } else {
-            conn.execute(
-                "UPDATE skill_packages SET last_checked_at = ?2 WHERE id = ?1",
-                params![id, checked_at as i64],
-            )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-        }
+        let changed = conn.execute(
+            "UPDATE skill_packages
+                SET last_checked_at = MAX(COALESCE(last_checked_at, 0), ?2), upstream_etag = COALESCE(?3, upstream_etag)
+              WHERE id = ?1 AND digest = ?4 AND source = ?5 AND source_kind = ?6
+                AND upstream_repo IS ?7 AND upstream_ref IS ?8 AND upstream_subpath IS ?9
+                AND upstream_etag IS ?10",
+            params![package.id, checked_at as i64, etag, package.digest, package.source, package.source_kind,
+                package.upstream_repo, package.upstream_ref, package.upstream_subpath, package.upstream_etag],
+        ).map_err(|error| error.to_string())?;
+        if changed == 1 { Ok(()) } else { Err("检查期间 Skills 来源或内容已变化，请重新检查".into()) }
     })
 }
 

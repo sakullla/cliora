@@ -1,3 +1,4 @@
+import { needsSecretReview } from './approvalPolicy.ts';
 import type { AcpPermissionOption, AcpPermissionRequest, AcpTimelineItem } from '../../../types/acp';
 
 export type OrdinaryPermissionToolItem = Extract<AcpTimelineItem, { kind: 'tool' }> & {
@@ -75,11 +76,12 @@ export type BatchApprovalRunDeps = {
 export function findOnceAllowOption(options: readonly AcpPermissionOption[]): AcpPermissionOption | null {
   let match: AcpPermissionOption | null = null;
   for (const option of options) {
-    if (option.kind !== 'allow_once' || !option.optionId) continue;
+    if (option.kind !== 'allow_once') continue;
+    if (!option.optionId?.trim()) return null;
     if (match) return null;
     match = option;
   }
-  return match;
+  return match && options.some((other) => other !== match && other.optionId === match.optionId) ? null : match;
 }
 
 /**
@@ -90,11 +92,12 @@ export function findOnceAllowOption(options: readonly AcpPermissionOption[]): Ac
 export function findOnceRejectOption(options: readonly AcpPermissionOption[]): AcpPermissionOption | null {
   let match: AcpPermissionOption | null = null;
   for (const option of options) {
-    if (option.kind !== 'reject_once' || !option.optionId) continue;
+    if (option.kind !== 'reject_once') continue;
+    if (!option.optionId?.trim()) return null;
     if (match) return null;
     match = option;
   }
-  return match;
+  return match && options.some((other) => other !== match && other.optionId === match.optionId) ? null : match;
 }
 
 /**
@@ -108,6 +111,7 @@ export function isOrdinaryPermissionItem(item: AcpTimelineItem): item is Ordinar
     && Boolean(item.permission)
     && !item.permission?.userQuestion
     && Boolean(item.permission?.requestId)
+    && !needsSecretReview(item)
   );
 }
 

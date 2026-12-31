@@ -14,21 +14,21 @@ import type { AccountCapability, AccountImpact, AccountReapplyRequest, AuthAccou
 import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequest, PluginSnapshot, PluginResult, PluginContents, PluginFile } from '../types/resources';
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
-import type { AcpDependencyChangedEvent, AcpDependencyProbe, AdapterCatalog, ApplyComparison, ApplyOutcome, BatchConnectionCheckResult, CliMaintenanceAction, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, DoctorReport, InstalledToolScanItem, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
+import type { AcpDependencyChangedEvent, AcpDependencyProbe, AdapterCatalog, ApplyComparison, ApplyOutcome, BatchConnectionCheckResult, CliMaintenanceAction, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, DoctorReport, InstalledToolScanItem, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, ProfileChoice, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { CompanionTerminalSnapshot, GitRootInfo, InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCleanupReport, WorktreeCleanupTarget, WorktreeCopyFiles, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
 import type { AcpAccessKind, AcpAttachment, AcpCustomAgent, AcpCustomAgentSummary, AcpDraftAttachment, AcpPermissionProfile, AcpPermissionRule, AcpProtocolPreference, AcpRegistryEntry, AcpRegistryFetchResult, AcpRegistrySource, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSideQuestionResult, AcpSubagentHistory, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, CustomAgentHandshakeResult, CustomAgentLaunchOptions, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot, GitHunkActionResult } from '../types/acp';
 import type { AcpCatalogSelector, AcpConfigCatalog } from '../features/sessions/acp/acpConfigCatalog';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
-import type { GitHubSkillDiscovery, McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpProbeResult, McpProbeTarget, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, PublicSkillSearchResult, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, SkillUpdateCheck, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
+import type { GitHubSkillDiscovery, SelectedSkill, SkillImportOutcome, McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpProbeResult, McpProbeTarget, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, PublicSkillSearchResult, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, SkillUpdateCheck, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
 import type { BatchExportResult, FtsBackfillProgress, HistoryDetail, HistoryFilter, HistoryPrice, HistorySearchPreview, HistorySession, RemoteHistorySnapshot, ScanStatus, UsageReport } from '../types/history';
 import { markOnboardingLaunched } from './onboarding';
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, QuotaAlert, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
 import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt, SshConfigImportPreview, SshConfigImportResult, SshConfigImportSelection } from '../types/remote';
-import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, SendMessageResult, TeamCreateTasksResult, TeamDetail, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamTaskInput } from '../types/team';
-import type { WorkbenchCompareGroupRecord, WorkbenchLegacyMetaMigration, WorkbenchMetaMigrationResult, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../types/workbenchMeta';
+import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, SendMessageResult, TeamBoard, TeamBoardQuery, TeamTaskChoices, TeamUpdate, TeamCreateTasksResult, TeamDetail, TeamLimits, TeamMailboxNotice, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamTaskInput } from '../types/team';
+import type { WorkbenchCompareGroupRecord, WorkbenchEdit, WorkbenchMetaSnapshot, WorkbenchLegacyMetaMigration, WorkbenchMetaMigrationResult, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../types/workbenchMeta';
 import type { AcpWorktreeChangedEvent, DevicePermission, IssuedPairingTicket, MobileRemoteChangedEvent, MobileRemoteConfigUpdate, MobileDiagnosticStage, MobileRemoteDiagnosis, MobileRemoteStatus, NotifyChannelDraft, NotifyChannelRecord, NotifyDeliveryResult, PairedDeviceRecord, PtyGridState, RemoteAuditEntry } from '../types/mobileRemote';
 import type { GitCommitDraft, GitCommitRequest, GitCommitResult, GitCreatePrRequest, GitCreatePrResult, GitDeliveryStatus, GitMergeWorktreeRequest, GitMergeWorktreeResult, GitPushRequest, GitPushResult } from '../types/gitDelivery';
 import type { WorkspaceFileContent, WorkspaceTreeListing } from '../types/workspaceFiles';
@@ -164,8 +164,8 @@ function setRemoteHostResult(
     ? {
         status: result,
         rttMs: meta && 'rttMs' in meta ? (meta.rttMs ?? null) : (result === 'ok' ? (prevHealth?.rttMs ?? null) : null),
-        stage: meta && 'stage' in meta ? (meta.stage ?? null) : (prevHealth?.stage ?? null),
-        detail: meta && 'detail' in meta ? (meta.detail ?? null) : (prevHealth?.detail ?? null),
+        stage: meta && 'stage' in meta ? (meta.stage ?? null) : (result === prevResult ? prevHealth?.stage ?? null : null),
+        detail: meta && 'detail' in meta ? (meta.detail ?? null) : (result === prevResult ? prevHealth?.detail ?? null : null),
         probedAt: Date.now(),
       }
     : null;
@@ -174,7 +174,7 @@ function setRemoteHostResult(
     || (prevHealth?.rttMs ?? null) !== (nextHealth?.rttMs ?? null)
     || (prevHealth?.stage ?? null) !== (nextHealth?.stage ?? null)
     || (prevHealth?.detail ?? null) !== (nextHealth?.detail ?? null);
-  if (prevResult === result && !healthChanged) return;
+  if (prevResult === result && !healthChanged && !meta) return;
   const next = new Map(remoteHostResults);
   const nextMap = new Map(remoteHostHealthMap);
   if (result && nextHealth) {
@@ -188,6 +188,41 @@ function setRemoteHostResult(
   remoteHostHealthMap = nextMap;
   for (const listener of remoteHostResultListeners) listener();
 }
+// The settings page and host switcher can ask about the same host at
+// once. Share only the live request for the same saved connection.
+const pendingHealth = new Map<string, Promise<RemoteProbe | null>>();
+function probeRemoteTargetHealth(targetId: string): Promise<RemoteProbe | null> {
+  const pending = pendingHealth.get(targetId);
+  if (pending) return pending;
+  const targetRevision = remoteRevisions.get(targetId);
+  const current = () => remoteRevisions.get(targetId) === targetRevision && pendingHealth.get(targetId) === request;
+  const request: Promise<RemoteProbe | null> = command<RemoteProbe>('probe_remote_target_health', { targetId, targetRevision })
+    .then((probe) => {
+      if (!current() || !probe || typeof probe.reachable !== 'boolean' || (probe.targetId && probe.targetId !== targetId)) return null;
+      const connected = probe.reachable || probe.stage === 'remote_path';
+      if (connected || hostUnreachable.has(probe.stage)) {
+        setRemoteHostResult(targetId, connected ? 'ok' : 'failed', {
+          rttMs: typeof probe.rttMs === 'number' ? probe.rttMs : null,
+          stage: probe.stage ?? null,
+          detail: probe.detail ?? null,
+        });
+      }
+      return probe;
+    }, (error) => {
+      if (!current()) return null;
+      const err = error as { remote?: { reason?: string; stage?: string; message?: string } } | null;
+      const stage = err?.remote?.reason || err?.remote?.stage;
+      if (stage && hostUnreachable.has(stage)) {
+        setRemoteHostResult(targetId, 'failed', { rttMs: null, stage, detail: err?.remote?.message ?? null });
+      }
+      throw error;
+    }).finally(() => {
+      if (pendingHealth.get(targetId) === request) pendingHealth.delete(targetId);
+    });
+  pendingHealth.set(targetId, request);
+  return request;
+}
+
 function remoteTransport<T>(name: string, args: Record<string, unknown>): Promise<T> {
   const result = command<T>(name, args);
   const operation = args.operation as { targetId?: string; targetRevision?: number | null } | undefined;
@@ -290,6 +325,7 @@ function rememberRemoteTarget(target: RemoteTarget, authenticationMayHaveChanged
     rememberRemoteHostPlatform(target.id, { pathStyle: 'windows' });
   }
   remoteOperations.invalidate(target.id);
+  pendingHealth.delete(target.id);
   setRemoteHostResult(target.id, null);
   notifyRemoteIdentity();
   return target;
@@ -454,29 +490,30 @@ async function remoteTargetIdForProject(projectId: string): Promise<string> {
 
 // Share only overlapping reads. Settled workspace data is always read again so
 // external configuration edits and account bindings remain visible.
+const installationScans = new Map<boolean, Promise<InstalledToolScanItem[]>>();
+const doctorReads = new Map<string, Promise<DoctorReport>>();
+
+function sharedRead<K, V>(reads: Map<K, Promise<V>>, key: K, start: () => Promise<V>) {
+  const existing = reads.get(key);
+  if (existing) return existing;
+  const request = start().finally(() => { if (reads.get(key) === request) reads.delete(key); });
+  reads.set(key, request);
+  return request;
+}
+
 const workspaceReads = new Map<string, Promise<RegisteredToolWorkspace>>();
 const contextReads = new Map<string, Promise<RegisteredToolContext>>();
 function readToolContext(toolId: string, scope: Scope, projectPath?: string, fresh = false) {
   const args = { toolId, scope, projectPath: projectPath || null };
   if (fresh) return command<RegisteredToolContext>('get_registered_tool_context', args);
   const key = JSON.stringify(args);
-  const existing = contextReads.get(key);
-  if (existing) return existing;
-  const request = command<RegisteredToolContext>('get_registered_tool_context', args)
-    .finally(() => { if (contextReads.get(key) === request) contextReads.delete(key); });
-  contextReads.set(key, request);
-  return request;
+  return sharedRead(contextReads, key, () => command<RegisteredToolContext>('get_registered_tool_context', args));
 }
 function readWorkspace(toolId: string, scope: Scope, projectPath?: string, summary = false, fresh = false) {
   const args = { toolId, scope, projectPath: projectPath || null, summary, fresh };
   if (fresh) return command<RegisteredToolWorkspace>('get_registered_tool_workspace', args);
   const key = JSON.stringify(args);
-  const existing = workspaceReads.get(key);
-  if (existing) return existing;
-  const request = command<RegisteredToolWorkspace>('get_registered_tool_workspace', args)
-    .finally(() => { if (workspaceReads.get(key) === request) workspaceReads.delete(key); });
-  workspaceReads.set(key, request);
-  return request;
+  return sharedRead(workspaceReads, key, () => command<RegisteredToolWorkspace>('get_registered_tool_workspace', args));
 }
 
 /** Preserve quota-specific stage and retry metadata instead of reducing to ApiError. */
@@ -654,7 +691,8 @@ export const native = {
   listUsageCache: () => usageCommand<UsageCache[]>('list_usage_cache'),
   listUsageSamples: (queryId: string) => usageCommand<UsageSample[]>('list_usage_samples', { queryId }),
   cancelUsageRefresh: (id: string) => usageCommand<void>('cancel_usage_refresh', { id }),
-  refreshUsageQuery: (id: string) => usageCommand<void>('refresh_usage_query', { id }),
+  refreshUsageQuery: (id: string, waitForCompletion = false) =>
+    usageCommand<void>('refresh_usage_query', waitForCompletion ? { id, waitForCompletion } : { id }),
   listUsageQueries: () => usageCommand<UsageQuery[]>('list_usage_queries'),
   createUsageTest: () => usageCommand<string>('create_usage_test'),
   cancelUsageTest: (executionId: string) => usageCommand<void>('cancel_usage_test', { executionId }),
@@ -807,7 +845,7 @@ export const native = {
   },
   /** Which of these hosts have a saved password. Each one is looked up in the credential store, so ask only for hosts on screen. */
   listRemoteSavedPasswords: (targetIds: string[]) => command<string[]>('list_remote_saved_passwords', { targetIds }),
-  deleteRemoteTarget: async (id: string) => { remoteOperations.invalidate(id); await command<void>('delete_remote_target', { id }); remoteRevisions.delete(id); remoteViewIdentities.delete(id); remoteConnectionKeys.delete(id); rememberedRemoteTargets.delete(id); remoteTargetObservations.delete(id); remoteHostPlatforms.delete(id); setRemoteHostResult(id, null); notifyRemoteIdentity(); },
+  deleteRemoteTarget: async (id: string) => { remoteOperations.invalidate(id); await command<void>('delete_remote_target', { id }); pendingHealth.delete(id); remoteRevisions.delete(id); remoteViewIdentities.delete(id); remoteConnectionKeys.delete(id); rememberedRemoteTargets.delete(id); remoteTargetObservations.delete(id); remoteHostPlatforms.delete(id); setRemoteHostResult(id, null); notifyRemoteIdentity(); },
   listLocalRemoteAgents: () => command<LocalRemoteAgentInfo[]>('list_local_remote_agents'),
   importLocalRemoteAgent: (path: string) => command<LocalRemoteAgentInfo>('import_local_remote_agent', { path }),
   listRemoteProjects: (targetId?: string) => command<RemoteProject[]>('list_remote_projects', { targetId: targetId ?? null }),
@@ -831,6 +869,7 @@ export const native = {
   deleteRemoteProject: (id: string) => command<void>('delete_remote_project', { id }),
   testRemoteTarget: (target: RemoteTarget, password?: string | null, options?: RemoteOperationOptions<RemoteProbe>) => {
     const listed = remoteRevisions.has(target.id);
+    if (remoteRevisions.get(target.id) === target.updatedAt) pendingHealth.delete(target.id);
     return remoteCommand<RemoteProbe>('test_remote_target', { target, password: password || null }, 'read', options).then(probe => {
       const targetId = probe.targetId || target.id;
       // A saved host can be probed before its first listing. An editor draft
@@ -1072,6 +1111,7 @@ export const native = {
   startWindowDragging: () => command<void>('window_start_dragging'),
   listCliAdapters: () => afterPending(PREFERENCES, () => command<AdapterCatalog>('list_cli_adapters')),
   setRegisteredManagedTools: (managedIds: string[]) => inOrder(PREFERENCES, () => command<AdapterCatalog>('set_registered_managed_tools', { managedIds })),
+  listProfileChoices: () => afterPending(PREFERENCES, () => command<ProfileChoice[]>('list_profile_choices')),
   getRegisteredToolWorkspace: readWorkspace,
   getRegisteredToolContext: readToolContext,
   setRegisteredCustomCliPath: (toolId: string, path: string | null) => command<void>('set_registered_custom_cli_path', { toolId, path }),
@@ -1131,6 +1171,8 @@ export const native = {
   readMemories: (requests: MemoryReadRequest[]) => command<MemoryReadResult[]>('read_memories', { requests }),
   setMemorySwitchGroup: (toolId: string, groupId: string, enabled: boolean) => command<void>('set_memory_switch_group', { toolId, groupId, enabled }),
   readMemory: (target: MemoryTarget, id: string) => command<MemoryDocument>('read_memory', { target, id }),
+  inspectMemoryDestination: (target: MemoryTarget, id: string) =>
+    command<MemoryDocument | null>('read_memory', { target, id, missingOk: true }),
   saveMemory: (request: MemorySave) => command<MemoryDocument>('save_memory', { request }),
   deleteMemory: (request: MemoryDelete) => command<void>('delete_memory', { request }),
   setMemoryEnabled: (request: MemoryEnable) => command<MemoryList>('set_memory_enabled', { request }),
@@ -1143,16 +1185,22 @@ export const native = {
     command<void>('cancel_batch_connection_check', { batchId }),
   /** Read-only cross-CLI or single-CLI environment Doctor diagnostics (R5). */
   runDoctor: (toolId: string | null = null, projectPath: string | null = null) =>
-    command<DoctorReport>('run_doctor', { toolId, projectPath }),
+    sharedRead(doctorReads, JSON.stringify([toolId, projectPath]), () =>
+      command<DoctorReport>('run_doctor', { toolId, projectPath })),
   /** Fast non-intrusive installed CLI & capability scan for onboarding and settings (R5). */
   scanInstalledToolsFast: (probeVersions = true) =>
-    command<InstalledToolScanItem[]>('scan_installed_tools_fast', { probeVersions }),
+    sharedRead(installationScans, probeVersions, () =>
+      command<InstalledToolScanItem[]>('scan_installed_tools_fast', { probeVersions })),
   /** On-demand runtime MCP liveness & tools probe (10s timeout, process-group isolated) (R6). */
   probeMcpServer: (target: McpProbeTarget) =>
     command<McpProbeResult>('probe_mcp_server', { target }),
   /** Remote Skill discovery, GitHub import, public directory search, and upstream updates (R7). */
   inspectGithubSkills: (source: string) =>
     command<GitHubSkillDiscovery>('inspect_github_skills', { source }),
+  previewGithubSelection: (source: string, subpaths: string[]) =>
+    command<SkillImportPreview[]>('preview_github_selection', { source, subpaths }),
+  importGithubSelection: (source: string, selections: SelectedSkill[]) =>
+    command<SkillImportOutcome[]>('import_github_selection', { source, selections }),
   previewGithubSkill: (source: string, subpath: string | null = null, sourceKind: string | null = null) =>
     command<SkillImportPreview>('preview_github_skill', { source, subpath, sourceKind }),
   importGithubSkill: (
@@ -1178,7 +1226,7 @@ export const native = {
   applySkillUpdate: (packageId: string, expectedNew: string, expectedExisting: string) =>
     command<SkillPackage>('apply_skill_update', { packageId, expectedNew, expectedExisting }),
   /** Evaluate current deduplicated quota & budget alerts across all configured queries (R8). */
-  listQuotaAlerts: () => command<QuotaAlert[]>('list_quota_alerts'),
+  listQuotaAlerts: (includeBudgets = true) => command<QuotaAlert[]>('list_quota_alerts', { includeBudgets }),
   /** History FTS5 incremental backfill control & multi-session batch export (R11). */
   startHistoryFtsBackfill: () => command<FtsBackfillProgress>('start_history_fts_backfill'),
   getHistoryFtsBackfillProgress: () => command<FtsBackfillProgress>('get_history_fts_backfill_progress'),
@@ -1188,38 +1236,13 @@ export const native = {
   /** Read-only ~/.ssh/config import preview, batch import, and host RTT health probe (R12). */
   previewSshConfigImport: (path: string | null = null) =>
     command<SshConfigImportPreview>('preview_ssh_config_import', { path }),
-  importSshConfigHosts: (selections: SshConfigImportSelection[], path: string | null = null) =>
-    command<SshConfigImportResult>('import_ssh_config_hosts', { path, selections }).then((result) => {
-      if (result.imported.length > 0) void native.listRemoteTargets().catch(() => {});
+  importSshConfigHosts: (selections: SshConfigImportSelection[], path: string | null, previewRevision: string) =>
+    command<SshConfigImportResult>('import_ssh_config_hosts', { path, selections, previewRevision }).then((result) => {
+      for (const target of result.imported) rememberRemoteTarget(target);
       return result;
     }),
-  probeRemoteTargetHealth: (targetId: string) =>
-    command<RemoteProbe>('probe_remote_target_health', { targetId }).then((probe) => {
-      if (probe && typeof probe === 'object' && !Array.isArray(probe)) {
-        if (probe.reachable || probe.stage === 'remote_path') {
-          setRemoteHostResult(targetId, 'ok', {
-            rttMs: typeof probe.rttMs === 'number' ? probe.rttMs : null,
-            stage: probe.stage ?? null,
-            detail: probe.detail ?? null,
-          });
-        } else if (hostUnreachable.has(probe.stage)) {
-          setRemoteHostResult(targetId, 'failed', {
-            rttMs: typeof probe.rttMs === 'number' ? probe.rttMs : null,
-            stage: probe.stage ?? null,
-            detail: probe.detail ?? null,
-          });
-        }
-      }
-      return probe;
-    }, (error) => {
-      const err = error as { message?: string; remote?: { reason?: string; stage?: string; message?: string } } | null;
-      setRemoteHostResult(targetId, 'failed', {
-        rttMs: null,
-        stage: err?.remote?.reason || err?.remote?.stage || 'unreachable',
-        detail: err?.remote?.message || err?.message || null,
-      });
-      throw error;
-    }),
+  probeRemoteTargetHealth,
+
 };
 
 /**
@@ -1531,6 +1554,9 @@ export const mobileRemote = {
 /** Autonomous Cross-CLI Agent Team backend orchestration API (R1 / R2). */
 export const agentTeam = {
   list: () => command<TeamRecord[]>('team_list'),
+  getBoard: (teamId: string, query: TeamBoardQuery) => command<TeamBoard>('team_get_board', { teamId, query }),
+  taskChoices: (teamId: string, search: string, page: number) =>
+    command<TeamTaskChoices>('team_task_choices', { teamId, search, page }),
   getDetail: (teamId: string) => command<TeamDetail>('team_get_detail', { teamId }),
   create: (input: CreateTeamInput) => command<TeamDetail>('team_create', { input }),
   addMember: (teamId: string, member: CreateTeamMemberInput) =>
@@ -1541,6 +1567,8 @@ export const agentTeam = {
     command<TeamMemberRecord>('team_bind_member_session', { teamId, memberId, sessionId }),
   stopMember: (teamId: string, memberId: string) =>
     command<TeamMemberRecord>('team_stop_member', { teamId, memberId }),
+  updateLimits: (teamId: string, limits: TeamLimits) =>
+    command<TeamRecord>('team_update_limits', { teamId, limits }),
   pause: (teamId: string, reason: string | null = null) =>
     command<TeamRecord>('team_pause', { teamId, reason }),
   resume: (teamId: string) => command<TeamResumeResult>('team_resume', { teamId }),
@@ -1566,8 +1594,11 @@ export const agentTeam = {
       reviewerDecision: options?.reviewerDecision ?? null,
       reviewerNotes: options?.reviewerNotes ?? null,
     }),
-  approveTaskGate: (teamId: string, taskId: string, note: string | null = null) =>
-    command<CompleteTaskResult>('team_approve_task_gate', { teamId, taskId, note }),
+  approveTaskGate: (teamId: string, task: TeamTaskRecord, note: string | null = null) =>
+    command<CompleteTaskResult>('team_approve_task_gate', {
+      teamId, taskId: task.id, note,
+      expected: { startedAt: task.startedAt, gateRetries: task.gateRetries, status: task.status },
+    }),
   retryTask: (teamId: string, taskId: string, reassignMemberId?: string | null) =>
     command<TeamTaskActionResult>('team_retry_task', {
       teamId,
@@ -1591,6 +1622,7 @@ export const agentTeam = {
       toMemberId?: string | null;
       taskId?: string | null;
       kind?: MailboxKind | null;
+      inboxOnly?: boolean;
     },
   ) =>
     command<SendMessageResult>('team_send_message', {
@@ -1599,6 +1631,7 @@ export const agentTeam = {
       toMemberId: options?.toMemberId ?? null,
       taskId: options?.taskId ?? null,
       kind: options?.kind ?? null,
+      inboxOnly: options?.inboxOnly ?? false,
       subject,
       body,
     }),
@@ -1614,6 +1647,8 @@ export const agentTeam = {
 
 /** Local-only SQLite persistence for Compare groups and workbench session organization/lineage (R2 / R3). */
 export const workbenchMeta = {
+  read: () => command<WorkbenchMetaSnapshot>('read_workbench_meta'),
+  apply: (edits: WorkbenchEdit[]) => command<void>('apply_workbench_edits', { edits }),
   listCompareGroups: () =>
     command<WorkbenchCompareGroupRecord[]>('list_workbench_compare_groups'),
   saveCompareGroup: (group: WorkbenchCompareGroupRecord) =>
@@ -1631,20 +1666,20 @@ export const workbenchMeta = {
 };
 
 /** Subscribe to Agent Team state changes emitted by the local coordinator. */
-export async function onTeamUpdated(listener: (payload: { teamId: string }) => void): Promise<() => void> {
+export async function onTeamUpdated(listener: (payload: TeamUpdate) => void): Promise<() => void> {
   if (!isTauri()) return () => {};
   const { listen } = await import('@tauri-apps/api/event');
-  const dispose = await listen<{ teamId: string }>(TEAM_UPDATED_EVENT, (event) => {
+  const dispose = await listen<TeamUpdate>(TEAM_UPDATED_EVENT, (event) => {
     if (event.payload && typeof event.payload.teamId === 'string') listener(event.payload);
   });
   return () => { dispose(); };
 }
 
-/** Subscribe to real-time Agent Team mailbox messages. */
-export async function onTeamMailbox(listener: (record: TeamMailboxRecord) => void): Promise<() => void> {
+/** A mailbox change carries routing metadata only. Read text from the requested page. */
+export async function onTeamMailbox(listener: (record: TeamMailboxNotice) => void): Promise<() => void> {
   if (!isTauri()) return () => {};
   const { listen } = await import('@tauri-apps/api/event');
-  const dispose = await listen<TeamMailboxRecord>(TEAM_MAILBOX_EVENT, (event) => {
+  const dispose = await listen<TeamMailboxNotice>(TEAM_MAILBOX_EVENT, (event) => {
     if (event.payload && typeof event.payload.id === 'string') listener(event.payload);
   });
   return () => { dispose(); };

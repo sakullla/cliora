@@ -69,7 +69,7 @@ import type { HistorySession } from './types/history';
 import type { Project, TrayRepairTarget, TwiglaneFeedbackPreview, TwiglaneReviewSignal, WorkbenchSession } from './types/launch';
 import type { LaunchMode } from './types/launch';
 import type { LibraryTitle, LibraryKind } from './types/library';
-import type { AdapterCatalog, AdapterDescriptor, ApplyComparison } from './types/native';
+import type { AdapterCatalog, AdapterDescriptor, ApplyComparison, ProfileChoice } from './types/native';
 import type { RemoteTarget } from './types/remote';
 import type { MobileRemoteStatus } from './types/mobileRemote';
 import type { QuotaAlert } from './types/usage';
@@ -322,7 +322,8 @@ export default function App() {
   const [paletteLiveSessions, setPaletteLiveSessions] = useState<WorkbenchSession[]>([]);
   const [paletteSessions, setPaletteSessions] = useState<HistorySession[]>([]);
   const [paletteLibrary, setPaletteLibrary] = useState<Array<{ item: LibraryTitle; searchOnly: boolean }>>([]);
-  const [paletteProfiles, setPaletteProfiles] = useState<Array<{ toolId: string; toolName: string; profileId: string; profileName: string; active: boolean; model: string }>>([]);
+  const [paletteProfiles, setPaletteProfiles] = useState<Array<ProfileChoice & { toolName: string }>>([]);
+  const pendingProfileSwitches = useRef(new Set<string>());
   const [paletteSourceFailed, setPaletteSourceFailed] = useState(false);
   const [paletteReload, setPaletteReload] = useState(0);
   const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
@@ -516,27 +517,18 @@ export default function App() {
         });
       }).catch(markFailed);
     }
-    // Named profiles of enabled local CLIs for Cmd+K quick configuration switch (R4).
-    const enabledTools = (catalog?.registered ?? []).filter((toolItem) => (catalog?.managedIds ?? []).includes(toolItem.id));
-    if (remoteTargetId === 'local' && enabledTools.length > 0) {
-      void Promise.allSettled(
-        enabledTools.map(async (toolItem) => {
-          const ws = await native.getRegisteredToolWorkspace(toolItem.id, 'global', undefined, true);
-          const activeId = ws.binding?.profileId ?? null;
-          return (ws.profiles ?? []).map((profile) => ({
-            toolId: toolItem.id,
-            toolName: toolItem.name,
-            profileId: profile.id,
-            profileName: profile.name,
-            active: activeId === profile.id,
-            model: ws.profileModelSummaries?.[profile.id]?.model ?? profile.connection?.model ?? '',
-          }));
-        }),
-      ).then((settled) => {
-        if (!live) return;
-        const rows = settled.flatMap((entry) => (entry.status === 'fulfilled' ? entry.value : []));
-        setPaletteProfiles(rows);
-      });
+    // Read only saved profile metadata. Opening the palette should never probe a CLI.
+    setPaletteProfiles([]);
+    if (remoteTargetId === 'local' && catalog?.managedIds.length) {
+      const enabled = new Set(catalog.managedIds);
+      const names = new Map(catalog.registered.filter(tool => enabled.has(tool.id)).map(tool => [tool.id, tool.name]));
+      void native.listProfileChoices().then(rows => {
+        if (!live || !Array.isArray(rows)) return;
+        setPaletteProfiles(rows.flatMap(row => {
+          const toolName = names.get(row.toolId);
+          return toolName ? [{ ...row, toolName }] : [];
+        }));
+      }).catch(markFailed);
     }
     return () => { live = false; };
   }, [paletteOpen, paletteReload, remoteTargetId, catalog]);
@@ -1268,13 +1260,14 @@ export default function App() {
   }
 
   async function batchEnableManagedTools(ids: string[]) {
-    if (!nativeAvailable || busy || !ids.length) return;
+    if (!nativeAvailable || busy || !ids.length) throw new Error(t('settings.managed.failed'));
     const next = [...new Set([...managed, ...ids])];
     ++preferenceEdits.current.managed;
     setBusy(true);
     setError(null);
     try {
       const saved = await native.setRegisteredManagedTools(next);
+      if (!ids.every(id => saved.managedIds.includes(id))) throw new Error(t('settings.managed.failed'));
       pendingCatalog.current = null;
       setCatalog(saved);
     } finally {
@@ -1473,7 +1466,13 @@ export default function App() {
     };
   });
   async function switchPaletteProfile(item: { toolId: string; toolName: string; profileId: string; profileName: string }) {
-    if (!nativeAvailable) return;
+    if (!nativeAvailable || activeHost.current !== 'local') return;
+    const pending = pendingProfileSwitches.current;
+    if (pending.has(item.toolId)) {
+      toasts.showWarning(t('common.paletteSwitch.pending', { tool: item.toolName }));
+      return;
+    }
+    pending.add(item.toolId);
     try {
       const outcome = await native.applyRegisteredNativeProfile(item.toolId, item.profileId, 'global', undefined, false);
       if (outcome.status === 'already_matching') {
@@ -1485,7 +1484,7 @@ export default function App() {
     } catch (err) {
       const apiErr = err as { code?: string; message?: string } | null;
       const code = apiErr?.code ?? '';
-      const message = apiErr?.message ?? '';
+      const message = typeof err === 'string' ? err : apiErr?.message ?? '';
       const isConflict = code === 'native_takeover_required'
         || /conflict|takeover|external|modified|changed|recovery|外部修改|请确认接管|不同的字段值|发生变化|冲突|恢复/i.test(`${code} ${message}`);
       if (isConflict) {
@@ -1495,15 +1494,17 @@ export default function App() {
           if (compared && compared.files.length > 0) comparison = compared;
         } catch { /* ToolWorkspace will retry compareRegisteredApplication on landing */ }
         toasts.showWarning(t('common.paletteSwitch.conflictWarning', { tool: item.toolName, profile: item.profileName }));
-        openTool(item.toolId, { resource: 'config', scope: 'global', compareProfileId: item.profileId, comparison, preserveFeedback: true });
+        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope: 'global', compareProfileId: item.profileId, comparison, preserveFeedback: true });
       } else {
         toasts.showError(t('common.paletteSwitch.failed', { tool: item.toolName, detail: message || t('common.operationFailed') }));
-        openTool(item.toolId, { resource: 'config', scope: 'global', preserveFeedback: true });
+        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope: 'global', preserveFeedback: true });
       }
+    } finally {
+      pending.delete(item.toolId);
     }
   }
 
-  const profileSwitchCommands: CommandItem[] = paletteProfiles.map((item) => ({
+  const profileSwitchCommands: CommandItem[] = remoteTargetId !== 'local' ? [] : paletteProfiles.map((item) => ({
     id: `profile-switch-${item.toolId}-${item.profileId}`,
     group: t('common.paletteSwitch.group'),
     label: t('common.paletteSwitch.label', { tool: item.toolName, profile: item.profileName }),
@@ -1884,6 +1885,7 @@ export default function App() {
             onManageTools: openOnboardingToolSetup,
             onCreateConfig: openOnboardingConfigCreate,
             onClose: closeOnboarding,
+            managed, busy,
             onBatchEnableTools: batchEnableManagedTools,
           } : null}
           onNewSession={canStartSession ? startNewSession : undefined}

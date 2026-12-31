@@ -262,6 +262,19 @@ pub fn save_query(
             config: draft.config,
             credentials: bindings,
         };
+        // Samples are keyed by saved query ID. Keep a rename or a schedule
+        // change, but never join burn-down curves across accounts or sources.
+        if old.as_ref().is_some_and(|previous| {
+            previous.config.identity != query.config.identity
+                || previous.config.program != query.config.program
+                || previous.config.parameters != query.config.parameters
+                || previous.config.targets != query.config.targets
+                || previous.config.site != query.config.site
+                || previous.credentials != query.credentials
+        }) {
+            tx.execute("DELETE FROM usage_samples WHERE query_id=?1", [&query.id])
+                .map_err(|_| UsageError::storage())?;
+        }
         let data = serde_json::to_string(&query).map_err(|_| UsageError::storage())?;
         tx.execute("INSERT INTO usage_queries (id, version, generation, data) VALUES (?1, ?2, ?3, ?4)
             ON CONFLICT(id) DO UPDATE SET version=excluded.version, generation=excluded.generation, data=excluded.data",

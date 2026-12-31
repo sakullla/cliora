@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Badge, Button, IconButton } from '../../components/ui';
-import { native, nativeAvailable, onQuotaAlert, onUsageUpdated } from '../../lib/native';
+import { native, nativeAvailable } from '../../lib/native';
 import type { AdapterDescriptor } from '../../types/native';
-import type { QuotaAlert, UsageCache, UsageMetric, UsageQuery, UsageSample } from '../../types/usage';
+import type { UsageCache, UsageMetric, UsageQuery, UsageSample } from '../../types/usage';
 import { depletionBeforeReset } from './UsageBurnDown';
-import { quotaPreview, usageLevel, usagePercent, usageReading, usageResetShort } from './usageDisplay';
+import { mapSettled } from '../../lib/mapSettled';
+import { useOverviewSamples, useQuotaFeed } from './useQuotaFeed';
+import { quotaReadingStale, quotaPreview, usageLevel, usagePercent, usageReading, usageResetShort } from './usageDisplay';
 import styles from './QuotaOverview.module.css';
 
 export type QuotaOverviewState = {
@@ -36,6 +38,7 @@ function queryTitle(query: UsageQuery, toolsById: Map<string, AdapterDescriptor>
  */
 export function QuotaOverview({
   quota,
+  active = true,
   tools = [],
   collapsible = false,
   defaultExpanded = false,
@@ -43,6 +46,7 @@ export function QuotaOverview({
   onSelectTool,
 }: {
   quota?: QuotaOverviewState;
+  active?: boolean;
   tools?: AdapterDescriptor[];
   collapsible?: boolean;
   defaultExpanded?: boolean;
@@ -50,10 +54,10 @@ export function QuotaOverview({
   onSelectTool?: (toolId: string) => void;
 }) {
   const { t } = useTranslation();
-  const [ownQueries, setOwnQueries] = useState<UsageQuery[]>([]);
-  const [ownCache, setOwnCache] = useState<UsageCache[]>([]);
-  const [ownSamples, setOwnSamples] = useState<Record<string, UsageSample[]>>({});
-  const [alerts, setAlerts] = useState<QuotaAlert[]>([]);
+  const feed = useQuotaFeed(active, quota?.reload);
+  const { alerts } = feed;
+  const queries = quota?.queries ?? feed.queries;
+  const cache = quota?.cache ?? feed.cache;
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() => new Set());
   const [expanded, setExpanded] = useState(!collapsible || defaultExpanded || expandSignal > 0);
   const [refreshingAll, setRefreshingAll] = useState(false);
@@ -63,123 +67,21 @@ export function QuotaOverview({
     if (expandSignal > 0) setExpanded(true);
   }, [expandSignal]);
 
-  const hasQuota = Boolean(quota);
-  const quotaReloadRef = useRef(quota?.reload);
-  quotaReloadRef.current = quota?.reload;
-  const quotaRefreshRef = useRef(quota?.refresh);
-  quotaRefreshRef.current = quota?.refresh;
-  const mountedRef = useRef(true);
-  const alertReqSeqRef = useRef(0);
+  const ownSamples = useOverviewSamples(active && expanded && !quota, queries, cache);
+  const [failedCount, setFailedCount] = useState(0);
+  const scope = useRef(0);
   useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  const queries = quota ? quota.queries : ownQueries;
-  const cache = quota ? quota.cache : ownCache;
-  const samples = quota ? quota.samples : ownSamples;
-  const cacheSignature = useMemo(
-    () => cache.map((item) => `${item.queryId}:${item.generation}:${item.attemptedAt ?? ''}:${item.authPaused ? '1' : '0'}`).join('|'),
-    [cache],
-  );
-
-  const loadStandalone = useCallback(async () => {
-    if (!nativeAvailable) return;
-    const alertSeq = ++alertReqSeqRef.current;
-    try {
-      const [q, c, alertList] = await Promise.all([
-        hasQuota ? Promise.resolve(null) : native.listUsageQueries(),
-        hasQuota ? Promise.resolve(null) : native.listUsageCache(),
-        native.listQuotaAlerts().catch(() => [] as QuotaAlert[]),
-      ]);
-      if (!mountedRef.current) return;
-      if (Array.isArray(alertList) && alertReqSeqRef.current === alertSeq) setAlerts(alertList);
-      if (!hasQuota && Array.isArray(q) && Array.isArray(c)) {
-        setOwnQueries(q);
-        setOwnCache(c);
-        const sampleEntries = await Promise.all(
-          q.map(async (item) => {
-            try {
-              return [item.id, await native.listUsageSamples(item.id)] as const;
-            } catch {
-              return [item.id, [] as UsageSample[]] as const;
-            }
-          }),
-        );
-        if (!mountedRef.current) return;
-        setOwnSamples(Object.fromEntries(sampleEntries));
-      }
-      setNow(Date.now());
-    } catch {
-      /* Preserve last successful view; never fabricate zero readings. */
-    }
-  }, [hasQuota]);
+    setRefreshingAll(false);
+    setFailedCount(0);
+    return () => { scope.current++; };
+  }, [active]);
 
   useEffect(() => {
-    void loadStandalone();
-  }, [loadStandalone, queries.length, cacheSignature]);
-
-  useEffect(() => {
-    if (!nativeAvailable) return;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    void onUsageUpdated(() => {
-      if (disposed) return;
-      void loadStandalone();
-      if (hasQuota) void quotaReloadRef.current?.(false);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    }).catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-      unlisten = null;
-    };
-  }, [loadStandalone, hasQuota]);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    void onQuotaAlert((alert) => {
-      if (disposed || !mountedRef.current || !alert?.key) return;
-      const reqSeq = ++alertReqSeqRef.current;
-      setAlerts((prev) => {
-        const idx = prev.findIndex((item) => item.key === alert.key);
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = alert;
-          return next;
-        }
-        return [alert, ...prev];
-      });
-      if (nativeAvailable) {
-        void native.listQuotaAlerts().then((list) => {
-          if (disposed || !mountedRef.current || alertReqSeqRef.current !== reqSeq || !Array.isArray(list)) return;
-          setAlerts(list.some((item) => item.key === alert.key) ? list : [alert, ...list]);
-        }).catch(() => {});
-      }
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    }).catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-      unlisten = null;
-    };
-  }, []);
-
-  useEffect(() => {
+    if (!active || !expanded || !queries.length) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [active, expanded, queries.length]);
 
   const enabledQueries = useMemo(() => queries.filter((item) => item.config.enabled), [queries]);
   const cacheById = useMemo(
@@ -193,16 +95,21 @@ export function QuotaOverview({
   );
 
   async function refreshAll() {
-    if (!nativeAvailable || refreshingAll || !enabledQueries.length) return;
+    if (!active || !nativeAvailable || refreshingAll || !enabledQueries.length) return;
+    const generation = scope.current;
     setRefreshingAll(true);
+    setFailedCount(0);
     try {
-      await Promise.allSettled(
-        enabledQueries.map((item) => (quotaRefreshRef.current ? quotaRefreshRef.current(item) : native.refreshUsageQuery(item.id))),
-      );
-      if (hasQuota) await quotaReloadRef.current?.(true);
-      await loadStandalone();
+      const result = await mapSettled(enabledQueries, 3, async item => {
+        if (scope.current !== generation) return;
+        if (quota?.refresh) await quota.refresh(item);
+        else await native.refreshUsageQuery(item.id, true);
+      });
+      if (scope.current !== generation) return;
+      setFailedCount(result.filter(item => item.status === 'rejected').length);
+      await feed.reload.current();
     } finally {
-      if (mountedRef.current) setRefreshingAll(false);
+      if (scope.current === generation) setRefreshingAll(false);
     }
   }
 
@@ -259,6 +166,7 @@ export function QuotaOverview({
       <div className={styles.head}>
         <div className={styles.headCopy}>
           <strong>{t('tools.quotaOverview.title')}</strong>
+          {failedCount > 0 && <Badge tone="warning">{t('tools.quotaOverview.refreshFailed', { count: failedCount })}</Badge>}
           <Badge>{t('tools.quotaOverview.itemCount', { count: enabledQueries.length })}</Badge>
           {visibleAlerts.length > 0 && (
             <Badge tone="warning" dot>{t('tools.quotaOverview.alertCount', { count: visibleAlerts.length })}</Badge>
@@ -324,8 +232,8 @@ export function QuotaOverview({
             const title = queryTitle(query, toolsById);
             const metrics = entry?.success?.result.metrics ?? [];
             const preview = quotaPreview(metrics, now);
-            const hasErrors = !!(entry?.authPaused || (entry?.errors.length ?? 0) > 0 || (entry?.success?.result.errors.length ?? 0) > 0);
-            const querySamples = samples[query.id] ?? [];
+            const hasErrors = !!(quotaReadingStale(query, entry, now) || entry?.authPaused || (entry?.errors.length ?? 0) > 0 || (entry?.success?.result.errors.length ?? 0) > 0);
+            const querySamples = hasErrors ? [] : quota?.samples[query.id] ?? ownSamples(query, entry);
 
             return (
               <article key={query.id} className={styles.card} data-quota-card={query.id}>

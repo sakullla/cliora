@@ -1375,6 +1375,7 @@ export default {
     invalidNumber: '请输入有效的非负数字',
   },
   managedScan: {
+    failed: '本机 CLI 探测失败，可重新探测或手动选择。',
     rescan: '重新检测安装',
     scanning: '正在探测本机 CLI…',
     installedOnly: '已安装',
@@ -1391,7 +1392,14 @@ export default {
   sshImport: {
     button: '从 SSH 配置导入',
     dialogTitle: '从 SSH 配置文件导入主机',
-    dialogHint: '只读解析具名 Host 节；仅保存 IdentityFile 路径引用，绝不读取或复制任何私钥内容。',
+    dialogHint: '只读解析具名 Host，IdentityFile 仅保留路径。连接时 OpenSSH 可能执行配置中的命令，请只导入可信文件。',
+    sameName: '主机名称相同',
+    sameEndpoint: '地址、端口和用户相同',
+    passwordHost: '密码认证主机请在编辑器中变更，批量导入会跳过。',
+    filter: '按名称、地址或用户筛选',
+    noMatches: '没有匹配的主机',
+    more: '显示更多主机（剩余 {{count}} 台）',
+    previewAgain: '重新预览',
     chooseFile: '选择其他配置文件',
     sourcePath: '配置文件：{{path}}',
     loading: '正在解析 SSH 配置…',

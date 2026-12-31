@@ -435,11 +435,16 @@ pub async fn list_usage_samples(
 pub async fn refresh_usage_query(
     app: AppHandle,
     id: String,
+    wait_for_completion: Option<bool>,
 ) -> Result<(), crate::usage::UsageError> {
     let db = opened_database(&app).await.map_err(|_| crate::usage::UsageError::storage())?;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::usage::refresh_query_with_app(db, &id, true, Some(app_handle))
+        if wait_for_completion == Some(true) {
+            crate::usage::refresh_and_wait(db, &id, app_handle)
+        } else {
+            crate::usage::refresh_query_with_app(db, &id, true, Some(app_handle))
+        }
     })
     .await
     .map_err(|_| crate::usage::UsageError::storage())?
@@ -447,18 +452,18 @@ pub async fn refresh_usage_query(
 
 #[tauri::command]
 pub async fn cancel_usage_refresh(id: String) -> Result<(), crate::usage::UsageError> {
-    // Listing the cache reads the database while it holds the lock this needs.
+    // A publication may hold the flight registry lock.
     tauri::async_runtime::spawn_blocking(move || crate::usage::cancel_refresh(&id))
         .await
         .map_err(|_| crate::usage::UsageError::storage())?
 }
 
-pub fn usage_background_tick(app: &AppHandle) -> Result<(), crate::usage::UsageError> {
+pub fn usage_background_tick(app: &AppHandle, check_budgets: bool) -> Result<(), crate::usage::UsageError> {
     let db = app
         .state::<AppState>()
         .database(app)
         .map_err(|_| crate::usage::UsageError::storage())?;
-    crate::usage::scheduler_tick_with_app(db, Some(app.clone()))
+    crate::usage::scheduler_tick_with_app(db, Some(app.clone()), check_budgets)
 }
 
 #[tauri::command]
@@ -1875,11 +1880,19 @@ pub async fn read_memory(
     app: AppHandle,
     target: resources::memory::MemoryTarget,
     id: String,
-) -> Result<resources::memory::MemoryDocument, ApiError> {
+    missing_ok: Option<bool>,
+) -> Result<Option<resources::memory::MemoryDocument>, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
-        resources::memory::read_memory(&db, &adapters::Registry::builtins(), &home()?, &target, &id)
-            .map_err(native_error)
+        let registry = adapters::Registry::builtins();
+        if missing_ok == Some(true) {
+            resources::memory::read_memory_if_present(&db, &registry, &home()?, &target, &id)
+                .map_err(native_error)
+        } else {
+            resources::memory::read_memory(&db, &registry, &home()?, &target, &id)
+                .map(Some)
+                .map_err(native_error)
+        }
     })
     .await
 }
@@ -2535,6 +2548,18 @@ pub async fn get_registered_tool_context(
 pub struct RegisteredToolContext {
     pub effective_context_id: Option<String>,
     pub native_context_error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn list_profile_choices(
+    app: AppHandle,
+) -> Result<Vec<crate::native::profile_choices::ProfileChoice>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::native::profile_choices::list(&adapters::Registry::builtins(), &db)
+            .map_err(native_error)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -6971,7 +6996,9 @@ fn launch_now_reported(
         projects::checked_directory(path).map_err(|message| {
             LaunchFailure::new(LaunchStage::ProjectDirectory, native_error(message))
         })?;
-        if let Some(profile_id) = project.reapply_profiles.get(&request.tool_id) {
+        // Team launch is session-scoped. Never rewrite native project files
+        // just because an autonomous member was started or retried.
+        if let Some(profile_id) = project.reapply_profiles.get(&request.tool_id).filter(|_| team_context.is_none()) {
             apply_registered_now(
                 app,
                 &request.tool_id,
@@ -10651,11 +10678,39 @@ pub async fn team_get_detail(
 }
 
 #[tauri::command]
+pub async fn team_get_board(
+    app: AppHandle,
+    team_id: String,
+    query: crate::team::store::board::BoardQuery,
+) -> Result<crate::team::store::board::TeamBoard, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::store::board::get_board(&db, &team_id, &query).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_task_choices(
+    app: AppHandle,
+    team_id: String,
+    search: String,
+    page: u32,
+) -> Result<crate::team::store::board::TaskChoices, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::store::board::task_choices(&db, &team_id, &search, page).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn team_create(
     app: AppHandle,
     input: crate::team::store::CreateTeamInput,
 ) -> Result<crate::team::store::TeamDetail, ApiError> {
     blocking(move || {
+        crate::team::launching::validate_desktop_team(&input).map_err(native_error)?;
         let db = app.state::<AppState>().database(&app)?;
         crate::team::create_team(&db, input).map_err(native_error)
     })
@@ -10684,24 +10739,24 @@ pub async fn team_launch_member(
 ) -> Result<TeamMemberLaunchResult, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
+        let profile = crate::team::launching::validate_launch(&db, &team_id, &member_id, &request)
+            .map_err(native_error)?;
         let ctx = crate::team::prepare_member_launch(&db, &team_id, &member_id)
             .map_err(native_error)?;
         // Roll back the ephemeral IPC token (and stop idle IPC if no active
         // sessions/tokens remain) if launch or session binding fails.
-        struct MemberLaunchRollbackGuard<'a> {
-            db: &'a crate::database::Database,
+        struct MemberLaunchRollbackGuard {
             token: String,
             committed: bool,
         }
-        impl Drop for MemberLaunchRollbackGuard<'_> {
+        impl Drop for MemberLaunchRollbackGuard {
             fn drop(&mut self) {
                 if !self.committed {
-                    crate::team::abort_member_launch(self.db, &self.token);
+                    crate::team::abort_member_launch(&self.token);
                 }
             }
         }
         let mut rollback = MemberLaunchRollbackGuard {
-            db: &db,
             token: ctx.token.clone(),
             committed: false,
         };
@@ -10721,15 +10776,9 @@ pub async fn team_launch_member(
             .as_deref()
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| native_error("团队成员会话已启动但未返回会话编号".into()))?;
-        let member = crate::team::bind_member_session(
-            &db,
-            &team_id,
-            &member_id,
-            session_id,
-            Some(&ctx.token),
-            Some(directory.as_str()),
-        )
-        .map_err(native_error)?;
+        let member = crate::team::launching::bind_launched(
+            &db, &ctx, session_id, &directory, launched.interaction, profile,
+        ).map_err(native_error)?;
         rollback.committed = true;
         Ok(TeamMemberLaunchResult {
             member,
@@ -10763,6 +10812,19 @@ pub async fn team_stop_member(
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         crate::team::stop_member(&db, &team_id, &member_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_update_limits(
+    app: AppHandle,
+    team_id: String,
+    limits: crate::team::store::TeamLimits,
+) -> Result<crate::team::store::TeamRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::update_limits(&db, &team_id, limits).map_err(native_error)
     })
     .await
 }
@@ -10896,10 +10958,11 @@ pub async fn team_approve_task_gate(
     team_id: String,
     task_id: String,
     note: Option<String>,
+    expected: crate::team::scheduler::GateAttempt,
 ) -> Result<crate::team::scheduler::CompleteTaskResult, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
-        crate::team::approve_task_gate(&db, &team_id, &task_id, note.as_deref())
+        crate::team::approve_task_gate(&db, &team_id, &task_id, note.as_deref(), expected)
             .map_err(native_error)
     })
     .await
@@ -10983,6 +11046,7 @@ pub async fn team_send_message(
     kind: Option<crate::team::dag::MailboxKind>,
     subject: String,
     body: String,
+    inbox_only: Option<bool>,
 ) -> Result<crate::team::scheduler::SendMessageResult, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
@@ -10993,16 +11057,21 @@ pub async fn team_send_message(
                 crate::team::dag::MailboxKind::Broadcast
             }
         });
-        crate::team::send_message(
-            &db,
-            &team_id,
-            from_member_id.as_deref(),
-            to_member_id.as_deref(),
-            task_id.as_deref(),
-            resolved_kind,
-            &subject,
-            &body,
-        )
+        use crate::team::{dag::DeliveryState, store::InsertMailboxParams};
+        crate::team::post_message(&db, InsertMailboxParams {
+            team_id: &team_id,
+            from_member_id: from_member_id.as_deref(),
+            to_member_id: to_member_id.as_deref(),
+            task_id: task_id.as_deref(),
+            kind: resolved_kind,
+            subject: &subject,
+            body: &body,
+            delivery_state: if inbox_only.unwrap_or(false) {
+                DeliveryState::InboxOnly
+            } else {
+                DeliveryState::Deferred
+            },
+        })
         .map_err(native_error)
     })
     .await
@@ -11077,6 +11146,8 @@ pub async fn team_record_member_usage(
 // ============================================================================
 // Workbench Compare Groups & Session Meta SQLite persistence (R2 / R3)
 // ============================================================================
+
+pub(crate) mod workbench_meta;
 
 fn default_json_object() -> serde_json::Value {
     serde_json::Value::Object(serde_json::Map::new())
@@ -11179,87 +11250,14 @@ const WORKBENCH_LEGACY_MIGRATED_KEY: &str = "workbench_legacy_meta_migrated";
 fn list_workbench_compare_groups_in_db(
     db: &Database,
 ) -> Result<Vec<WorkbenchCompareGroupRecord>, String> {
-    db.with_read_connection(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, title, repository_root, adopted_candidate_id, data_json, created_at, updated_at
-                 FROM workbench_compare_groups
-                 ORDER BY updated_at DESC, created_at DESC, id
-                 LIMIT 50",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| {
-                let data_json: String = row.get(4)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    data_json,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, title, repository_root, adopted_candidate_id, data_json, created_at, updated_at) =
-                row.map_err(|e| e.to_string())?;
-            let data = serde_json::from_str(&data_json).unwrap_or_else(|_| default_json_object());
-            out.push(WorkbenchCompareGroupRecord {
-                id,
-                title,
-                repository_root,
-                adopted_candidate_id,
-                data,
-                created_at,
-                updated_at,
-            });
-        }
-        Ok(out)
-    })
+    db.with_read_connection(workbench_meta::list_workbench_compare_groups)
 }
 
 fn save_workbench_compare_group_in_db(
     db: &Database,
-    mut group: WorkbenchCompareGroupRecord,
+    group: WorkbenchCompareGroupRecord,
 ) -> Result<WorkbenchCompareGroupRecord, String> {
-    let id = group.id.trim().to_owned();
-    if id.is_empty() || id.len() > 128 {
-        return Err("对比分组 ID 无效".into());
-    }
-    group.id = id;
-    let now = crate::team::store::now_ms();
-    if group.created_at <= 0 {
-        group.created_at = now;
-    }
-    group.updated_at = now;
-    let data_json = serde_json::to_string(&group.data).map_err(|e| e.to_string())?;
-    db.with_connection(|conn| {
-        conn.execute(
-            "INSERT INTO workbench_compare_groups
-               (id, title, repository_root, adopted_candidate_id, data_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-               title = excluded.title,
-               repository_root = excluded.repository_root,
-               adopted_candidate_id = excluded.adopted_candidate_id,
-               data_json = excluded.data_json,
-               updated_at = excluded.updated_at",
-            rusqlite::params![
-                group.id,
-                group.title,
-                group.repository_root,
-                group.adopted_candidate_id,
-                data_json,
-                group.created_at,
-                group.updated_at,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(group)
-    })
+    db.with_connection(|conn| workbench_meta::save_workbench_compare_group(conn, group))
 }
 
 fn delete_workbench_compare_group_in_db(db: &Database, id: &str) -> Result<(), String> {
@@ -11273,195 +11271,14 @@ fn delete_workbench_compare_group_in_db(db: &Database, id: &str) -> Result<(), S
 fn list_workbench_session_meta_in_db(
     db: &Database,
 ) -> Result<Vec<WorkbenchSessionMetaRecord>, String> {
-    db.with_read_connection(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT session_id, starred, pinned, sort_order, archived, custom_name,
-                        parent_session_id, fork_anchor_id, handoff_source_id, meta_json, updated_at
-                 FROM workbench_session_meta
-                 ORDER BY archived ASC, pinned DESC, sort_order ASC, updated_at DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| {
-                let meta_json: String = row.get(9)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)? != 0,
-                    row.get::<_, i64>(2)? != 0,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, i64>(4)? != 0,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    meta_json,
-                    row.get::<_, i64>(10)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (
-                session_id,
-                starred,
-                pinned,
-                sort_order,
-                archived,
-                custom_name,
-                parent_session_id,
-                fork_anchor_id,
-                handoff_source_id,
-                meta_json,
-                updated_at,
-            ) = row.map_err(|e| e.to_string())?;
-            let meta = serde_json::from_str(&meta_json).unwrap_or_else(|_| default_json_object());
-            out.push(WorkbenchSessionMetaRecord {
-                session_id,
-                starred,
-                pinned,
-                sort_order,
-                archived,
-                custom_name,
-                parent_session_id,
-                fork_anchor_id,
-                handoff_source_id,
-                meta,
-                updated_at,
-            });
-        }
-        Ok(out)
-    })
+    db.with_read_connection(workbench_meta::list_workbench_session_meta)
 }
 
 fn upsert_workbench_session_meta_in_db(
     db: &Database,
     patch: WorkbenchSessionMetaPatch,
 ) -> Result<WorkbenchSessionMetaRecord, String> {
-    use rusqlite::OptionalExtension;
-    let session_id = patch.session_id.trim().to_owned();
-    if session_id.is_empty() || session_id.len() > 256 {
-        return Err("会话元数据 ID 无效".into());
-    }
-    let now = crate::team::store::now_ms();
-    db.with_connection(|conn| {
-        let existing: Option<WorkbenchSessionMetaRecord> = conn
-            .query_row(
-                "SELECT session_id, starred, pinned, sort_order, archived, custom_name,
-                        parent_session_id, fork_anchor_id, handoff_source_id, meta_json, updated_at
-                 FROM workbench_session_meta WHERE session_id = ?1",
-                [&session_id],
-                |row| {
-                    let meta_json: String = row.get(9)?;
-                    Ok(WorkbenchSessionMetaRecord {
-                        session_id: row.get(0)?,
-                        starred: row.get::<_, i64>(1)? != 0,
-                        pinned: row.get::<_, i64>(2)? != 0,
-                        sort_order: row.get(3)?,
-                        archived: row.get::<_, i64>(4)? != 0,
-                        custom_name: row.get(5)?,
-                        parent_session_id: row.get(6)?,
-                        fork_anchor_id: row.get(7)?,
-                        handoff_source_id: row.get(8)?,
-                        meta: serde_json::from_str(&meta_json)
-                            .unwrap_or_else(|_| default_json_object()),
-                        updated_at: row.get(10)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let mut next = existing.unwrap_or(WorkbenchSessionMetaRecord {
-            session_id: session_id.clone(),
-            starred: false,
-            pinned: false,
-            sort_order: None,
-            archived: false,
-            custom_name: None,
-            parent_session_id: None,
-            fork_anchor_id: None,
-            handoff_source_id: None,
-            meta: default_json_object(),
-            updated_at: now,
-        });
-        if let Some(v) = patch.starred {
-            next.starred = v;
-        }
-        if let Some(v) = patch.pinned {
-            next.pinned = v;
-        }
-        if let Some(v) = patch.sort_order {
-            next.sort_order = v;
-        }
-        if let Some(v) = patch.archived {
-            next.archived = v;
-        }
-        if let Some(v) = patch.custom_name {
-            next.custom_name = v.and_then(|s| {
-                let t = s.trim();
-                (!t.is_empty()).then(|| t.to_owned())
-            });
-        }
-        if let Some(v) = patch.parent_session_id {
-            next.parent_session_id = v.and_then(|s| {
-                let t = s.trim();
-                (!t.is_empty()).then(|| t.to_owned())
-            });
-        }
-        if let Some(v) = patch.fork_anchor_id {
-            next.fork_anchor_id = v.and_then(|s| {
-                let t = s.trim();
-                (!t.is_empty()).then(|| t.to_owned())
-            });
-        }
-        if let Some(v) = patch.handoff_source_id {
-            next.handoff_source_id = v.and_then(|s| {
-                let t = s.trim();
-                (!t.is_empty()).then(|| t.to_owned())
-            });
-        }
-        if let Some(v) = patch.meta {
-            next.meta = if v.is_object() {
-                v
-            } else {
-                default_json_object()
-            };
-        }
-        next.updated_at = now;
-        let meta_json = serde_json::to_string(&next.meta).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO workbench_session_meta
-               (session_id, starred, pinned, sort_order, archived, custom_name,
-                parent_session_id, fork_anchor_id, handoff_source_id, meta_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(session_id) DO UPDATE SET
-               starred = excluded.starred,
-               pinned = excluded.pinned,
-               sort_order = excluded.sort_order,
-               archived = excluded.archived,
-               custom_name = excluded.custom_name,
-               parent_session_id = excluded.parent_session_id,
-               fork_anchor_id = excluded.fork_anchor_id,
-               handoff_source_id = excluded.handoff_source_id,
-               meta_json = excluded.meta_json,
-               updated_at = excluded.updated_at",
-            rusqlite::params![
-                next.session_id,
-                i64::from(next.starred),
-                i64::from(next.pinned),
-                next.sort_order,
-                i64::from(next.archived),
-                next.custom_name,
-                next.parent_session_id,
-                next.fork_anchor_id,
-                next.handoff_source_id,
-                meta_json,
-                next.updated_at,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(next)
-    })
+    db.with_connection(|conn| workbench_meta::upsert_workbench_session_meta(conn, patch))
 }
 
 fn delete_workbench_session_meta_in_db(db: &Database, session_id: &str) -> Result<(), String> {
@@ -11497,7 +11314,7 @@ fn migrate_workbench_meta_from_legacy_in_db(
         }
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut imported_compare_groups = 0usize;
-        for group in payload.compare_groups.into_iter().take(50) {
+        for group in payload.compare_groups {
             let id = group.id.trim().to_owned();
             if id.is_empty() || id.len() > 128 {
                 continue;
@@ -11524,7 +11341,7 @@ fn migrate_workbench_meta_from_legacy_in_db(
             imported_compare_groups += changed;
         }
         let mut imported_session_meta = 0usize;
-        for meta in payload.session_meta.into_iter().take(1000) {
+        for meta in payload.session_meta {
             let sid = meta.session_id.trim().to_owned();
             if sid.is_empty() || sid.len() > 256 {
                 continue;
@@ -11694,6 +11511,7 @@ struct BatchCheckCancelGuard {
 
 impl Drop for BatchCheckCancelGuard {
     fn drop(&mut self) {
+        self.flag.store(true, std::sync::atomic::Ordering::Release);
         if let Ok(mut map) = batch_check_cancels().lock() {
             if map
                 .get(&self.key)
@@ -11716,7 +11534,9 @@ fn register_batch_check_cancel(
         let mut map = batch_check_cancels()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        map.insert(key.clone(), Arc::clone(&cancel_flag));
+        if let Some(superseded) = map.insert(key.clone(), Arc::clone(&cancel_flag)) {
+            superseded.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
     let guard = BatchCheckCancelGuard {
         key,
@@ -11841,6 +11661,34 @@ pub async fn inspect_github_skills(
 }
 
 #[tauri::command]
+pub async fn preview_github_selection(
+    app: AppHandle,
+    source: String,
+    subpaths: Vec<String>,
+) -> Result<Vec<resources::skills::SkillImportPreview>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        resources::skill_remote::preview_github_selection(&db, &source, &subpaths)
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_github_selection(
+    app: AppHandle,
+    source: String,
+    selections: Vec<resources::skill_remote::SelectedSkill>,
+) -> Result<Vec<resources::skill_remote::ImportOutcome>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        resources::skill_remote::import_github_selection(&db, &source, &selections)
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn preview_github_skill(
     app: AppHandle,
     source: String,
@@ -11951,8 +11799,9 @@ pub async fn apply_skill_update(
 #[tauri::command]
 pub async fn list_quota_alerts(
     app: AppHandle,
+    include_budgets: Option<bool>,
 ) -> Result<Vec<crate::usage::QuotaAlert>, crate::usage::UsageError> {
-    usage_blocking(app, crate::usage::evaluate_all_alerts).await
+    usage_blocking(app, move |db| crate::usage::evaluate_all_alerts(db, include_budgets.unwrap_or(true))).await
 }
 
 // ============================================================================
@@ -12031,6 +11880,7 @@ pub async fn preview_ssh_config_import(
 pub async fn import_ssh_config_hosts(
     app: AppHandle,
     path: Option<String>,
+    preview_revision: String,
     selections: Vec<crate::remote::SshConfigImportSelection>,
 ) -> Result<crate::remote::SshConfigImportResult, ApiError> {
     blocking(move || {
@@ -12041,7 +11891,7 @@ pub async fn import_ssh_config_hosts(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(Path::new);
-        crate::remote::import_ssh_config_hosts(&db, path_ref, &selections)
+        crate::remote::import_ssh_config_hosts(&db, path_ref, &preview_revision, &selections)
             .map_err(|e| native_error(e.to_string()))
     })
     .await
@@ -12051,12 +11901,16 @@ pub async fn import_ssh_config_hosts(
 pub async fn probe_remote_target_health(
     app: AppHandle,
     target_id: String,
+    target_revision: Option<i64>,
 ) -> Result<crate::remote::RemoteProbe, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         crate::remote::ensure_enabled(&db).map_err(|e| native_error(e.to_string()))?;
         let target = crate::remote::target(&db, &target_id)
             .map_err(|e| native_error(e.to_string()))?;
+        if !target.enabled || target_revision.is_some_and(|revision| target.updated_at != revision) {
+            return Err(native_error("主机已禁用或连接配置已更改，请重新选择主机".to_owned()));
+        }
         Ok(crate::remote::probe_target_health(&target))
     })
     .await

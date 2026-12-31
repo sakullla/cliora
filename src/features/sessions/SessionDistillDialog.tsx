@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFolder } from '@tauri-apps/plugin-dialog';
 import { ConflictCompare } from '../../components/configuration/ConflictCompare';
@@ -10,6 +10,8 @@ import { formatFailure } from '../../lib/feedback';
 import { native, nativeAvailable } from '../../lib/native';
 import type { AdapterDescriptor, MemoryTarget } from '../../types/native';
 import type { SkillPackage } from '../../types/resources';
+import { contextExcerpt, safeTruncatePreservingSecrets } from '../../lib/contextText';
+import { writeMemoryDraft, type MemoryConflict } from '../memory/memoryWrites';
 import { maskPlainSecrets } from '../prompts/plainSecrets';
 import { notifyPromptsChanged } from '../prompts/usePromptQuery';
 import styles from './SessionDistillDialog.module.css';
@@ -23,6 +25,7 @@ export type SessionDistillRequest = {
   sourceToolId?: string | null;
   projectPath?: string | null;
   fromSelection?: boolean;
+  tags?: string;
 };
 
 function slugifyAscii(value: string, separator: '-' | '_', fallback: string): string {
@@ -31,7 +34,8 @@ function slugifyAscii(value: string, separator: '-' | '_', fallback: string): st
     .replace(/[^a-z0-9]+/g, separator)
     .replace(new RegExp(`^\\${separator}+|\\${separator}+$`, 'g'), '')
     .replace(new RegExp(`\\${separator}{2,}`, 'g'), separator)
-    .slice(0, 48);
+    .slice(0, 48)
+    .replace(/[-_]+$/, '');
   return cleaned || fallback;
 }
 
@@ -45,7 +49,7 @@ function validMemorySlug(id: string): boolean {
 
 function buildSkillSkeleton(name: string, title: string, sourceText: string): string {
   const safeDesc = title.replace(/[\r\n]+/g, ' ').trim().slice(0, 140) || `Reusable workflow distilled from ${name}`;
-  const snippet = sourceText.trim().slice(0, 4000);
+  const snippet = contextExcerpt(sourceText.trim(), 4000);
   return [
     '---',
     `name: ${name}`,
@@ -94,7 +98,7 @@ function buildMemoryDraftText(title: string, sourceText: string): string {
   return [
     '---',
     `name: ${JSON.stringify(safeTitle)}`,
-    'description: Distilled from workbench session',
+    'description: Distilled from session',
     'type: reference',
     '---',
     '',
@@ -114,15 +118,16 @@ export function SessionDistillDialog({
   onSaved,
   onClose,
 }: {
-  request: SessionDistillRequest | null;
-  tools: AdapterDescriptor[];
-  onSaved: (message: string) => void;
+  request: SessionDistillRequest;
+  tools?: AdapterDescriptor[];
+  onSaved?: (message: string) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const [catalog, setCatalog] = useState<AdapterDescriptor[]>([]);
   const memoryTools = useMemo(
-    () => tools.filter((tool) => Boolean(tool.management?.memory?.operations.includes('create'))),
-    [tools],
+    () => (tools?.length ? tools : catalog).filter(tool => tool.management?.memory?.operations.includes('create')),
+    [tools, catalog],
   );
 
   const [title, setTitle] = useState('');
@@ -132,56 +137,83 @@ export function SessionDistillDialog({
   const [memoryScope, setMemoryScope] = useState<'global' | 'project'>('global');
   const [memoryProjectPath, setMemoryProjectPath] = useState('');
   const [memoryId, setMemoryId] = useState('');
-  const [memoryConflict, setMemoryConflict] = useState<{ currentContent: string; baseline: string } | null>(null);
+  const [memoryConflict, setMemoryConflict] = useState<MemoryConflict | null>(null);
   const [skillName, setSkillName] = useState('');
   const [skillOverwrite, setSkillOverwrite] = useState(false);
   const [existingSkills, setExistingSkills] = useState<SkillPackage[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const [loadingSkills, setLoadingSkills] = useState(request.kind === 'skill');
+  const [hiddenSecrets, setHiddenSecrets] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const liveRequest = useRef<SessionDistillRequest | null>(request);
+  const writing = useRef(false);
+  const seeded = useRef<SessionDistillRequest | null>(null);
   useEffect(() => {
-    if (!request) return;
-    const baseTitle = request.title.trim().slice(0, 80) || t('sessions.distillDefaultTitle');
-    const defaultMemoryAdapter =
-      memoryTools.find((item) => item.id === request.sourceToolId)
-      ?? memoryTools[0]
-      ?? null;
-    const projectPath = request.projectPath?.trim() ?? '';
-    const defaultScope: 'global' | 'project' =
-      projectPath && defaultMemoryAdapter?.management?.memory?.scope.project
-        ? 'project'
-        : defaultMemoryAdapter?.management?.memory?.scope.global
-          ? 'global'
-          : 'project';
-    const slugSkill = slugifyAscii(baseTitle, '-', 'session-skill');
-    const slugMem = slugifyAscii(baseTitle, '_', 'session_note');
+    liveRequest.current = request;
+    return () => { liveRequest.current = null; };
+  }, [request]);
 
+  useEffect(() => {
+    if (seeded.current === request) return;
+    seeded.current = request;
+    const safeTitle = maskPlainSecrets(request.title.trim().replace(/[\r\n]+/g, ' '));
+    const baseTitle = safeTruncatePreservingSecrets(safeTitle.text, 120) || t('sessions.distillDefaultTitle');
+    const safeBody = maskPlainSecrets(request.content.trim());
+    const slugSkill = slugifyAscii(baseTitle, '-', 'session-skill');
+    setHiddenSecrets(safeTitle.count + safeBody.count);
     setTitle(baseTitle);
-    setTags('');
-    setTargetToolId(defaultMemoryAdapter?.id ?? '');
-    setMemoryScope(defaultScope);
-    setMemoryProjectPath(projectPath);
-    setMemoryId(slugMem);
+    setTags(request.tags ?? '');
+    setTargetToolId('');
+    setMemoryProjectPath(request.projectPath?.trim() ?? '');
+    setMemoryId(slugifyAscii(baseTitle, '_', 'session_note'));
     setMemoryConflict(null);
     setSkillName(slugSkill);
     setSkillOverwrite(false);
+    setExistingSkills([]);
     setSaving(false);
     setError('');
-    if (request.kind === 'prompt') {
-      setBody(request.content.trim());
-    } else if (request.kind === 'memory') {
-      setBody(buildMemoryDraftText(baseTitle, request.content));
-    } else {
-      setBody(buildSkillSkeleton(slugSkill, baseTitle, request.content));
-      if (nativeAvailable) {
-        void native.listSkillPackages().then((list) => {
-          if (Array.isArray(list)) setExistingSkills(list);
-        }).catch(() => {});
-      }
-    }
-  }, [request, memoryTools, t]);
+    setBody(request.kind === 'prompt' ? safeBody.text : request.kind === 'memory'
+      ? buildMemoryDraftText(baseTitle, safeBody.text)
+      : buildSkillSkeleton(slugSkill, baseTitle, safeBody.text));
+  }, [request, t]);
 
-  const plainSecrets = useMemo(() => maskPlainSecrets(body), [body]);
+  // A catalog refresh or locale change must never reset an edited draft.
+  useEffect(() => {
+    if (request.kind !== 'memory' || !memoryTools.length || memoryTools.some(item => item.id === targetToolId)) return;
+    const selected = memoryTools.find(item => item.id === request.sourceToolId) ?? memoryTools[0];
+    const scope = selected.management?.memory?.scope;
+    setTargetToolId(selected.id);
+    setMemoryScope(request.projectPath && scope?.project ? 'project' : scope?.global ? 'global' : 'project');
+    setMemoryConflict(null);
+  }, [request, memoryTools, targetToolId]);
+
+  const needsCatalog = request.kind === 'memory' && !tools?.length;
+  useEffect(() => {
+    if (!nativeAvailable) return;
+    let active = true;
+    function fail(error: unknown) {
+      if (active) setError(formatFailure(error, t('records.page.operationFailed'), ''));
+    }
+    if (needsCatalog) {
+      void native.listCliAdapters().then(result => {
+        if (!active || !result) return;
+        const managed = new Set(result.managedIds);
+        setCatalog(result.registered.filter(item => managed.has(item.id)));
+      }).catch(fail);
+    } else if (request.kind === 'skill') {
+      setLoadingSkills(true);
+      void native.listSkillPackages().then(list => {
+        if (!active) return;
+        setExistingSkills(list ?? []);
+        setLoadingSkills(false);
+      }).catch(fail);
+    }
+    return () => { active = false; };
+  }, [request, needsCatalog, retry, t]);
+
+  const plainSecrets = useMemo(() => maskPlainSecrets([title, tags, body].join('\n')), [title, tags, body]);
   const selectedMemoryTool = useMemo(
     () => memoryTools.find((item) => item.id === targetToolId) ?? null,
     [memoryTools, targetToolId],
@@ -191,10 +223,10 @@ export function SessionDistillDialog({
     [existingSkills, skillName],
   );
 
-  if (!request) return null;
-
   async function handleSubmit(confirmMemoryOverwrite = false) {
-    if (!request || saving || !nativeAvailable) return;
+    const current = () => liveRequest.current === request;
+    if (writing.current || !current() || !nativeAvailable) return;
+    writing.current = true;
     setSaving(true);
     setError('');
     try {
@@ -215,7 +247,8 @@ export function SessionDistillDialog({
           },
         );
         notifyPromptsChanged();
-        onSaved(t('records.reader.distillPromptSaved', { title: cleanTitle }));
+        if (!current()) return;
+        onSaved?.(t('records.reader.distillPromptSaved', { title: cleanTitle }));
         onClose();
         return;
       }
@@ -237,23 +270,15 @@ export function SessionDistillDialog({
           scope: memoryScope,
           projectPath: memoryScope === 'project' ? cleanProject : null,
         };
-        const baseline = memoryConflict?.baseline ?? '';
-        if (!confirmMemoryOverwrite) {
-          const existing = await native.readMemory(target, cleanId).catch(() => null);
-          if (existing) {
-            setMemoryConflict({ currentContent: existing.text, baseline: existing.text });
-            return;
-          }
+        const result = await writeMemoryDraft(target, cleanId, body, confirmMemoryOverwrite ? memoryConflict : null, current);
+        if (!result) return;
+        if (result.conflict) {
+          if (current()) setMemoryConflict(result.conflict);
+          return;
         }
-        await native.saveMemory({
-          target,
-          id: cleanId,
-          text: body,
-          baseline,
-          confirmExternal: confirmMemoryOverwrite,
-        });
         window.dispatchEvent(new CustomEvent('cliora:memories-changed', { detail: { toolId: selectedMemoryTool.id } }));
-        onSaved(t('records.reader.distillMemorySaved', { tool: selectedMemoryTool.name, id: cleanId }));
+        if (!current()) return;
+        onSaved?.(t('records.reader.distillMemorySaved', { tool: selectedMemoryTool.name, id: cleanId }));
         onClose();
         return;
       }
@@ -269,26 +294,32 @@ export function SessionDistillDialog({
       }
       const syncedBody = syncSkillFrontmatterName(body, cleanName);
       await native.saveSkillDraft(cleanName, syncedBody, skillMatch && skillOverwrite ? skillMatch.digest : null);
-      onSaved(t('records.reader.distillSkillSaved', { name: cleanName }));
+      if (!current()) return;
+      onSaved?.(t('records.reader.distillSkillSaved', { name: cleanName }));
       onClose();
     } catch (err) {
-      setError(formatFailure(err, t('records.page.operationFailed'), ''));
+      if (current()) setError(formatFailure(err, t('records.page.operationFailed'), ''));
     } finally {
-      setSaving(false);
+      writing.current = false;
+      if (current()) setSaving(false);
     }
   }
 
-  const dialogTitle = request.kind === 'prompt'
-    ? t('records.reader.distillPrompt')
-    : request.kind === 'memory'
-      ? t('records.reader.distillMemory')
-      : t('records.reader.distillSkill');
+  const dialogTitle = request.kind === 'prompt' ? t('records.reader.distillPromptTitle')
+    : request.kind === 'skill' ? t('records.reader.distillSkillTitle')
+      : memoryConflict ? t('records.reader.distillMemoryConflictTitle') : t('records.reader.distillMemoryTitle');
+  const hint = request.kind === 'prompt' ? t('records.reader.distillPromptHint')
+    : request.kind === 'skill' ? t('records.reader.distillSkillHint')
+      : memoryConflict ? t('records.reader.distillMemoryConflictHint') : t('records.reader.distillMemoryHint');
 
   return (
     <GuideDialog
       open
+      wide
       title={dialogTitle}
-      onClose={onClose}
+      hint={hint}
+      closeDisabled={saving}
+      onClose={() => { if (!writing.current) onClose(); }}
       footer={
         request.kind === 'memory' && memoryConflict ? (
           <>
@@ -307,7 +338,7 @@ export function SessionDistillDialog({
         ) : (
           <>
             <span className="dialog-footer-gap" />
-            <Button onClick={onClose}>{t('common.dialog.cancel')}</Button>
+            <Button disabled={saving} onClick={onClose}>{t('common.dialog.cancel')}</Button>
             <Button
               variant="primary"
               loading={saving}
@@ -316,9 +347,10 @@ export function SessionDistillDialog({
                 || !body.trim()
                 || (request.kind === 'prompt' && !title.trim())
                 || (request.kind === 'memory' && (!selectedMemoryTool || !validMemorySlug(memoryId.trim()) || (memoryScope === 'project' && !memoryProjectPath.trim())))
-                || (request.kind === 'skill' && (!validSkillSlug(skillName.trim()) || (Boolean(skillMatch) && !skillOverwrite)))
+                || (request.kind === 'skill' && (loadingSkills || !validSkillSlug(skillName.trim()) || (Boolean(skillMatch) && !skillOverwrite)))
               }
               data-distill-save=""
+              data-distill-confirm=""
               onClick={() => void handleSubmit(false)}
             >
               {saving ? t('records.reader.distillSaving') : t('records.reader.distillSave')}
@@ -327,7 +359,12 @@ export function SessionDistillDialog({
         )
       }
     >
-      <div className={styles.form} data-session-distill-dialog={request.kind}>
+      <div className={styles.form} data-session-distill-dialog={request.kind} data-distill-dialog={request.kind}>
+        {request.fromSelection && <span className={styles.note}>{t('records.reader.distillFromSelection')}</span>}
+        {hiddenSecrets > 0 && <div className={styles.warning} role="status" data-distill-masked="">
+          <Icon name="lock" size={14} />
+          <span>{t('records.reader.distillMasked', { count: hiddenSecrets })}</span>
+        </div>}
         {plainSecrets.count > 0 && (
           <div className={styles.warning} role="alert" data-distill-secret-warning="">
             <Icon name="alert" size={14} />
@@ -341,8 +378,10 @@ export function SessionDistillDialog({
               <label className={styles.field}>
                 <span>{t('records.reader.distillPromptTitleLabel')}</span>
                 <input
+                  disabled={saving}
                   type="text"
                   data-distill-title=""
+                  maxLength={160}
                   value={title}
                   onChange={(event) => setTitle(event.currentTarget.value)}
                 />
@@ -350,6 +389,7 @@ export function SessionDistillDialog({
               <label className={styles.field}>
                 <span>{t('records.reader.distillPromptTagsLabel')}</span>
                 <input
+                  disabled={saving}
                   type="text"
                   data-distill-tags=""
                   value={tags}
@@ -360,6 +400,7 @@ export function SessionDistillDialog({
             <label className={styles.field}>
               <span>{t('records.reader.distillPromptBodyLabel')}</span>
               <textarea
+                disabled={saving}
                 className={styles.textarea}
                 data-distill-body=""
                 rows={10}
@@ -391,6 +432,7 @@ export function SessionDistillDialog({
                 <div className={styles.field}>
                   <span>{t('records.reader.distillMemoryCliLabel')}</span>
                   <FilterSelect
+                    disabled={saving}
                     label={t('records.reader.distillMemoryCliLabel')}
                     value={targetToolId}
                     options={memoryTools.map((tool) => ({ value: tool.id, label: tool.name }))}
@@ -406,6 +448,7 @@ export function SessionDistillDialog({
                 <div className={styles.field}>
                   <span>{t('records.reader.distillMemoryScopeLabel')}</span>
                   <FilterSelect
+                    disabled={saving}
                     label={t('records.reader.distillMemoryScopeLabel')}
                     value={memoryScope}
                     options={[
@@ -421,20 +464,24 @@ export function SessionDistillDialog({
                   <span>{t('records.reader.distillMemoryProjectPath')}</span>
                   <div className={styles.pathRow}>
                     <input
+                      disabled={saving}
                       type="text"
                       value={memoryProjectPath}
                       onChange={(event) => { setMemoryProjectPath(event.currentTarget.value); setMemoryConflict(null); }}
                     />
                     {nativeAvailable && (
                       <Button
+                        disabled={saving}
                         size="sm"
                         onClick={() => {
                           void pickFolder({ directory: true, multiple: false }).then((picked) => {
-                            if (typeof picked === 'string' && picked) {
+                            if (liveRequest.current === request && !writing.current && typeof picked === 'string' && picked) {
                               setMemoryProjectPath(picked);
                               setMemoryConflict(null);
                             }
-                          }).catch(() => {});
+                          }).catch(failure => {
+                            if (liveRequest.current === request) setError(formatFailure(failure, t('common.memory.pickFailed'), ''));
+                          });
                         }}
                       >
                         {t('records.reader.distillMemoryPickProject')}
@@ -446,6 +493,7 @@ export function SessionDistillDialog({
               <label className={styles.field}>
                 <span>{t('records.reader.distillMemoryIdLabel')}</span>
                 <input
+                  disabled={saving}
                   type="text"
                   data-distill-memory-id=""
                   value={memoryId}
@@ -455,6 +503,7 @@ export function SessionDistillDialog({
               <label className={styles.field}>
                 <span>{t('records.reader.distillMemoryBodyLabel')}</span>
                 <textarea
+                  disabled={saving}
                   className={styles.textarea}
                   data-distill-body=""
                   rows={10}
@@ -472,6 +521,7 @@ export function SessionDistillDialog({
               <label className={styles.field}>
                 <span>{t('records.reader.distillSkillNameLabel')}</span>
                 <input
+                  disabled={saving}
                   type="text"
                   data-distill-skill-name=""
                   value={skillName}
@@ -483,9 +533,11 @@ export function SessionDistillDialog({
                   }}
                 />
               </label>
+              {skillMatch && <p className={styles.conflictNote} role="status">{t('records.reader.distillSkillConflictNote', { name: skillMatch.name })}</p>}
               {skillMatch && (
                 <label className={styles.checkboxRow}>
                   <input
+                    disabled={saving}
                     type="checkbox"
                     checked={skillOverwrite}
                     onChange={(event) => setSkillOverwrite(event.currentTarget.checked)}
@@ -497,6 +549,7 @@ export function SessionDistillDialog({
             <label className={styles.field}>
               <span>{t('records.reader.distillSkillBodyLabel')}</span>
               <textarea
+                disabled={saving}
                 className={styles.textarea}
                 data-distill-body=""
                 rows={10}
@@ -508,6 +561,9 @@ export function SessionDistillDialog({
         )}
 
         {error && <p className={styles.alert} role="alert">{error}</p>}
+        {error && ((loadingSkills && request.kind === 'skill') || (needsCatalog && !catalog.length)) && (
+          <Button size="sm" onClick={() => { setError(''); setRetry(n => n + 1); }}>{t('common.editor.retry')}</Button>
+        )}
       </div>
     </GuideDialog>
   );

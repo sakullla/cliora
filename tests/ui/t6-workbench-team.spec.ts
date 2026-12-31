@@ -605,7 +605,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(memberCards.first().locator('[data-team-member-model-badge]')).toContainText('gpt-5.4');
     await expect(memberCards.first().locator('[data-team-member-status="idle"]')).toHaveAttribute('data-tone', 'neutral');
 
-    // Manually launch ACP member #0 -> sends acpInitialSettings model, systemPrompt rolePrompt, + acp_set_permission_profile('workspace_safe').
+    // Manually launch ACP member #0 -> sends acpInitialSettings model, systemPrompt rolePrompt and uses the member’s workspace_safe profile during launch.
     await memberCards.nth(0).locator('[data-team-launch-member]').click();
     await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamPermissionProfiles.length)).toBe(1);
     const launchState = await page.evaluate(() => ({

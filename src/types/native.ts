@@ -42,6 +42,8 @@ export type MemorySave = {
   id: string;
   text: string;
   baseline: string;
+  expectedExists?: boolean;
+  copySource?: MemoryReadRequest;
   confirmExternal: boolean;
 };
 export type MemoryDelete = { target: MemoryTarget; id: string; baseline: string };
@@ -309,6 +311,7 @@ export type ToolProbe = { latestVersionSupported?: boolean; tool: CliId; install
 export type Connection = { providerId: string; interfaceFormat: InterfaceFormat | string; baseUrl: string; model: string; secretRef: string | null; authEnvVar: string | null; modelRecords?: ModelRecord[] };
 export type ProfileAuthentication = { kind: 'native' | 'api_key' | 'rebind_required' } | { kind: 'oauth'; accountId: string };
 export type NativeProfile = { editing?: EditingState; authentication?: ProfileAuthentication; id: string; tool: CliId; name: string; version: number; revision?: string; inheritCommon: boolean; files: Record<string, string>; suppressed: Record<string, string[]>; connection: Connection | null; nativeCredentials: Record<string, Record<string, string>> };
+export type ProfileChoice = { toolId: string; profileId: string; profileName: string; active: boolean; model: string };
 export type RegisteredProfile = Omit<NativeProfile, 'tool'> & { tool: string };
 export type CommonConfig = { tool: CliId; version: number; revision?: string; files: Record<string, string> };
 export type RegisteredCommon = Omit<CommonConfig, 'tool'> & { tool: string };

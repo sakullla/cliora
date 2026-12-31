@@ -227,10 +227,6 @@ struct Session {
     user_environment: Vec<(String, String)>,
     connection: AtomicU8,
     state_revision: AtomicU64,
-    /// Lightweight monotonic epoch-ms timestamps for Agent Team safe PTY wake checks.
-    /// Zero overhead on ordinary sessions (single atomic store per write/output flush).
-    last_input_ms: AtomicU64,
-    last_output_ms: AtomicU64,
     remote_end_result: Mutex<Option<RemoteEndResult>>,
     operation: Mutex<()>,
     /// The local CLI's process group; none for a remote session, whose processes are not here.
@@ -374,8 +370,6 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         user_environment: if remote { Vec::new() } else { plan.user_environment.clone() },
         connection: AtomicU8::new(if remote { CONNECTING } else { CONNECTED }),
         state_revision: AtomicU64::new(0),
-        last_input_ms: AtomicU64::new(started_at),
-        last_output_ms: AtomicU64::new(started_at),
         remote_end_result: Mutex::new(None),
         operation: Mutex::new(()),
         #[cfg(unix)]
@@ -651,8 +645,6 @@ fn open_companion_with_command_and_env(
         user_environment: Vec::new(),
         connection: AtomicU8::new(CONNECTED),
         state_revision: AtomicU64::new(0),
-        last_input_ms: AtomicU64::new(started_at),
-        last_output_ms: AtomicU64::new(started_at),
         remote_end_result: Mutex::new(None),
         operation: Mutex::new(()),
         #[cfg(unix)]
@@ -784,6 +776,12 @@ pub fn list() -> Vec<SessionSnapshot> {
 
 pub fn replay(id: &str) -> Result<String, String> {
     Ok(replay_snapshot(id)?.data_base64)
+}
+
+pub(crate) fn is_live_local_session(id: &str) -> bool {
+    sessions().get(id).is_some_and(|session| {
+        !session.remote && session.companion_owner.is_none() && session.running.load(Ordering::SeqCst)
+    })
 }
 
 /// Whether `id` is an isolated companion terminal session.
@@ -1029,31 +1027,6 @@ fn emit_grid_state(state: &mobile_protocol::PtyGridState) {
     crate::mobile_remote::events::publish_pty_grid(state.clone());
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SessionActivity {
-    pub running: bool,
-    pub started_at_ms: u64,
-    pub last_input_ms: u64,
-    pub last_output_ms: u64,
-}
-
-pub(crate) fn activity_state(id: &str) -> Option<SessionActivity> {
-    let session = sessions().get(id)?.clone();
-    Some(SessionActivity {
-        running: session.running.load(Ordering::SeqCst),
-        started_at_ms: session.started_at,
-        last_input_ms: session.last_input_ms.load(Ordering::Relaxed),
-        last_output_ms: session.last_output_ms.load(Ordering::Relaxed),
-    })
-}
-
-fn current_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 pub fn write(id: &str, data_base64: &str) -> Result<(), String> {
     write_bytes(id, &decode_input(data_base64)?)
 }
@@ -1070,7 +1043,6 @@ pub(crate) fn write_bytes(id: &str, bytes: &[u8]) -> Result<(), String> {
     let writer = writer.as_mut().ok_or("会话连接已关闭")?;
     writer.write_all(bytes).map_err(|error| format!("无法写入会话：{error}"))?;
     writer.flush().map_err(|error| format!("无法写入会话：{error}"))?;
-    session.last_input_ms.store(current_epoch_ms(), Ordering::Relaxed);
     Ok(())
 }
 
@@ -1478,7 +1450,6 @@ fn coalesce_output(receiver: Receiver<(String, Vec<u8>)>) {
 
 fn flush_output(id: &str, bytes: &[u8]) {
     let Ok(session) = lookup(id) else { return };
-    session.last_output_ms.store(current_epoch_ms(), Ordering::Relaxed);
     let offset = {
         let Ok(mut replay) = session.replay.lock() else { return };
         replay.push(bytes)
@@ -1588,7 +1559,6 @@ fn read_output(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
             Err(_) => break,
             Ok(size) => {
                 if session.transport_generation.load(Ordering::SeqCst) != generation { return; }
-                session.last_output_ms.store(current_epoch_ms(), Ordering::Relaxed);
                 if !session.remote {
                     if let Some(resume) = &session.program_resume {
                         let mut resume = resume.lock().unwrap_or_else(|error| error.into_inner());

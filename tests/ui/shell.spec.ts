@@ -136,7 +136,7 @@ test('storage failure preserves an actionable page and retry loads repaired data
     Object.assign(window, {
       isTauri: true,
       __TAURI_INTERNALS__: { invoke: async (command: string) => {
-        if (command === 'list_projects') return [];
+        if (command === 'list_projects' || command === 'scan_installed_tools_fast') return [];
         if (command === 'get_bootstrap') {
           if (!(window as any).__storageRepaired) throw { code: 'storage_unavailable', message: '无法打开本机数据库', action: '先备份原数据库，再检查磁盘和权限；修复后点击重试。', data_directory: 'C:\\Users\\test\\AppData\\Roaming\\Cliora' };
         }

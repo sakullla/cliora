@@ -5,6 +5,8 @@ import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, IconButton } from '../../components/ui';
 import { modLabel } from '../../lib/shortcut';
+import { formatFailure } from '../../lib/feedback';
+import { inlineActions, jumpReason } from './inboxDecision';
 import styles from './GlobalInboxPopover.module.css';
 import type { AcpInboxRequest } from './acpStore';
 
@@ -129,7 +131,7 @@ export function GlobalInboxPanel({
   const panelRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [answering, setAnswering] = useState<{ id: string; decision: 'approve' | 'deny' } | null>(null);
   const [inlineError, setInlineError] = useState<{ id: string; message: string } | null>(null);
 
   const grouped = useMemo(() => {
@@ -231,53 +233,27 @@ export function GlobalInboxPanel({
     });
   }
 
-  function inlineAllowed(item: GlobalInboxItem): { approve: boolean; deny: boolean } {
-    const req = item.request;
-    if (!onRespondInline || item.section !== 'blocking' || !req || !req.id || req.redline) {
-      return { approve: false, deny: false };
-    }
-    if (req.actionKind === 'access') return { approve: true, deny: true };
-    if (req.actionKind === 'permission') {
-      return {
-        approve: Boolean(req.allowOptionId),
-        deny: Boolean(req.rejectOptionId),
-      };
-    }
-    return { approve: false, deny: false };
-  }
-
   async function handleInlineDecision(item: GlobalInboxItem, decision: 'approve' | 'deny') {
-    if (!onRespondInline || busyId) return;
-    setBusyId(item.id);
+    if (!onRespondInline || answering) return;
+    const index = grouped.blocking.findIndex((entry) => entry.id === item.id);
+    setAnswering({ id: item.id, decision });
     setInlineError(null);
     try {
       await onRespondInline(item, decision);
-      // Advance focus smoothly to the next actionable item in the popover without leaving the current session.
       requestAnimationFrame(() => {
-        const nextBtn = panelRef.current?.querySelector<HTMLButtonElement>(
-          '[data-inbox-inline-approve]:not(:disabled), [data-inbox-item] button',
-        );
-        if (nextBtn) nextBtn.focus({ preventScroll: true });
-        else panelRef.current?.focus({ preventScroll: true });
+        const panel = panelRef.current;
+        if (!panel || (document.activeElement !== document.body && !panel.contains(document.activeElement))) return;
+        // Focus the next row, never an action that could approve on a second Enter.
+        const rows = panel.querySelectorAll<HTMLButtonElement>('[data-section="blocking"] [data-inbox-open]');
+        const next = rows[index] ?? rows[0] ?? panel.querySelector<HTMLButtonElement>('[data-inbox-open]');
+        (next ?? panel).focus({ preventScroll: true });
+        next?.scrollIntoView({ block: 'nearest' });
       });
     } catch (err) {
-      const message = err && typeof err === 'object' && 'message' in err
-        ? String((err as { message?: unknown }).message ?? '')
-        : String(err ?? '');
-      setInlineError({ id: item.id, message: message || t('sessions.inboxInlineFailed') });
+      setInlineError({ id: item.id, message: formatFailure(err, t('sessions.inboxInlineFailed'), '') });
     } finally {
-      setBusyId(null);
+      setAnswering(null);
     }
-  }
-
-  function redlineHint(item: GlobalInboxItem): string {
-    const reason = item.request?.redlineReason;
-    if (reason === 'prompt_secret_redline') return t('sessions.inboxJumpOnlySecret');
-    if (reason === 'question') return t('sessions.inboxJumpOnlyQuestion');
-    if (reason === 'elicitation') return t('sessions.inboxJumpOnlyElicitation');
-    if (reason === 'auth') return t('sessions.inboxJumpOnlyAuth');
-    if (reason === 'ambiguous_options') return t('sessions.inboxJumpOnlyComplex');
-    return '';
   }
 
   if (!open) return null;
@@ -345,12 +321,12 @@ export function GlobalInboxPanel({
                 </header>
                 <ul className={styles.list}>
                   {list.map((item) => {
-                    const eligible = inlineAllowed(item);
+                    const eligible = inlineActions(section === 'blocking' && onRespondInline ? item.request : undefined);
                     const hasInline = eligible.approve || eligible.deny;
                     const expanded = expandedIds.has(item.id);
                     const summary = item.request?.summary;
-                    const jumpOnlyNote = section === 'blocking' && item.request && !hasInline ? redlineHint(item) : '';
-                    const isBusy = busyId === item.id;
+                    const jumpOnlyNote = section === 'blocking' && !hasInline ? jumpReason(item.request) : null;
+                    const isBusy = answering?.id === item.id;
                     return (
                     <li key={item.id} className={styles.row} data-inbox-item={item.sessionId} data-section={section}
                       data-inbox-request={item.request?.id} data-inbox-kind={item.request?.kind}
@@ -359,7 +335,7 @@ export function GlobalInboxPanel({
                       <div className={styles.rowMain}>
                         <button
                           type="button"
-                          className={styles.rowBtn}
+                          className={styles.rowBtn} data-inbox-open=""
                           title={`${item.title} · ${item.hostLabel}${item.branch ? ` · ${item.branch}` : ''}\n${t('sessions.inboxJumpHint')}`}
                           onClick={() => {
                             onSelectItem(item);
@@ -439,7 +415,8 @@ export function GlobalInboxPanel({
                                   <Button
                                     size="sm"
                                     variant="ghost"
-                                    disabled={isBusy}
+                                    disabled={!!answering}
+                                    loading={isBusy && answering.decision === 'deny'}
                                     data-inbox-inline-deny=""
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -453,8 +430,8 @@ export function GlobalInboxPanel({
                                   <Button
                                     size="sm"
                                     variant="secondary"
-                                    disabled={isBusy}
-                                    loading={isBusy}
+                                    disabled={!!answering}
+                                    loading={isBusy && answering.decision === 'approve'}
                                     data-inbox-inline-approve=""
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -468,7 +445,7 @@ export function GlobalInboxPanel({
                             ) : (
                               <span className={styles.redlineNote} data-inbox-jump-only="">
                                 <Icon name={item.request?.redlineReason === 'prompt_secret_redline' ? 'lock' : 'arrowUpRight'} size={11} />
-                                <span>{jumpOnlyNote}</span>
+                                <span>{jumpOnlyNote && t(jumpOnlyNote)}</span>
                               </span>
                             )}
                           </div>

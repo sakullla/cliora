@@ -2752,20 +2752,16 @@ fn lookup_target(
     .optional()
 }
 
+fn list_targets_on(conn: &rusqlite::Connection) -> Result<Vec<RemoteTarget>, String> {
+    let mut statement = conn
+        .prepare(&format!("SELECT {TARGET_COLUMNS} FROM remote_targets ORDER BY name COLLATE NOCASE,id"))
+        .map_err(|e| e.to_string())?;
+    let rows = statement.query_map([], target_row).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
 pub fn list_targets(db: &Database) -> Result<Vec<RemoteTarget>, RemoteError> {
-    db.with_read_connection(|conn| {
-        let mut statement = conn
-            .prepare(&format!(
-                "SELECT {TARGET_COLUMNS} FROM remote_targets ORDER BY name COLLATE NOCASE,id"
-            ))
-            .map_err(|e| e.to_string())?;
-        let rows = statement
-            .query_map([], target_row)
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
-    })
-    .map_err(RemoteError::Storage)
+    db.with_read_connection(list_targets_on).map_err(RemoteError::Storage)
 }
 
 pub fn target(db: &Database, id: &str) -> Result<RemoteTarget, RemoteError> {
@@ -3493,357 +3489,11 @@ pub fn delete_project(db: &Database, id: &str) -> Result<(), RemoteError> {
 // OpenSSH `~/.ssh/config` Read-Only Preview & Batch Import (R12)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshConfigImportCandidate {
-    pub alias: String,
-    pub host_name: String,
-    pub user: String,
-    pub user_inferred: bool,
-    pub port: u16,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub identity_file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub proxy_jump: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ssh_config: Option<String>,
-    #[serde(default)]
-    pub unsupported_directives: Vec<String>,
-    pub source_file: String,
-    pub duplicate: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duplicate_target_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duplicate_reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshConfigImportPreview {
-    pub source_path: String,
-    pub candidates: Vec<SshConfigImportCandidate>,
-    #[serde(default)]
-    pub skipped_patterns: Vec<String>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshConfigImportSelection {
-    pub alias: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub user: Option<String>,
-    #[serde(default)]
-    pub port: Option<u16>,
-    #[serde(default)]
-    pub default_path: Option<String>,
-    #[serde(default)]
-    pub overwrite_duplicate: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshConfigImportSkipped {
-    pub alias: String,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshConfigImportResult {
-    pub source_path: String,
-    pub imported: Vec<RemoteTarget>,
-    pub skipped: Vec<SshConfigImportSkipped>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-fn default_ssh_user_fallback() -> String {
-    for key in ["USER", "USERNAME", "LOGNAME"] {
-        if let Ok(value) = std::env::var(key) {
-            let trimmed = value.trim();
-            if valid_text(trimmed, 64)
-                && !trimmed
-                    .chars()
-                    .any(|ch| ch.is_whitespace() || matches!(ch, '/' | '\\' | '@'))
-            {
-                return trimmed.to_owned();
-            }
-        }
-    }
-    "root".to_owned()
-}
-
-fn expand_ssh_config_input_path(path: &Path) -> std::path::PathBuf {
-    let raw = path.to_string_lossy();
-    if raw == "~" {
-        return dirs::home_dir().unwrap_or_else(|| path.to_path_buf());
-    }
-    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
-        }
-    }
-    path.to_path_buf()
-}
-
-fn find_duplicate_target<'a>(
-    existing: &'a [RemoteTarget],
-    target_name: &str,
-    candidate_hosts: &[&str],
-    port: u16,
-    user: &str,
-) -> Option<(&'a RemoteTarget, &'static str)> {
-    if let Some(found) = existing
-        .iter()
-        .find(|target| target.name.eq_ignore_ascii_case(target_name))
-    {
-        return Some((found, "name"));
-    }
-    if let Some(found) = existing.iter().find(|target| {
-        target.port == port
-            && target.user.eq_ignore_ascii_case(user)
-            && candidate_hosts
-                .iter()
-                .any(|host| !host.is_empty() && target.host.eq_ignore_ascii_case(host))
-    }) {
-        return Some((found, "endpoint"));
-    }
-    None
-}
-
-/// Strictly read-only preview of OpenSSH config hosts (`~/.ssh/config` by default
-/// or a user-selected file). Marks existing duplicates and never reads any
-/// `IdentityFile` private key contents.
-pub fn preview_ssh_config_import(
-    db: &Database,
-    path: Option<&Path>,
-) -> Result<SshConfigImportPreview, RemoteError> {
-    let default_path = ssh_config::default_ssh_config_path();
-    let (config_path, is_custom) = match path.filter(|p| !p.as_os_str().is_empty()) {
-        Some(custom) => {
-            let expanded = expand_ssh_config_input_path(custom);
-            let is_custom = default_path
-                .as_deref()
-                .is_none_or(|default| default != expanded.as_path());
-            (expanded, is_custom)
-        }
-        None => {
-            let resolved = default_path
-                .ok_or_else(|| RemoteError::Storage("无法定位默认 ~/.ssh/config 路径".into()))?;
-            (resolved, false)
-        }
-    };
-
-    if !is_custom && !config_path.exists() {
-        return Ok(SshConfigImportPreview {
-            source_path: config_path.display().to_string(),
-            candidates: Vec::new(),
-            skipped_patterns: Vec::new(),
-            warnings: vec![format!(
-                "默认 SSH 配置文件不存在：{}",
-                config_path.display()
-            )],
-        });
-    }
-
-    let parsed = ssh_config::parse_ssh_config_file(&config_path).map_err(RemoteError::Storage)?;
-    let existing = list_targets(db)?;
-    let fallback_user = default_ssh_user_fallback();
-
-    let candidates = parsed
-        .hosts
-        .into_iter()
-        .map(|entry| {
-            let (user, user_inferred) = match entry.user {
-                Some(u) if !u.trim().is_empty() => (u, false),
-                _ => (fallback_user.clone(), true),
-            };
-            let duplicate = find_duplicate_target(
-                &existing,
-                &entry.alias,
-                &[entry.alias.as_str(), entry.host_name.as_str()],
-                entry.port,
-                &user,
-            );
-            let ssh_config_ref = if entry.proxy_jump.is_some() || is_custom {
-                Some(parsed.source_path.clone())
-            } else {
-                None
-            };
-            SshConfigImportCandidate {
-                alias: entry.alias,
-                host_name: entry.host_name,
-                user,
-                user_inferred,
-                port: entry.port,
-                // Preserve path reference only; never open, stat, or read private key bytes.
-                identity_file: entry.identity_file,
-                proxy_jump: entry.proxy_jump,
-                ssh_config: ssh_config_ref,
-                unsupported_directives: entry.unsupported_directives,
-                source_file: entry.source_file,
-                duplicate: duplicate.is_some(),
-                duplicate_target_id: duplicate.map(|(target, _)| target.id.clone()),
-                duplicate_reason: duplicate.map(|(_, reason)| reason.to_owned()),
-            }
-        })
-        .collect();
-
-    Ok(SshConfigImportPreview {
-        source_path: parsed.source_path,
-        candidates,
-        skipped_patterns: parsed.skipped_patterns,
-        warnings: parsed.warnings,
-    })
-}
-
-/// Batch import checked hosts from an OpenSSH config file into `remote_targets`.
-/// Skips duplicates unless explicitly allowed, preserves `IdentityFile` path
-/// references without ever reading private key files, and returns imported and
-/// skipped summaries.
-pub fn import_ssh_config_hosts(
-    db: &Database,
-    path: Option<&Path>,
-    selections: &[SshConfigImportSelection],
-) -> Result<SshConfigImportResult, RemoteError> {
-    let preview = preview_ssh_config_import(db, path)?;
-    if selections.is_empty() {
-        return Ok(SshConfigImportResult {
-            source_path: preview.source_path,
-            imported: Vec::new(),
-            skipped: Vec::new(),
-            warnings: preview.warnings,
-        });
-    }
-
-    let candidate_map: BTreeMap<String, SshConfigImportCandidate> = preview
-        .candidates
-        .into_iter()
-        .map(|candidate| (candidate.alias.clone(), candidate))
-        .collect();
-    let mut existing = list_targets(db)?;
-    let mut seen_aliases = HashSet::new();
-    let mut imported = Vec::new();
-    let mut skipped = Vec::new();
-
-    for selection in selections {
-        let alias = selection.alias.trim();
-        if alias.is_empty() || !seen_aliases.insert(alias.to_owned()) {
-            continue;
-        }
-        let Some(candidate) = candidate_map.get(alias) else {
-            skipped.push(SshConfigImportSkipped {
-                alias: alias.to_owned(),
-                reason: "配置中未找到对应 Host 条目".into(),
-            });
-            continue;
-        };
-
-        let target_name = selection
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&candidate.alias)
-            .to_owned();
-        let target_user = selection
-            .user
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&candidate.user)
-            .to_owned();
-        let target_port = selection
-            .port
-            .filter(|&port| port > 0)
-            .unwrap_or(candidate.port);
-        // When ProxyJump is declared, route SSH through the Host alias with `-F <config>`
-        // so OpenSSH honors ProxyJump and host-specific directives automatically.
-        let target_host = if candidate.proxy_jump.is_some() {
-            candidate.alias.clone()
-        } else {
-            candidate.host_name.clone()
-        };
-        let target_default_path = selection
-            .default_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-
-        let existing_match = find_duplicate_target(
-            &existing,
-            &target_name,
-            &[
-                target_host.as_str(),
-                candidate.alias.as_str(),
-                candidate.host_name.as_str(),
-            ],
-            target_port,
-            &target_user,
-        );
-        if let Some((dup, _)) = existing_match {
-            if !selection.overwrite_duplicate {
-                skipped.push(SshConfigImportSkipped {
-                    alias: candidate.alias.clone(),
-                    reason: format!("已存在重复远程主机：{}", dup.name),
-                });
-                continue;
-            }
-        }
-
-        let target = RemoteTarget {
-            id: existing_match
-                .filter(|_| selection.overwrite_duplicate)
-                .map(|(dup, _)| dup.id.clone())
-                .unwrap_or_else(|| Uuid::new_v4().to_string()),
-            name: target_name,
-            host: target_host,
-            port: target_port,
-            user: target_user,
-            auth_method: "key".into(),
-            identity_file: candidate.identity_file.clone(),
-            ssh_config: candidate.ssh_config.clone(),
-            default_path: target_default_path,
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        };
-
-        if let Err(error) = validate_target(&target) {
-            skipped.push(SshConfigImportSkipped {
-                alias: candidate.alias.clone(),
-                reason: error.to_string(),
-            });
-            continue;
-        }
-
-        match save_target(db, target) {
-            Ok(saved) => {
-                existing.retain(|item| item.id != saved.id);
-                existing.push(saved.clone());
-                imported.push(saved);
-            }
-            Err(error) => {
-                skipped.push(SshConfigImportSkipped {
-                    alias: candidate.alias.clone(),
-                    reason: error.to_string(),
-                });
-            }
-        }
-    }
-
-    Ok(SshConfigImportResult {
-        source_path: preview.source_path,
-        imported,
-        skipped,
-        warnings: preview.warnings,
-    })
-}
+mod ssh_import;
+pub use ssh_import::{
+    import_ssh_config_hosts, preview_ssh_config_import, SshConfigImportPreview,
+    SshConfigImportResult, SshConfigImportSelection,
+};
 
 // ---------------------------------------------------------------------------
 // Remote Host Probe (`sys.probe`)
@@ -4846,12 +4496,6 @@ pub(crate) mod tests {
         let config_path = temp.path().join("ssh_config");
         let config_text = format!(
             r#"
-Host *
-  User default-dev
-  Port 2222
-  IdentityFile "{key}"
-  ServerAliveInterval 60
-
 Host prod-web
   HostName 10.1.0.10
   User deploy
@@ -4866,6 +4510,12 @@ Host existing-api
   HostName 10.0.0.99
   User ops
   Port 22
+
+Host *
+  User default-dev
+  Port 2222
+  IdentityFile "{key}"
+  ServerAliveInterval 60
 
 Host *.wildcard !negated
   User ignored
@@ -4911,6 +4561,7 @@ Host *.wildcard !negated
         let result = import_ssh_config_hosts(
             &db,
             Some(&config_path),
+            &preview.revision,
             &[
                 SshConfigImportSelection {
                     alias: "prod-web".into(),
@@ -5071,9 +4722,11 @@ Host bastion-box
         .unwrap();
 
         // First import under custom name "Bastion A" (stored target.host = "bastion-box").
+        let preview = preview_ssh_config_import(&db, Some(&config_path)).unwrap();
         let first = import_ssh_config_hosts(
             &db,
             Some(&config_path),
+            &preview.revision,
             &[SshConfigImportSelection {
                 alias: "bastion-box".into(),
                 name: Some("Bastion A".into()),
@@ -5101,6 +4754,7 @@ Host bastion-box
         let second = import_ssh_config_hosts(
             &db,
             Some(&config_path),
+            &preview.revision,
             &[SshConfigImportSelection {
                 alias: "bastion-box".into(),
                 name: Some("Bastion B".into()),
@@ -5120,6 +4774,7 @@ Host bastion-box
         let third = import_ssh_config_hosts(
             &db,
             Some(&config_path),
+            &preview.revision,
             &[SshConfigImportSelection {
                 alias: "bastion-box".into(),
                 name: Some("Bastion B".into()),

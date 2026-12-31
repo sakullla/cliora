@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 pub const MAX_MAILBOX_BODY_BYTES: usize = 8192;
 /// Maximum UTF-8 byte length of one compiled upstream summary attached to a task.
 pub const MAX_UPSTREAM_SUMMARY_BYTES: usize = 4096;
+pub(super) const MAX_UPSTREAM_ITEMS: usize = 16;
 /// Maximum number of `owned_paths` entries allowed on a single task.
 pub const MAX_OWNED_PATHS: usize = 64;
+const MAX_PATH_BYTES: usize = 4096;
+const MAX_SCOPE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -241,7 +244,9 @@ pub enum DeliveryState {
     Pending,
     Delivered,
     Deferred,
+    InboxOnly,
     Read,
+    Superseded,
 }
 
 impl DeliveryState {
@@ -250,7 +255,9 @@ impl DeliveryState {
             Self::Pending => "pending",
             Self::Delivered => "delivered",
             Self::Deferred => "deferred",
+            Self::InboxOnly => "inbox_only",
             Self::Read => "read",
+            Self::Superseded => "superseded",
         }
     }
 
@@ -259,7 +266,9 @@ impl DeliveryState {
             "pending" => Ok(Self::Pending),
             "delivered" => Ok(Self::Delivered),
             "deferred" => Ok(Self::Deferred),
+            "inbox_only" => Ok(Self::InboxOnly),
             "read" => Ok(Self::Read),
+            "superseded" => Ok(Self::Superseded),
             other => Err(format!("未知的消息投递状态：{other}")),
         }
     }
@@ -313,6 +322,10 @@ pub enum VerificationGate {
 }
 
 impl VerificationGate {
+    pub fn is_reviewer(&self, member_id: &str) -> bool {
+        matches!(self, Self::Reviewer { reviewer_member_id, .. } if reviewer_member_id == member_id)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         match self {
             Self::Command { command, timeout_secs, .. } => {
@@ -320,8 +333,8 @@ impl VerificationGate {
                     return Err("验证门禁命令不能为空".into());
                 }
                 if let Some(secs) = timeout_secs {
-                    if *secs == 0 || *secs > 600 {
-                        return Err("验证门禁超时需在 1 至 600 秒之间".into());
+                    if *secs == 0 || *secs > super::scheduler::MAX_GATE_TIMEOUT_SECS {
+                        return Err("验证门禁超时需在 1 至 300 秒之间".into());
                     }
                 }
                 Ok(())
@@ -353,28 +366,36 @@ pub struct TaskContract {
 }
 
 /// Build a bounded structured upstream summary from completed dependency tasks.
-pub fn build_upstream_summary(completed_deps: &[(&str, &str, &str)]) -> String {
+pub fn build_upstream_summary(completed_deps: &[(&str, &str, &str)], total: usize) -> String {
     if completed_deps.is_empty() {
         return String::new();
     }
+    // A verbose first report must not crowd out the other dependencies.
+    // Keep the task IDs so the recipient can fetch a full result on demand.
+    let visible = completed_deps.len().min(MAX_UPSTREAM_ITEMS);
+    let omitted = total.saturating_sub(visible);
     let mut out = String::new();
-    for (task_id, title, summary) in completed_deps {
-        let clean_summary = summary.trim();
-        let entry = if clean_summary.is_empty() {
-            format!("- [{task_id}] {title}（已完成）\n")
+    let mut remaining = MAX_UPSTREAM_SUMMARY_BYTES - 96;
+    for (index, (id, title, summary)) in completed_deps.iter().take(visible).enumerate() {
+        let share = remaining / (visible - index);
+        let summary = summary.trim();
+        // Leave room for findings even when a long worktree name consumes
+        // most of the label. An ellipsis is a cue to fetch the exact path.
+        let label = truncate_utf8(title, share.saturating_sub(id.len() + 12) / 2);
+        let more = if label.len() < title.len() { "…" } else { "" };
+        let entry = format!("- [{id}] {label}{more}: {}", if summary.is_empty() { "已完成" } else { summary });
+        let start = out.len();
+        if entry.len() + 1 > share {
+            out.push_str(truncate_utf8(&entry, share.saturating_sub(4)));
+            out.push('…');
         } else {
-            format!("- [{task_id}] {title}: {clean_summary}\n")
-        };
-        if out.len().saturating_add(entry.len()) > MAX_UPSTREAM_SUMMARY_BYTES {
-            let remaining = MAX_UPSTREAM_SUMMARY_BYTES.saturating_sub(out.len()).saturating_sub(16);
-            if remaining > 0 {
-                let truncated = truncate_utf8(&entry, remaining);
-                out.push_str(truncated);
-                out.push_str("…(truncated)\n");
-            }
-            break;
+            out.push_str(&entry);
         }
-        out.push_str(&entry);
+        out.push('\n');
+        remaining = remaining.saturating_sub(out.len() - start);
+    }
+    if omitted > 0 {
+        out.push_str(&format!("另有 {omitted} 项前置任务，可用 task_context 按需查看。"));
     }
     out.trim_end().to_owned()
 }
@@ -398,9 +419,6 @@ pub fn validate_dag_edges(
     valid_task_ids: &HashSet<String>,
 ) -> Result<(), String> {
     let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
-    for id in valid_task_ids {
-        adjacency.entry(id.as_str()).or_default();
-    }
 
     for (task_id, dep_id) in existing_edges.iter().chain(proposed_edges.iter()) {
         if task_id == dep_id {
@@ -412,60 +430,49 @@ pub fn validate_dag_edges(
         if !valid_task_ids.contains(dep_id) {
             return Err(format!("前置依赖任务不存在或不属于当前团队：{dep_id}"));
         }
-        let deps = adjacency.entry(task_id.as_str()).or_default();
-        if !deps.contains(&dep_id.as_str()) {
-            deps.push(dep_id.as_str());
-        }
+        adjacency.entry(task_id.as_str()).or_default().push(dep_id.as_str());
+    }
+    for deps in adjacency.values_mut() {
+        deps.sort_unstable();
+        deps.dedup();
     }
 
-    // 3-color DFS: 0 = unvisited, 1 = visiting (on stack), 2 = visited.
-    let mut color: HashMap<&str, u8> = HashMap::with_capacity(valid_task_ids.len());
-    let mut stack_path: Vec<&str> = Vec::new();
-    let mut nodes: Vec<&str> = valid_task_ids.iter().map(String::as_str).collect();
+    // Iterative three-color DFS. A chain from a large batch can exceed
+    // the thread stack. Sort each list once and retain its next edge.
+    let mut visited = HashSet::with_capacity(adjacency.len());
+    let mut active = HashMap::new();
+    let mut path = Vec::new();
+    let mut nodes: Vec<_> = adjacency.keys().copied().collect();
     nodes.sort_unstable();
-
-    for node in nodes {
-        if color.get(node).copied().unwrap_or(0) != 0 {
+    for start in nodes {
+        if visited.contains(start) {
             continue;
         }
-        if let Some(cycle) = dfs_find_cycle(node, &adjacency, &mut color, &mut stack_path) {
-            return Err(format!("检测到循环依赖，已拒绝写入：{}", cycle.join(" -> ")));
-        }
-    }
-    Ok(())
-}
-
-fn dfs_find_cycle<'a>(
-    node: &'a str,
-    adjacency: &HashMap<&'a str, Vec<&'a str>>,
-    color: &mut HashMap<&'a str, u8>,
-    path: &mut Vec<&'a str>,
-) -> Option<Vec<String>> {
-    color.insert(node, 1);
-    path.push(node);
-    if let Some(neighbors) = adjacency.get(node) {
-        let mut sorted = neighbors.clone();
-        sorted.sort_unstable();
-        for &next in &sorted {
-            match color.get(next).copied().unwrap_or(0) {
-                1 => {
-                    let start = path.iter().position(|entry| *entry == next).unwrap_or(0);
-                    let mut cycle: Vec<String> = path[start..].iter().map(|s| (*s).to_owned()).collect();
-                    cycle.push(next.to_owned());
-                    return Some(cycle);
+        active.insert(start, 0);
+        path.push((start, 0));
+        while let Some((node, cursor)) = path.pop() {
+            let Some(&next) = adjacency.get(node).and_then(|edges| edges.get(cursor)) else {
+                active.remove(node);
+                visited.insert(node);
+                continue;
+            };
+            path.push((node, cursor + 1));
+            if let Some(&first) = active.get(next) {
+                let cycle = &path[first..];
+                let mut ids: Vec<_> = cycle.iter().take(12).map(|(id, _)| *id).collect();
+                if cycle.len() > ids.len() {
+                    ids.push("…");
                 }
-                0 => {
-                    if let Some(cycle) = dfs_find_cycle(next, adjacency, color, path) {
-                        return Some(cycle);
-                    }
-                }
-                _ => {}
+                ids.push(next);
+                return Err(format!("检测到循环依赖，已拒绝写入：{}", ids.join(" -> ")));
+            }
+            if !visited.contains(next) {
+                active.insert(next, path.len());
+                path.push((next, 0));
             }
         }
     }
-    path.pop();
-    color.insert(node, 2);
-    None
+    Ok(())
 }
 
 /// Resolve whether a `Pending` or `Blocked` task should transition to `Ready` or `Blocked`
@@ -489,6 +496,7 @@ pub fn sanitize_owned_paths(raw_paths: &[String]) -> Result<Vec<String>, String>
         return Err(format!("单个任务最多声明 {MAX_OWNED_PATHS} 条 ownedPaths"));
     }
     let mut normalized = Vec::new();
+    let mut total = 0;
     for raw in raw_paths {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -496,6 +504,10 @@ pub fn sanitize_owned_paths(raw_paths: &[String]) -> Result<Vec<String>, String>
         }
         let clean = normalize_scope_path(trimmed)?;
         if !normalized.contains(&clean) {
+            total += clean.len();
+            if total > MAX_SCOPE_BYTES {
+                return Err("单个任务的 ownedPaths 总长度不能超过 64 KiB".into());
+            }
             normalized.push(clean);
         }
     }
@@ -506,6 +518,9 @@ pub fn sanitize_owned_paths(raw_paths: &[String]) -> Result<Vec<String>, String>
 /// Rejects parent traversal (`..`) segments.
 pub fn normalize_scope_path(raw: &str) -> Result<String, String> {
     let replaced = raw.trim().replace('\\', "/");
+    if replaced.len() > MAX_PATH_BYTES || replaced.starts_with('/') || replaced.contains(['\0', '\n', '\r']) {
+        return Err("ownedPaths 必须是单行相对路径，每条不超过 4 KiB".into());
+    }
     let mut segments: Vec<&str> = Vec::new();
     for part in replaced.split('/') {
         let seg = part.trim();
@@ -514,6 +529,9 @@ pub fn normalize_scope_path(raw: &str) -> Result<String, String> {
         }
         if seg == ".." {
             return Err(format!("ownedPaths 不允许包含上级目录穿越：{raw}"));
+        }
+        if segments.is_empty() && matches!(seg.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..]) {
+            return Err("ownedPaths 不能包含盘符".into());
         }
         segments.push(seg);
     }
@@ -528,9 +546,9 @@ pub fn normalize_scope_path(raw: &str) -> Result<String, String> {
 pub fn normalize_worktree_root(raw: &str) -> String {
     let trimmed = raw.trim().replace('\\', "/");
     let trimmed = trimmed.trim_end_matches('/');
-    #[cfg(windows)]
-    let normalized = trimmed.to_ascii_lowercase();
-    #[cfg(not(windows))]
+    #[cfg(any(windows, target_os = "macos"))]
+    let normalized = trimmed.to_lowercase();
+    #[cfg(not(any(windows, target_os = "macos")))]
     let normalized = trimmed.to_owned();
     if normalized.is_empty() {
         "/".to_owned()
@@ -541,7 +559,7 @@ pub fn normalize_worktree_root(raw: &str) -> String {
 
 /// Parsed representation of a normalized scope path / glob pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct PathScope {
+pub(super) struct PathScope {
     /// Concrete directory/file prefix segments before the first wildcard.
     prefix: Vec<String>,
     /// Optional single-level filename glob directly under `prefix` (e.g. `*.rs`).
@@ -596,7 +614,7 @@ fn parse_path_scope(normalized: &str) -> PathScope {
 }
 
 fn glob_segment_matches(pattern: &str, text: &str) -> bool {
-    glob::Pattern::new(pattern).is_ok_and(|compiled| compiled.matches(text))
+    pattern == text || glob::Pattern::new(pattern).map_or(true, |compiled| compiled.matches(text))
 }
 
 fn leaf_globs_may_overlap(a: &str, b: &str) -> bool {
@@ -605,8 +623,8 @@ fn leaf_globs_may_overlap(a: &str, b: &str) -> bool {
     }
     // Check extension-only patterns like `*.rs` vs `*.ts`.
     if let (Some(ext_a), Some(ext_b)) = (a.strip_prefix("*."), b.strip_prefix("*.")) {
-        if !ext_a.contains('*') && !ext_b.contains('*') && !ext_a.contains('?') && !ext_b.contains('?') {
-            return ext_a == ext_b;
+        if !ext_a.contains(['*', '?', '[']) && !ext_b.contains(['*', '?', '[']) {
+            return ext_a == ext_b || ext_a.ends_with(&format!(".{ext_b}")) || ext_b.ends_with(&format!(".{ext_a}"));
         }
     }
     // Conservative fallback for complex glob pairs in the same directory.
@@ -616,15 +634,18 @@ fn leaf_globs_may_overlap(a: &str, b: &str) -> bool {
 /// Returns `true` when two normalized path scopes could write to the same file
 /// or overlapping directory subtree.
 pub fn paths_overlap(raw_a: &str, raw_b: &str) -> bool {
-    let Ok(norm_a) = normalize_scope_path(raw_a) else {
-        return true;
-    };
-    let Ok(norm_b) = normalize_scope_path(raw_b) else {
-        return true;
-    };
-    let a = parse_path_scope(&norm_a);
-    let b = parse_path_scope(&norm_b);
+    scopes_overlap(&prepare_scope(raw_a), &prepare_scope(raw_b))
+}
 
+pub(super) fn prepare_scope(raw: &str) -> PathScope {
+    // Unknown historical patterns must not silently grant a concurrent write.
+    let normalized = normalize_scope_path(raw).unwrap_or_else(|_| ".".into());
+    #[cfg(any(windows, target_os = "macos"))]
+    let normalized = normalized.to_lowercase();
+    parse_path_scope(&normalized)
+}
+
+pub(super) fn scopes_overlap(a: &PathScope, b: &PathScope) -> bool {
     // Whole-tree root scope overlaps everything.
     if (a.prefix.is_empty() && a.recursive) || (b.prefix.is_empty() && b.recursive) {
         return true;
@@ -649,9 +670,9 @@ pub fn paths_overlap(raw_a: &str, raw_b: &str) -> bool {
     }
 
     let (shorter, longer) = if a.prefix.len() < b.prefix.len() {
-        (&a, &b)
+        (a, b)
     } else {
-        (&b, &a)
+        (b, a)
     };
 
     if let Some(leaf_glob) = &shorter.leaf_glob {
@@ -741,6 +762,17 @@ mod tests {
     }
 
     #[test]
+    fn deep_dependency_chain_and_cycle_do_not_depend_on_thread_stack_size() {
+        let ids: Vec<_> = (0..20_000).map(|n| format!("node-{n:05}")).collect();
+        let valid = ids.iter().cloned().collect();
+        let edges: Vec<_> = ids.windows(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect();
+        assert!(validate_dag_edges(&[], &edges, &valid).is_ok());
+        let back_edge = (ids.last().unwrap().clone(), ids[0].clone());
+        let error = validate_dag_edges(&edges, &[back_edge], &valid).unwrap_err();
+        assert!(error.contains("循环依赖") && error.len() < 512);
+    }
+
+    #[test]
     fn dag_rejects_self_loop_and_direct_or_indirect_cycles() {
         let ids = set(&["t1", "t2", "t3"]);
         // Valid chain: t2 depends on t1, t3 depends on t2.
@@ -785,6 +817,11 @@ mod tests {
         assert!(paths_overlap("src/auth/*.rs", "src/auth/login.rs"));
         assert!(paths_overlap("./src/auth/login.rs", "src\\auth\\login.rs"));
         assert!(paths_overlap(".", "src/anything.rs"));
+        assert!(paths_overlap("src/*.d.ts", "src/*.ts"));
+        assert!(paths_overlap("src/*.t[sl]", "src/*.ts"));
+        assert!(paths_overlap("src/**/test.rs", "src/sub/test.rs"));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(paths_overlap("Src/Index.ts", "src/index.ts"));
 
         // Siblings must NOT falsely conflict.
         assert!(!paths_overlap("src/auth", "src/auth2"));
@@ -794,6 +831,12 @@ mod tests {
 
         // Traversal rejected.
         assert!(normalize_scope_path("../outside.rs").is_err());
+        for invalid in ["/tmp/out", r"\\host\out", r"C:\out", "./D:out", "a\0b", "a\nb", "a/ .. /b"] {
+            assert!(normalize_scope_path(invalid).is_err(), "{invalid}");
+        }
+        assert!(normalize_scope_path(&"a".repeat(4097)).is_err());
+        let too_many_bytes = (0..17).map(|n| format!("{n}/{}", "a".repeat(4000))).collect::<Vec<_>>();
+        assert!(sanitize_owned_paths(&too_many_bytes).is_err());
 
         // Lease conflict checks worktree isolation and read/write modes.
         let active = vec![ActiveLease {
@@ -839,7 +882,7 @@ mod tests {
     #[test]
     fn upstream_summary_is_compact_and_bounded() {
         let huge = "x".repeat(MAX_UPSTREAM_SUMMARY_BYTES * 2);
-        let summary = build_upstream_summary(&[("t1", "Build API", &huge)]);
+        let summary = build_upstream_summary(&[("t1", "Build API", &huge)], 1);
         assert!(summary.len() <= MAX_UPSTREAM_SUMMARY_BYTES);
         assert!(summary.contains("Build API"));
     }

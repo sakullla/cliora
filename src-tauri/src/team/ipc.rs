@@ -35,17 +35,32 @@ pub const CODE_ERROR: &str = "team_error";
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_CONNECTIONS: usize = 16;
-const ACCEPT_POLL: Duration = Duration::from_millis(40);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(40);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TeamIpcOperation {
-    TeamStatus,
-    ListReadyTasks,
+    TeamStatus {
+        #[serde(default)]
+        offset: u32,
+    },
+    ListReadyTasks {
+        #[serde(default)]
+        offset: u32,
+    },
+    TaskContext {
+        #[serde(rename = "taskId")]
+        task_id: String,
+    },
     CreateTasks {
+        #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         tasks: Vec<CreateTeamTaskInput>,
+    },
+    UpdateTask {
+        patch: super::store::LeadTaskPatch,
     },
     ClaimTask {
         #[serde(rename = "taskId")]
@@ -62,6 +77,10 @@ pub enum TeamIpcOperation {
         reviewer_notes: Option<String>,
     },
     SendMessage {
+        #[serde(rename = "inboxOnly", default, skip_serializing_if = "std::ops::Not::not")]
+        inbox_only: bool,
+        #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         #[serde(rename = "toMemberId", default)]
         to_member_id: Option<String>,
         #[serde(rename = "taskId", default)]
@@ -73,6 +92,10 @@ pub enum TeamIpcOperation {
     ReadInbox {
         #[serde(rename = "includeRead", default)]
         include_read: bool,
+        #[serde(rename = "messageId", default)]
+        message_id: Option<String>,
+        #[serde(rename = "beforeMessageId", default)]
+        before_message_id: Option<String>,
     },
 }
 
@@ -134,13 +157,17 @@ impl TokenRegistry {
         Self::default()
     }
 
-    pub fn issue(&self, team_id: &str, member_id: &str, session_id: Option<&str>) -> String {
+    pub fn issue(&self, team_id: &str, member_id: &str, session_id: Option<&str>) -> Result<String, String> {
         let mut bytes = [0u8; 32];
         rand::rng().fill_bytes(&mut bytes);
         let token = crate::hex_lower(&bytes);
         let mut map = self.grants.lock().unwrap_or_else(|e| e.into_inner());
-        // Replace any previous active token for this member so only one session token stays valid.
-        map.retain(|_, grant| !(grant.team_id == team_id && grant.member_id == member_id));
+        if map.values().any(|grant| {
+            (grant.team_id == team_id && grant.member_id == member_id)
+                || (session_id.is_some() && session_id == grant.session_id.as_deref())
+        }) {
+            return Err("团队成员已启动或正在启动，请勿重复启动".into());
+        }
         map.insert(
             token.clone(),
             MemberTokenGrant {
@@ -149,17 +176,20 @@ impl TokenRegistry {
                 session_id: session_id.map(ToOwned::to_owned),
             },
         );
-        token
+        Ok(token)
     }
 
-    pub fn bind_session(&self, token: &str, session_id: &str) -> bool {
+    pub fn bind_session(&self, token: &str, team_id: &str, member_id: &str, session_id: &str) -> bool {
         let mut map = self.grants.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(grant) = map.get_mut(token) {
-            grant.session_id = Some(session_id.to_owned());
-            true
-        } else {
-            false
+        if session_id.trim().is_empty() || map.values().any(|grant| grant.session_id.as_deref() == Some(session_id)) {
+            return false;
         }
+        let Some(grant) = map.get_mut(token) else { return false; };
+        if grant.team_id != team_id || grant.member_id != member_id || grant.session_id.is_some() {
+            return false;
+        }
+        grant.session_id = Some(session_id.to_owned());
+        true
     }
 
     pub fn find_session(&self, session_id: &str) -> Option<MemberTokenGrant> {
@@ -178,6 +208,18 @@ impl TokenRegistry {
         }
         let map = self.grants.lock().unwrap_or_else(|e| e.into_inner());
         map.get(token).cloned()
+    }
+
+    pub(super) fn mask_tokens(&self, mut text: String) -> String {
+        if text.len() >= 64 {
+            let grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+            for token in grants.keys() {
+                if text.contains(token) {
+                    text = text.replace(token, "[REDACTED]");
+                }
+            }
+        }
+        text
     }
 
     pub fn revoke_token(&self, token: &str) {
@@ -245,7 +287,9 @@ impl TeamIpcServer {
         platform::prepare_bind(&address)?;
         let listener = platform::Listener::bind(&address)?;
         platform::restrict(&address)?;
-        listener.set_blocking(false)?;
+        // Block in the OS until a client arrives. stop() opens one local
+        // connection to release accept without an idle polling timer.
+        listener.set_blocking(true)?;
 
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_flag = stopped.clone();
@@ -282,7 +326,7 @@ impl TeamIpcServer {
                             if stop_flag.load(Ordering::SeqCst) {
                                 break;
                             }
-                            thread::sleep(ACCEPT_POLL);
+                            thread::sleep(ACCEPT_ERROR_BACKOFF);
                         }
                     }
                 }
@@ -303,7 +347,9 @@ impl TeamIpcServer {
     }
 
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
         // On Windows, `ConnectNamedPipe` blocks synchronously; a local probe wakes
         // the accept loop immediately instead of stalling for `STOP_TIMEOUT` and leaking.
         platform::wake_listener(&self.address);
@@ -376,7 +422,7 @@ fn serve_connection(
         );
         return;
     }
-    let Some(grant) = tokens.verify(&request.token) else {
+    let Some(grant) = tokens.verify(&request.token).filter(|grant| grant.session_id.is_some()) else {
         let _ = write_frame(
             &mut stream,
             &TeamIpcResponse::failure(CODE_UNAUTHORIZED, "团队会话令牌无效或已失效"),
@@ -404,16 +450,14 @@ fn read_frame(
         match reader.read(&mut chunk) {
             Ok(0) => return Err("连接已关闭".into()),
             Ok(read) => {
-                bytes.extend_from_slice(&chunk[..read]);
-                if let Some(end) = bytes.iter().position(|b| *b == b'\n') {
-                    if end > max {
-                        return Err("消息超过上限".into());
-                    }
-                    bytes.truncate(end);
-                    return Ok(bytes);
-                }
-                if bytes.len() > max {
+                let line_end = chunk[..read].iter().position(|b| *b == b'\n');
+                let size = line_end.unwrap_or(read);
+                if size > max.saturating_sub(bytes.len()) {
                     return Err("消息超过上限".into());
+                }
+                bytes.extend_from_slice(&chunk[..size]);
+                if line_end.is_some() {
+                    return Ok(bytes);
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -458,6 +502,13 @@ pub fn call(
     };
     let mut stream = platform::Stream::connect(&resolved)
         .map_err(|_| "未找到正在运行的 Cliora 团队协调通道；请确认团队处于活跃状态".to_owned())?;
+    // A command gate is synchronous and can run until its own deadline.
+    let timeout = if matches!(operation, TeamIpcOperation::CompleteTask { .. }) {
+        Duration::from_secs(super::scheduler::MAX_GATE_TIMEOUT_SECS + 15)
+    } else {
+        IO_TIMEOUT
+    };
+    stream.set_io_timeout(Some(timeout)).map_err(|_| "无法设置本机团队协调通道超时")?;
     let request = TeamIpcRequest {
         version: PROTOCOL_VERSION,
         token: token.to_owned(),
@@ -472,7 +523,7 @@ pub fn call(
         .write_all(&bytes)
         .and_then(|_| stream.flush())
         .map_err(|_| "无法发送请求到本机团队协调通道".to_owned())?;
-    let reply = read_frame(&mut stream, MAX_RESPONSE_BYTES, None)?;
+    let reply = read_frame(&mut stream, MAX_RESPONSE_BYTES, Some(timeout))?;
     serde_json::from_slice(&reply).map_err(|_| "本机团队协调通道返回了无法识别的结果".to_owned())
 }
 
@@ -541,7 +592,9 @@ mod platform {
         let _ = std::fs::remove_file(address);
     }
 
-    pub fn wake_listener(_address: &str) {}
+    pub fn wake_listener(address: &str) {
+        let _ = UnixStream::connect(address);
+    }
 
     pub struct Stream(UnixStream);
 

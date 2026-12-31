@@ -23,6 +23,7 @@ export default {
     emptyDefault: '空',
     requiredOptional: '可选参数',
     inputPlaceholder: '输入 {{name}} 的值',
+    expansionTooLarge: '展开后超过 {{limit}} 字节，请缩短参数或减少重复引用。',
     plainSecretsWarning: '检测到 {{count}} 处疑似明文密钥或密码，建议改用「密钥」引用（{{cliora-secret:...}}）以避免明文外泄。',
     secretsPreservedNote: '模板中的 {{cliora-secret:...}} 密钥引用已自动原样保留，不会被当作普通参数替换。',
     previewTitle: '实时预览',

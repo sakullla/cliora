@@ -46,6 +46,7 @@ docs/architecture/*
 !docs/verification/
 docs/verification/*
 !docs/verification/configuration-redesign.md
+!docs/verification/desktop-agent-team-2026-12-31.md
 !docs/verification/usage-audit-2026-10.md
 !docs/verification/usage-audit-2026-10-18.md
 !docs/verification/performance-after-0.4.17.md

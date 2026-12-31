@@ -6,10 +6,9 @@ import {
   createDraftMemberId,
   detectTaskCycle,
   filterAndSortTeamTasks,
-  findTaskLeaseOverlaps,
+  taskIssue,
   inferRolePresetId,
   isTeamActive,
-  pathsOverlap,
   splitMultilineList,
   utf8ByteLength,
   validateTeamDraft,
@@ -42,10 +41,21 @@ test('detectTaskCycle rejects direct, 2-node, and 3-node cycles while allowing D
   assert.ok(triCycle && triCycle.includes('t1'));
 });
 
+test('a 20,000 task chain and a deep cycle use no recursive call stack', () => {
+  const chain = Array.from({ length: 20_000 }, (_, index) => ({
+    key: String(index), dependsOn: [String(index + 1)],
+  }));
+  assert.equal(detectTaskCycle(chain), null);
+  chain.at(-1).dependsOn = ['19997'];
+  assert.deepEqual(detectTaskCycle(chain), ['19997', '19998', '19999', '19997']);
+});
+
 test('validateTeamDraft catches missing fields, bad guardrails, and task cycles', () => {
   const emptyIssues = validateTeamDraft({ name: '   ', members: [] });
   assert.ok(emptyIssues.some((i) => i.kind === 'empty_name'));
   assert.ok(emptyIssues.some((i) => i.kind === 'no_members'));
+  assert.ok(emptyIssues.some((i) => i.kind === 'empty_workspace'));
+  assert.ok(emptyIssues.some((i) => i.kind === 'missing_goal'));
 
   const cyclicIssues = validateTeamDraft({
     name: 'Auth Refactor',
@@ -66,6 +76,7 @@ test('validateTeamDraft catches missing fields, bad guardrails, and task cycles'
 
   const validIssues = validateTeamDraft({
     name: 'Auth Refactor',
+    workspaceDir: '/repo',
     maxConcurrency: 3,
     maxAutoRounds: 6,
     maxGateRetries: 2,
@@ -82,50 +93,15 @@ test('validateTeamDraft catches missing fields, bad guardrails, and task cycles'
   assert.deepEqual(validIssues, []);
 });
 
-test('pathsOverlap and findTaskLeaseOverlaps detect shared-root overlaps only', () => {
-  assert.equal(pathsOverlap('src/auth', 'src/auth/login.ts'), true);
-  assert.equal(pathsOverlap('src/auth/', './src/auth/*'), true);
-  assert.equal(pathsOverlap('src/auth', 'src/authz/role.ts'), false);
-  assert.equal(pathsOverlap('src/ui', 'src/api'), false);
-
-  const members = [
-    { id: 'm1', worktreePath: null, sharedDirectory: true },
-    { id: 'm2', worktreePath: '/wt/m2', sharedDirectory: false },
-  ];
-  const activeLeases = [
-    {
-      id: 'lease-1',
-      teamId: 'team-1',
-      taskId: 'task-1',
-      memberId: 'm1',
-      worktreeRoot: '/repo',
-      pathPattern: 'src/auth',
-      accessMode: 'write',
-      active: true,
-      acquiredAt: 1,
-      releasedAt: null,
-    },
-  ];
-  const tasks = [
-    {
-      id: 'task-2',
-      status: 'ready',
-      assignedMemberId: 'm1',
-      ownedPaths: ['src/auth/session.ts'],
-    },
-    {
-      id: 'task-3',
-      status: 'ready',
-      assignedMemberId: 'm2',
-      ownedPaths: ['src/auth/session.ts'],
-    },
-  ];
-
-  // task-2 shares /repo with lease-1 -> conflict; task-3 uses isolated worktree /wt/m2 -> no conflict
-  const overlaps = findTaskLeaseOverlaps(tasks, activeLeases, members, '/repo');
-  assert.equal(overlaps.length, 1);
-  assert.equal(overlaps[0].taskId, 'task-2');
-  assert.equal(overlaps[0].conflictingLeaseId, 'lease-1');
+// Shared-root, worktree and glob matching now run in Rust for both the board
+// and the scheduler (board_and_dispatch_share_glob_conflicts_without_rewriting_ready_tasks).
+test('task drafts reject absolute, multiline, parent and excessive path declarations', () => {
+  const check = (...ownedPaths) => taskIssue({ title: 'Task', ownedPaths }, []);
+  assert.equal(check('./src/auth/*', 'src/authz/role.ts', 'src/*.d.ts'), null);
+  for (const bad of ['/tmp/out', '\\\\host\\out', 'C:\\out', './D:out', 'a\0b', 'a\nb', 'a/ .. /b', 'a'.repeat(4097)]) {
+    assert.equal(check(bad), 'invalid_task_paths', bad);
+  }
+  assert.equal(check(...Array.from({ length: 17 }, (_, i) => String(i) + 'a'.repeat(4000))), 'invalid_task_paths');
 });
 
 test('filterAndSortTeamTasks prioritizes waiting_human > verifying > in_progress > ready > completed', () => {
@@ -216,6 +192,7 @@ test('createDraftMemberId, inferRolePresetId, and Reviewer verification gate val
 
   const okReviewerIssues = validateTeamDraft({
     name: 'Review Team',
+    workspaceDir: '/repo',
     members: [
       { id: 'm-lead', name: 'Lead', isLead: true, toolId: 'cli-a', launchMode: 'acp' },
       { id: 'm-rev', name: 'Reviewer', isLead: false, toolId: 'cli-b', launchMode: 'acp' },
@@ -229,4 +206,75 @@ test('createDraftMemberId, inferRolePresetId, and Reviewer verification gate val
     ],
   });
   assert.deepEqual(okReviewerIssues, []);
+});
+
+test('verification argv preserves quotes, paths, empty arguments and never drops a broken gate', async () => {
+  const { editTask, formatCommand, parseGateCommand, taskInput } = await import('../../src/features/team/taskDraft.ts');
+  assert.deepEqual(parseGateCommand('"C:\\Test Tools\\check.exe" "--name=one two" \'a b\' "" c\\ d'), [
+    'C:\\Test Tools\\check.exe', '--name=one two', 'a b', '', 'c d',
+  ]);
+  for (const raw of [' ', 'cmd "bad', 'cmd \'bad', 'cmd\nanother', '"" arg', 'x\0y']) {
+    assert.equal(parseGateCommand(raw), null);
+    const input = taskInput({ ...editTask('t1'), title: 'check', gateKind: 'command', gateCommand: raw });
+    assert.ok(validateTeamDraft({ name: 'team', tasks: [input] }).some((i) => i.kind === 'invalid_gate_command'));
+  }
+  const gate = { kind: 'command', command: 'C:\\Tools\\check.exe', args: ['hi "a"', "can't", '', 'two words', '\\\\local\\a', '中 文', 'a\tb'], cwd: 'src', timeoutSecs: 64 };
+  assert.deepEqual(parseGateCommand(formatCommand(gate)), [gate.command, ...gate.args]);
+  const edited = editTask('t1', { title: 'task', ownedPaths: ['lib/x.ts'], acceptanceCriteria: ['Keep A, B', 'C'], verificationGate: gate });
+  assert.deepEqual(taskInput(edited).verificationGate, gate);
+  assert.deepEqual(taskInput(edited).acceptanceCriteria, ['Keep A, B', 'C']);
+  const imported = { title: 'Imported', ownedPaths: ['src/a,b.ts', 'lib/x.ts'], acceptanceCriteria: ['one\ncontinued', 'two'] };
+  const rename = { ...editTask('id', imported), title: 'Renamed' };
+  assert.deepEqual(taskInput(rename).ownedPaths, imported.ownedPaths);
+  assert.deepEqual(taskInput(rename).acceptanceCriteria, imported.acceptanceCriteria);
+  assert.deepEqual(taskInput({ ...rename, ownedPathsRaw: 'src/a,c.ts\nlib/y.ts' }).ownedPaths, ['src/a,c.ts', 'lib/y.ts']);
+});
+
+test('member, guardrail and reviewer validation cannot silently bypass workspace and cost limits', async () => {
+  const { chooseReviewer } = await import('../../src/features/team/taskDraft.ts');
+  const { invalidTeamLimit, taskIssue, wakeLimitReached, formatReportedUsd } = await import('../../src/features/team/teamModel.ts');
+  const members = [
+    { id: 'planner', isLead: true, name: 'Plan', toolId: 'tool-1' },
+    { id: 'reviewer', role: 'Reviewer', name: 'Review', toolId: 'tool-2' },
+  ];
+  assert.equal(chooseReviewer(members, ''), 'reviewer');
+  assert.equal(chooseReviewer(members, 'reviewer', 'reviewer'), 'planner');
+  const task = { title: 'Task', assignedMemberId: 'reviewer', verificationGate: { kind: 'reviewer', reviewerMemberId: 'reviewer' } };
+  assert.equal(taskIssue(task, members), 'missing_reviewer_member');
+  assert.equal(taskIssue({ ...task, assignedMemberId: 'planner' }, members), null);
+  for (const size of [1024, 1025]) {
+    assert.equal(taskIssue({
+      ...task, assignedMemberId: 'planner',
+      verificationGate: { ...task.verificationGate, instructions: '🟢'.repeat(size) },
+    }, members), size === 1024 ? null : 'invalid_task_size');
+  }
+  assert.equal(taskIssue({ title: 'Task', ownedPaths: ['src/../y'] }, members), 'invalid_task_paths');
+  assert.equal(taskIssue({ title: '任'.repeat(81) }, members), 'invalid_task_size');
+  for (const maxTotalWakes of [0, 1.2, -1, Number.NaN, 2 ** 32]) {
+    assert.equal(invalidTeamLimit({ maxTotalWakes }), 'maxTotalWakes');
+    assert.ok(validateTeamDraft({ name: 'team', members, config: { maxTotalWakes } })
+      .some((item) => item.kind === 'invalid_guardrail' && item.field === 'maxTotalWakes'));
+  }
+  assert.equal(invalidTeamLimit({ maxTotalWakes: null, costBudgetUsd: 0.00002 }), null);
+  assert.equal(wakeLimitReached({ config: { maxTotalWakes: 2 }, autoWakeCount: 2 }), true);
+  assert.equal(wakeLimitReached({ config: {}, autoWakeCount: 203 }), false);
+  assert.equal(formatReportedUsd(0), '—');
+  assert.equal(formatReportedUsd(0.00002), '$0.00002');
+});
+
+test('duplicate, stale and foreign usage updates preserve absolute totals and leave task bodies intact', async () => {
+  const { mergeTeamUsage } = await import('../../src/features/team/teamModel.ts');
+  const initial = {
+    team: { estimatedCostUsd: 2 }, metrics: { totalTokens: 90, estimatedCostUsd: 2 },
+    members: [{ id: 'one', tokensUsed: 70, estimatedCostUsd: 1 }, { id: 'two', tokensUsed: 20, estimatedCostUsd: 1 }],
+    tasks: [{ id: 'task' }], mailbox: [],
+  };
+  const current = { memberId: 'two', tokensUsed: 120, estimatedCostUsd: 1.1, teamCostUsd: 2.1 };
+  const stale = { memberId: 'two', tokensUsed: 40, estimatedCostUsd: 1.03, teamCostUsd: 2.03 };
+  const result = mergeTeamUsage(initial, [current, stale, { ...current, memberId: 'other', teamCostUsd: 50 }]);
+  assert.equal(result.metrics.totalTokens, 190);
+  assert.equal(result.team.estimatedCostUsd, 2.1);
+  assert.equal(initial.members[1].tokensUsed, 20);
+  assert.equal(result.tasks, initial.tasks);
+  assert.equal(mergeTeamUsage(result, [current, stale]), result);
 });

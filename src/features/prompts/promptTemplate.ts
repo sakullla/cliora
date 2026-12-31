@@ -74,7 +74,12 @@ export function parsePromptTemplateVariables(body: string): PromptTemplateVariab
 
 /** Returns true iff the template contains at least one ordinary (non-secret) variable. */
 export function hasPromptTemplateVariables(body: string): boolean {
-  return parsePromptTemplateVariables(body).length > 0;
+  if (!body?.includes('{{')) return false;
+  PLACEHOLDER_RE.lastIndex = 0;
+  for (const match of body.matchAll(PLACEHOLDER_RE)) {
+    if (!isReservedTemplateVariable(match[1])) return true;
+  }
+  return false;
 }
 
 /** Returns whether a template contains any `{{cliora-secret:...}}` reference. */
@@ -84,11 +89,30 @@ export function hasSecretReferences(body: string): boolean {
 
 /** Builds the initial value map pre-filled with each variable's default value. */
 export function initialTemplateValues(variables: readonly PromptTemplateVariable[]): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (const variable of variables) {
-    values[variable.name] = variable.defaultValue;
-  }
-  return values;
+  return Object.fromEntries(variables.map(variable => [variable.name, variable.defaultValue]));
+}
+
+/** Same UTF-8 body budget as the prompt library (src-tauri/src/prompts.rs).
+ * Calculate expansion before allocating a large, repeated replacement. */
+export const TEMPLATE_BODY_BYTES = 1_000_000;
+const encoder = new TextEncoder();
+
+export function preparePromptTemplate(template: string) {
+  const variables = parsePromptTemplateVariables(template);
+  const fixed = template.replace(PLACEHOLDER_RE, (whole, name: string) => isReservedTemplateVariable(name) ? whole : '');
+  const fixedBytes = encoder.encode(fixed).length;
+  return {
+    variables,
+    preview(values: Readonly<Record<string, string>>): string | null {
+      let bytes = fixedBytes;
+      for (const variable of variables) {
+        const value = Object.hasOwn(values, variable.name) ? values[variable.name] : variable.defaultValue;
+        bytes += encoder.encode(value).length * variable.count;
+        if (bytes > TEMPLATE_BODY_BYTES) return null;
+      }
+      return renderPromptTemplate(template, values, variables);
+    },
+  };
 }
 
 /**
@@ -99,10 +123,13 @@ export function initialTemplateValues(variables: readonly PromptTemplateVariable
  * - Uses a replacer callback so `$&`, `$$`, `$1`, etc. in user values are inserted literally.
  * - Falls back to `defaultValue` when a variable is omitted from `values`.
  */
-export function renderPromptTemplate(body: string, values: Readonly<Record<string, string>>): string {
+export function renderPromptTemplate(
+  body: string, values: Readonly<Record<string, string>>,
+  variables: readonly PromptTemplateVariable[] = parsePromptTemplateVariables(body),
+): string {
   if (!body || !body.includes('{{')) return body;
   const fallbackDefaults = new Map<string, string>();
-  for (const variable of parsePromptTemplateVariables(body)) {
+  for (const variable of variables) {
     if (variable.hasDefault) fallbackDefaults.set(variable.name, variable.defaultValue);
   }
   return body.replace(PLACEHOLDER_RE, (whole, name: string, rawDefault: string | undefined) => {

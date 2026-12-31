@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
-import { native, nativeAvailable, onQuotaAlert, onUsageUpdated } from '../../lib/native';
+import { useQuotaFeed } from '../tools/useQuotaFeed';
 import type { AdapterDescriptor } from '../../types/native';
-import type { QuotaAlert, UsageCache, UsageQuery } from '../../types/usage';
-import { quotaPreview, usageLevel, usagePercent, usageResetShort } from '../tools/usageDisplay';
+import { quotaReadingStale, quotaPreview, usageLevel, usagePercent, usageResetShort } from '../tools/usageDisplay';
 import styles from './WorkbenchQuotaHint.module.css';
 
 export type WorkbenchQuotaHintProps = {
@@ -23,88 +22,7 @@ export type WorkbenchQuotaHintProps = {
  */
 export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool, onOpenUsage }: WorkbenchQuotaHintProps) {
   const { t } = useTranslation();
-  const [queries, setQueries] = useState<UsageQuery[]>([]);
-  const [cache, setCache] = useState<UsageCache[]>([]);
-  const [alerts, setAlerts] = useState<QuotaAlert[]>([]);
-  const mountedRef = useRef(true);
-  const alertReqSeqRef = useRef(0);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  const loadPassive = useCallback(async () => {
-    if (!nativeAvailable) return;
-    const alertSeq = ++alertReqSeqRef.current;
-    try {
-      const [q, c, a] = await Promise.all([
-        native.listUsageQueries().catch(() => [] as UsageQuery[]),
-        native.listUsageCache().catch(() => [] as UsageCache[]),
-        native.listQuotaAlerts().catch(() => [] as QuotaAlert[]),
-      ]);
-      if (!mountedRef.current) return;
-      if (Array.isArray(q)) setQueries(q);
-      if (Array.isArray(c)) setCache(c);
-      if (Array.isArray(a) && alertReqSeqRef.current === alertSeq) setAlerts(a);
-    } catch {
-      /* Passive indicator: keep last valid state. */
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!active || !nativeAvailable) return;
-    void loadPassive();
-  }, [active, loadPassive]);
-
-  useEffect(() => {
-    if (!nativeAvailable) return;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    void onUsageUpdated(() => {
-      if (!disposed) void loadPassive();
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    }).catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [loadPassive]);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    void onQuotaAlert((alert) => {
-      if (disposed || !mountedRef.current || !alert?.key) return;
-      const reqSeq = ++alertReqSeqRef.current;
-      setAlerts((prev) => {
-        const idx = prev.findIndex((item) => item.key === alert.key);
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = alert;
-          return next;
-        }
-        return [alert, ...prev];
-      });
-      if (nativeAvailable) {
-        void native.listQuotaAlerts().then((list) => {
-          if (disposed || !mountedRef.current || alertReqSeqRef.current !== reqSeq || !Array.isArray(list)) return;
-          setAlerts(list.some((item) => item.key === alert.key) ? list : [alert, ...list]);
-        }).catch(() => {});
-      }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    }).catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-      unlisten = null;
-    };
-  }, []);
-
+  const { queries, cache, alerts } = useQuotaFeed(active);
   const indicator = useMemo(() => {
     const enabled = queries.filter((item) => item.config.enabled);
     if (!enabled.length && !alerts.length) return null;
@@ -147,6 +65,16 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool, on
       };
     }
 
+    if (entry && (entry.errors?.length || entry.success?.result.errors?.length || quotaReadingStale(match, entry, now))) {
+      return {
+        target: 'tool' as const,
+        toolId: toolId ?? activeToolId ?? tools[0]?.id ?? null,
+        tone: 'warning' as const,
+        label: t(entry.success ? 'sessions.quotaHintStale' : 'sessions.quotaHintFailed', { name: title }),
+        detail: entry.errors?.[0]?.message ?? t('tools.quotaOverview.stale'),
+      };
+    }
+
     const metrics = entry?.success?.result.metrics ?? [];
     const preview = quotaPreview(metrics, now);
     const primary = preview.primary[0];
@@ -175,7 +103,7 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool, on
     };
   }, [queries, cache, alerts, activeToolId, tools, t]);
 
-  if (!indicator) return null;
+  if (!active || !indicator) return null;
 
   const canOpenUsage = indicator.target === 'usage' && Boolean(onOpenUsage);
   const canOpenTool = indicator.target === 'tool' && Boolean(indicator.toolId && onOpenTool);

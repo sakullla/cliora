@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
@@ -159,6 +159,10 @@ export function SkillUpdateConfirmDialog({
 }
 
 type RemoteTab = 'github' | 'directory';
+export function hasSkillUpstream(pkg: SkillPackage) {
+  return !!pkg.upstreamRepo || pkg.sourceKind === 'https_zip';
+}
+
 type PreviewQueueItem = {
   source: string;
   subpath: string | null;
@@ -192,141 +196,107 @@ export function SkillRemoteDialog({
   const [previewQueue, setPreviewQueue] = useState<PreviewQueueItem[] | null>(null);
   const [activePreviewIndex, setActivePreviewIndex] = useState(0);
 
-  useEffect(() => {
+  const generation = useRef(0);
+  const writing = useRef(false);
+
+  useLayoutEffect(() => {
     if (!open) {
+      setLoading(false);
       setError('');
       setPreviewQueue(null);
       setActivePreviewIndex(0);
     }
+    return () => { generation.current++; };
   }, [open]);
 
-  async function scanGithub() {
-    const source = githubInput.trim();
-    if (!source || loading) return;
+  async function read<T>(load: () => Promise<T>, apply: (result: T) => void) {
+    if (loading || importing || !open) return;
+    const started = ++generation.current;
     setLoading(true);
     setError('');
+    try {
+      const result = await load();
+      if (generation.current === started) apply(result);
+    } catch (err) {
+      if (generation.current === started) setError(errorMessage(err, t('tools.workspace.operationFailed')));
+    } finally {
+      if (generation.current === started) setLoading(false);
+    }
+  }
+
+  function scanGithub() {
+    const source = githubInput.trim();
+    if (!source || loading) return;
     setDiscovery(null);
     setScannedSource('');
     setSelectedSubpaths(new Set());
-    try {
-      const result = await native.inspectGithubSkills(source);
+    return read(() => native.inspectGithubSkills(source), result => {
       setDiscovery(result);
       setScannedSource(source);
-      if (result.skills.length === 1) {
-        setSelectedSubpaths(new Set([result.skills[0].subpath]));
-      }
-    } catch (err) {
-      setError(errorMessage(err, t('tools.workspace.operationFailed')));
-    } finally {
-      setLoading(false);
-    }
+      if (result.skills.length === 1) setSelectedSubpaths(new Set([result.skills[0].subpath]));
+    });
   }
 
-  async function searchDirectory() {
-    if (loading) return;
-    setLoading(true);
-    setError('');
-    try {
-      const result = await native.searchPublicSkillIndex(
-        dirQuery.trim(),
-        customIndexUrl.trim() || null,
-      );
-      setDirResult(result);
-    } catch (err) {
-      setError(errorMessage(err, t('tools.workspace.operationFailed')));
-    } finally {
-      setLoading(false);
-    }
+  function searchDirectory() {
+    setDirResult(null);
+    return read(() => native.searchPublicSkillIndex(dirQuery.trim(), customIndexUrl.trim() || null), setDirResult);
   }
 
-  async function previewGithubSelection() {
+  function previewGithubSelection() {
     if (!discovery || !selectedSubpaths.size || loading) return;
-    setLoading(true);
-    setError('');
-    try {
-      const chosen = discovery.skills.filter((skill) => selectedSubpaths.has(skill.subpath));
-      const lockedSource = scannedSource || discovery.repo;
-      const items: PreviewQueueItem[] = [];
-      for (const skill of chosen) {
-        const preview = await native.previewGithubSkill(
-          lockedSource,
-          skill.subpath || null,
-          'github',
-        );
-        items.push({
-          source: lockedSource,
-          subpath: skill.subpath || null,
-          sourceKind: 'github',
-          preview,
-        });
-      }
-      setPreviewQueue(items);
+    const paths = discovery.skills.filter(item => selectedSubpaths.has(item.subpath)).map(item => item.subpath);
+    const source = scannedSource || discovery.repo;
+    return read(async () => paths.length === 1
+      ? [await native.previewGithubSkill(source, paths[0], 'github')]
+      : native.previewGithubSelection(source, paths), previews => {
+      if (previews.length !== paths.length) throw new Error(t('tools.workspace.operationFailed'));
+      setPreviewQueue(previews.map((preview, i) => ({ source, subpath: paths[i], sourceKind: 'github', preview })));
       setActivePreviewIndex(0);
-    } catch (err) {
-      setError(errorMessage(err, t('tools.workspace.operationFailed')));
-    } finally {
-      setLoading(false);
-    }
+    });
   }
 
-  async function previewPublicEntry(entry: PublicSkillEntry) {
-    if (loading) return;
-    setLoading(true);
-    setError('');
-    try {
-      const repoRef = entry.gitRef
-        ? `https://github.com/${entry.repo}/tree/${entry.gitRef}${entry.subpath ? `/${entry.subpath}` : ''}`
-        : entry.repo;
-      const preview = await native.previewGithubSkill(
-        repoRef,
-        entry.subpath ?? null,
-        'public_index',
-      );
-      setPreviewQueue([{
-        source: repoRef,
-        subpath: entry.subpath ?? null,
-        sourceKind: 'public_index',
-        preview,
-      }]);
+  function previewPublicEntry(entry: PublicSkillEntry) {
+    // @ref keeps slashes in branch names separate from the selected subdirectory.
+    const source = entry.gitRef ? entry.repo + '@' + entry.gitRef : entry.repo;
+    const subpath = entry.subpath ?? null;
+    return read(() => native.previewGithubSkill(source, subpath, 'public_index'), preview => {
+      setPreviewQueue([{ source, subpath, sourceKind: 'public_index', preview }]);
       setActivePreviewIndex(0);
-    } catch (err) {
-      setError(errorMessage(err, t('tools.workspace.operationFailed')));
-    } finally {
-      setLoading(false);
-    }
+    });
   }
 
   async function confirmImport() {
-    if (!previewQueue?.length || importing) return;
+    if (!previewQueue?.length || writing.current) return;
+    writing.current = true;
     setImporting(true);
     setError('');
-    const imported: SkillPackage[] = [];
-    const failures: string[] = [];
     try {
-      for (const item of previewQueue) {
-        try {
-          const pkg = await native.importGithubSkill(
-            item.source,
-            item.subpath,
-            item.sourceKind,
-            item.preview.digest,
-            item.preview.existingDigest,
-          );
-          imported.push(pkg);
-        } catch (err) {
-          failures.push(`${item.preview.name}: ${errorMessage(err, t('tools.workspace.operationFailed'))}`);
-        }
-      }
-      if (imported.length > 0) {
-        onImported(imported);
-      }
-      if (failures.length > 0) {
-        setError(failures.join(' · '));
+      const [first] = previewQueue;
+      const results = previewQueue.length === 1
+        ? [{ package: await native.importGithubSkill(first.source, first.subpath, first.sourceKind,
+          first.preview.digest, first.preview.existingDigest), error: null }]
+        : await native.importGithubSelection(first.source, previewQueue.map(item => ({
+          subpath: item.subpath ?? '', expectedNew: item.preview.digest, expectedExisting: item.preview.existingDigest,
+        })));
+      if (results.length !== previewQueue.length) throw new Error(t('tools.workspace.operationFailed'));
+      const imported = results.flatMap(item => item.package ? [item.package] : []);
+      if (imported.length) onImported(imported);
+      const failed = previewQueue.filter((_, index) => !results[index].package);
+      if (failed.length) {
+        setPreviewQueue(failed);
+        setActivePreviewIndex(0);
+        setSelectedSubpaths(new Set(failed.map(item => item.subpath ?? '')));
+        setError(results.flatMap((item, i) => item.package ? [] : [
+          previewQueue[i].preview.name + ' · ' + (item.error || t('tools.workspace.operationFailed')),
+        ]).join(' · '));
       } else {
         setPreviewQueue(null);
         onClose();
       }
+    } catch (err) {
+      setError(errorMessage(err, t('tools.workspace.operationFailed')));
     } finally {
+      writing.current = false;
       setImporting(false);
     }
   }
@@ -407,7 +377,7 @@ export function SkillRemoteDialog({
             <Segmented<RemoteTab>
               label={t('tools.skillRemote.dialogTitle')}
               value={tab}
-              onChange={(next) => { setTab(next); setError(''); }}
+              onChange={(next) => { generation.current++; setLoading(false); setTab(next); setError(''); }}
               options={[
                 { value: 'github', label: t('tools.skillRemote.tabGithub') },
                 { value: 'directory', label: t('tools.skillRemote.tabDirectory') },
@@ -433,7 +403,7 @@ export function SkillRemoteDialog({
                           setSelectedSubpaths(new Set());
                         }
                       }}
-                      onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void scanGithub(); } }}
+                      onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void scanGithub(); } }}
                     />
                     <Button variant={discovery ? 'secondary' : 'primary'} loading={loading} disabled={loading || !githubInput.trim()} onClick={() => void scanGithub()}>
                       {loading ? t('tools.skillRemote.githubScanning') : t('tools.skillRemote.githubScan')}
@@ -508,8 +478,8 @@ export function SkillRemoteDialog({
                       value={dirQuery}
                       disabled={loading}
                       placeholder={t('tools.skillRemote.directoryPlaceholder')}
-                      onChange={(event) => setDirQuery(event.target.value)}
-                      onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void searchDirectory(); } }}
+                      onChange={(event) => { setDirResult(null); setDirQuery(event.target.value); }}
+                      onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void searchDirectory(); } }}
                     />
                     <Button variant="primary" loading={loading} disabled={loading} onClick={() => void searchDirectory()}>
                       {loading ? t('tools.skillRemote.directorySearching') : t('tools.skillRemote.directorySearch')}
@@ -524,7 +494,7 @@ export function SkillRemoteDialog({
                     value={customIndexUrl}
                     disabled={loading}
                     placeholder={t('tools.skillRemote.directoryIndexPlaceholder')}
-                    onChange={(event) => setCustomIndexUrl(event.target.value)}
+                    onChange={(event) => { setDirResult(null); setCustomIndexUrl(event.target.value); }}
                   />
                 </details>
 

@@ -161,6 +161,8 @@ export type RemoteSkillEntry = {
   issues: string[];
 };
 
+export type SelectedSkill = { subpath: string; expectedNew: string; expectedExisting: string | null };
+export type SkillImportOutcome = { package: SkillPackage | null; error: string | null };
 export type GitHubSkillDiscovery = {
   repo: string;
   gitRef: string;

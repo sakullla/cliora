@@ -9,12 +9,19 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
-import { acp, agentTeam, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, onTeamUpdated, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT, workbenchMeta } from '../../lib/native';
+import { acp, agentTeam, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT, workbenchMeta } from '../../lib/native';
 import type { TeamDetail, TeamMemberRecord, TeamRecord } from '../../types/team';
-import type { WorkbenchCompareGroupRecord, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../../types/workbenchMeta';
+import type { WorkbenchEdit, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../../types/workbenchMeta';
 import { TeamLaunchDialog } from '../team/TeamLaunchDialog';
 import { TeamMissionControl } from '../team/TeamMissionControl';
 import { isTeamActive } from '../team/teamModel';
+import { useTeamList } from '../team/useTeamBoard';
+import { useInboxDecisions } from './useInboxDecisions';
+import { compareEdits, createWorkbenchWriter, editSessionMetadata, hydrateWorkbench, legacyWorkbenchData, restoreStars } from './workbenchPersistence';
+import { mapSettled } from '../../lib/mapSettled';
+import { contextExcerpt, redactContextText, safeTruncatePreservingSecrets, terminalHandoffExcerpt } from '../../lib/contextText';
+import { beginAcpSend, endAcpSend } from './acp/acpQueue';
+import { broadcastToCandidates, terminalBroadcastInput } from './compare/compareBroadcast';
 import { SessionDistillDialog, type SessionDistillKind, type SessionDistillRequest } from './SessionDistillDialog';
 import { QuickHandoffDialog, type QuickHandoffLaunchPayload, type QuickHandoffSource } from './QuickHandoffDialog';
 import { WorkbenchQuotaHint } from './WorkbenchQuotaHint';
@@ -116,7 +123,7 @@ import {
   type CompareGroup,
 } from './compare/compareGroupModel';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch } from './acp/acpSearch';
-import { attachmentPayload, composePromptWithContexts, submittedAttachmentText } from './acp/composerModel';
+import { attachmentPayload, composePromptWithContexts, stripFileReferences, stripImageReferences, submittedAttachmentText } from './acp/composerModel';
 import { launchAttachmentBlock, type AttachmentTarget, type LaunchAttachment } from './useLauncherAttachments';
 import { useRemoteIdentity } from '../../lib/remoteReads';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
@@ -1077,19 +1084,24 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [compareMode, setCompareMode] = useState(false);
   const [compareCandidates, setCompareCandidates] = useState<CompareCandidateSpec[]>([]);
   const [compareLaunching, setCompareLaunching] = useState(false);
+  const compareGeneration = useRef(0);
   const [compareSummaryGroupId, setCompareSummaryGroupId] = useState<string | null>(null);
-  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const { teams, setTeams, reloadTeams } = useTeamList(active);
   const [teamLaunchOpen, setTeamLaunchOpen] = useState(false);
   const [teamMissionOpen, setTeamMissionOpen] = useState(false);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [teamLaunchNotice, setTeamLaunchNotice] = useState<string | null>(null);
   const [sessionMetaById, setSessionMetaById] = useState<ReadonlyMap<string, WorkbenchSessionMetaRecord>>(() => new Map());
   const [distillRequest, setDistillRequest] = useState<SessionDistillRequest | null>(null);
+  const handoffGeneration = useRef(0);
+  const distillGeneration = useRef(0);
   const [quickHandoffSource, setQuickHandoffSource] = useState<QuickHandoffSource | null>(null);
   const [quickHandoffLaunching, setQuickHandoffLaunching] = useState(false);
   const [lineageMenuSessionId, setLineageMenuSessionId] = useState<string | null>(null);
-  const metaHydratedRef = useRef(false);
-  const savedCompareIdsRef = useRef<Set<string>>(new Set());
+  const [metaWriter] = useState(() => createWorkbenchWriter(workbenchMeta.apply, () => {
+    setActionError(i18n.t('sessions.workbenchMetaSaveFailed'));
+  }));
+  const savedCompareRef = useRef<CompareGroup[]>(compareGroups);
   const allSessionsForMetaRef = useRef<WorkbenchSession[]>([]);
   allSessionsForMetaRef.current = sessions;
   const remoteProjectsForMetaRef = useRef(remoteProjects);
@@ -1972,30 +1984,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => watch.forEach(unsubscribe => unsubscribe());
   }, [compareGroups, sessions, acpStore]);
 
-  const persistSessionMeta = useCallback((patch: WorkbenchSessionMetaPatch) => {
-    setSessionMetaById((current) => {
-      const prev = current.get(patch.sessionId);
-      const nextRecord: WorkbenchSessionMetaRecord = {
-        sessionId: patch.sessionId,
-        starred: patch.starred !== undefined ? patch.starred : (prev?.starred ?? false),
-        pinned: patch.pinned !== undefined ? patch.pinned : (prev?.pinned ?? false),
-        sortOrder: patch.sortOrder !== undefined ? patch.sortOrder : (prev?.sortOrder ?? null),
-        archived: patch.archived !== undefined ? patch.archived : (prev?.archived ?? false),
-        customName: patch.customName !== undefined ? patch.customName : (prev?.customName ?? null),
-        parentSessionId: patch.parentSessionId !== undefined ? patch.parentSessionId : (prev?.parentSessionId ?? null),
-        forkAnchorId: patch.forkAnchorId !== undefined ? patch.forkAnchorId : (prev?.forkAnchorId ?? null),
-        handoffSourceId: patch.handoffSourceId !== undefined ? patch.handoffSourceId : (prev?.handoffSourceId ?? null),
-        meta: patch.meta !== undefined ? patch.meta : (prev?.meta ?? {}),
-        updatedAt: Date.now(),
-      };
-      const next = new Map(current);
-      next.set(patch.sessionId, nextRecord);
-      return next;
-    });
-    if (nativeAvailable) {
-      void workbenchMeta.upsertSessionMeta(patch).catch(() => {});
-    }
-  }, []);
+  const persistSessionEdits = useCallback((edits: WorkbenchEdit[]) => {
+    if (!edits.length) return;
+    setSessionMetaById(current => editSessionMetadata(current, edits));
+    if (nativeAvailable) metaWriter.enqueue(...edits);
+  }, [metaWriter]);
+
+  const persistSessionMeta = useCallback((...patches: WorkbenchSessionMetaPatch[]) => {
+    persistSessionEdits(patches.map(meta => ({ kind: 'patch', meta })));
+  }, [persistSessionEdits]);
 
   // Dismiss the branch lineage menu on outside pointerdown or Escape (R3).
   useEffect(() => {
@@ -2021,240 +2018,77 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [lineageMenuSessionId]);
 
   // Hydrate Compare groups and session organization metadata from SQLite on mount,
-  // performing a one-time idempotent migration from legacy localStorage if SQLite is empty (R2).
+  // performing a one-time idempotent migration from legacy localStorage if the import marker is absent (R2).
   useEffect(() => {
-    if (!nativeAvailable) {
-      metaHydratedRef.current = true;
-      return;
-    }
+    if (!nativeAvailable) return;
     let cancelled = false;
-    const applyHydrated = (
-      rawGroups: WorkbenchCompareGroupRecord[] | null | undefined,
-      rawMeta: WorkbenchSessionMetaRecord[] | null | undefined,
-    ) => {
-      if (cancelled) return;
-      const groups = Array.isArray(rawGroups) ? rawGroups : [];
-      const metaList = Array.isArray(rawMeta) ? rawMeta : [];
-      const hydratedGroups: CompareGroup[] = [];
-      for (const rec of groups) {
-        if (!rec || typeof rec !== 'object') continue;
-        const data = rec.data as Partial<CompareGroup> | null;
-        if (data && Array.isArray(data.candidates)) {
-          hydratedGroups.push({
-            id: rec.id,
-            title: rec.title || data.title || 'Compare',
-            prompt: typeof data.prompt === 'string' ? data.prompt : '',
-            repositoryRoot: rec.repositoryRoot || data.repositoryRoot || '',
-            baseRef: typeof data.baseRef === 'string' ? data.baseRef : '',
-            baseCommit: typeof data.baseCommit === 'string' ? data.baseCommit : null,
-            createdAt: rec.createdAt,
-            adoptedCandidateId: rec.adoptedCandidateId ?? data.adoptedCandidateId ?? null,
-            candidates: data.candidates,
-          });
+    async function load() {
+      let snapshot = await workbenchMeta.read();
+      if (cancelled || !snapshot?.sessionMeta || !snapshot.compareGroups) return;
+      if (!snapshot.legacyMigrated) {
+        // Capture the initial state from this mount. Clicks and restores during
+        // the read are queued separately, then applied over the saved rows.
+        const payload = legacyWorkbenchData(compareGroups, customSessionNames, archivedIds, arrangement, starredKeys);
+        const imported = await workbenchMeta.migrateFromLegacy(payload);
+        if (cancelled) return;
+        if (imported.alreadyMigrated || imported.importedCompareGroups || imported.importedSessionMeta) {
+          snapshot = await workbenchMeta.read();
+          if (cancelled) return;
         }
       }
-      if (hydratedGroups.length > 0) {
-        savedCompareIdsRef.current = new Set(hydratedGroups.map((g) => g.id));
-        setCompareGroups(hydratedGroups);
-      }
-      if (metaList.length > 0) {
-        const nextMap = new Map<string, WorkbenchSessionMetaRecord>();
-        const nextNames: Record<string, string> = {};
-        const nextArchived = new Set<string>();
-        const nextStars = new Set<string>();
-        const knownSessions = allSessionsForMetaRef.current;
-        const knownRemoteProjects = remoteProjectsForMetaRef.current;
-        for (const item of metaList) {
-          if (!item || typeof item.sessionId !== 'string') continue;
-          nextMap.set(item.sessionId, item);
-          if (item.customName) nextNames[item.sessionId] = item.customName;
-          if (item.archived) nextArchived.add(item.sessionId);
-          if (item.starred) {
-            const storedHost = typeof item.meta?.starHostId === 'string' && item.meta.starHostId
-              ? item.meta.starHostId
-              : null;
-            const liveSession = storedHost ? null : knownSessions.find((s) => s.id === item.sessionId);
-            const hostId = storedHost
-              ?? (liveSession ? (libraryHostId(liveSession.projectId, knownRemoteProjects) ?? liveSession.targetId ?? 'local') : 'local');
-            nextStars.add(JSON.stringify([hostId, item.sessionId]));
-          }
-        }
-        const pinnedSorted = metaList
-          .filter((item) => item && item.pinned)
-          .sort((a, b) => {
-            const ao = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Number.MAX_SAFE_INTEGER;
-            const bo = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Number.MAX_SAFE_INTEGER;
-            return ao !== bo ? ao - bo : a.updatedAt - b.updatedAt;
-          })
-          .map((item) => item.sessionId);
-        const orderedNormal = metaList
-          .filter((item) => item && !item.pinned && typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder))
-          .sort((a, b) => (a.sortOrder! - b.sortOrder!) || (a.updatedAt - b.updatedAt))
-          .map((item) => item.sessionId);
-
-        setSessionMetaById(nextMap);
-        // SQLite is authoritative once non-empty metadata is present, superseding stale localStorage.
-        setCustomSessionNames(nextNames);
-        writeStoredSessionNames(nextNames);
-        setArrangement((prev) => {
-          const pinnedSet = new Set(pinnedSorted);
-          const orderedSet = new Set(orderedNormal);
-          const liveFallback = prev.order.filter((id) => !pinnedSet.has(id) && !orderedSet.has(id) && !nextMap.has(id));
-          return {
-            ...prev,
-            pinned: pinnedSorted,
-            order: [...orderedNormal, ...liveFallback],
-          };
-        });
-        setArchivedIds(nextArchived);
-        writeStoredArchivedSessions(nextArchived);
-        setStarredKeys(nextStars);
-        writeTaskStars(nextStars);
-      }
-      metaHydratedRef.current = true;
-    };
-
-    void Promise.all([
-      workbenchMeta.listCompareGroups().catch(() => [] as WorkbenchCompareGroupRecord[]),
-      workbenchMeta.listSessionMeta().catch(() => [] as WorkbenchSessionMetaRecord[]),
-    ]).then(async ([rawGroups, rawMeta]) => {
-      if (cancelled) return;
-      const dbGroups = Array.isArray(rawGroups) ? rawGroups : [];
-      const dbMeta = Array.isArray(rawMeta) ? rawMeta : [];
-      if (dbGroups.length === 0 && dbMeta.length === 0) {
-        const legacyGroups = readStoredCompareGroups();
-        const legacyNames = readStoredSessionNames();
-        const legacyArchived = readStoredArchivedSessions();
-        const legacyArrange = readRailArrangement();
-        const legacyStars = readTaskStars();
-        const starIds = new Set<string>();
-        const starHostById = new Map<string, string>();
-        for (const key of legacyStars) {
-          try {
-            const parsed = JSON.parse(key) as unknown;
-            if (Array.isArray(parsed) && typeof parsed[1] === 'string') {
-              starIds.add(parsed[1]);
-              if (typeof parsed[0] === 'string' && parsed[0]) {
-                starHostById.set(parsed[1], parsed[0]);
-              }
-            }
-          } catch { /* ignore malformed legacy key */ }
-        }
-        const allIds = new Set<string>([
-          ...Object.keys(legacyNames),
-          ...legacyArchived,
-          ...legacyArrange.pinned,
-          ...legacyArrange.order,
-          ...starIds,
-        ]);
-        const now = Date.now();
-        const migratedMeta: WorkbenchSessionMetaRecord[] = [...allIds].map((sessionId) => {
-          const pinnedIdx = legacyArrange.pinned.indexOf(sessionId);
-          const orderIdx = legacyArrange.order.indexOf(sessionId);
-          const sortOrder = pinnedIdx >= 0 ? pinnedIdx : (orderIdx >= 0 ? orderIdx : null);
-          const starHost = starHostById.get(sessionId);
-          return {
-            sessionId,
-            starred: starIds.has(sessionId),
-            pinned: pinnedIdx >= 0,
-            sortOrder,
-            archived: legacyArchived.has(sessionId),
-            customName: legacyNames[sessionId] ?? null,
-            parentSessionId: null,
-            forkAnchorId: null,
-            handoffSourceId: null,
-            meta: starHost ? { starHostId: starHost } : {},
-            updatedAt: now,
-          };
-        });
-        const migratedGroups: WorkbenchCompareGroupRecord[] = legacyGroups.map((g) => ({
-          id: g.id,
-          title: g.title,
-          repositoryRoot: g.repositoryRoot,
-          adoptedCandidateId: g.adoptedCandidateId,
-          data: g as unknown as Record<string, unknown>,
-          createdAt: g.createdAt,
-          updatedAt: now,
-        }));
-        if (migratedGroups.length > 0 || migratedMeta.length > 0) {
-          try {
-            await workbenchMeta.migrateFromLegacy({
-              compareGroups: migratedGroups,
-              sessionMeta: migratedMeta,
-            });
-            const [rawFreshGroups, rawFreshMeta] = await Promise.all([
-              workbenchMeta.listCompareGroups().catch(() => migratedGroups),
-              workbenchMeta.listSessionMeta().catch(() => migratedMeta),
-            ]);
-            const freshGroups = Array.isArray(rawFreshGroups) ? rawFreshGroups : migratedGroups;
-            const freshMeta = Array.isArray(rawFreshMeta) ? rawFreshMeta : migratedMeta;
-            applyHydrated(freshGroups, freshMeta);
-            return;
-          } catch { /* fall through to existing state */ }
+      const { saved, groups, meta } = hydrateWorkbench(snapshot, metaWriter.start());
+      savedCompareRef.current = saved;
+      setCompareGroups(groups);
+      setSessionMetaById(meta);
+      const names: Record<string, string> = {};
+      const archived = new Set<string>();
+      const stars = new Set<string>();
+      const sessionsById = new Map(allSessionsForMetaRef.current.map(row => [row.id, row]));
+      const pinned: WorkbenchSessionMetaRecord[] = [];
+      const ordered: WorkbenchSessionMetaRecord[] = [];
+      for (const item of meta.values()) {
+        if (item.customName) names[item.sessionId] = item.customName;
+        if (item.archived) archived.add(item.sessionId);
+        if (item.pinned) pinned.push(item);
+        else if (item.sortOrder != null) ordered.push(item);
+        if (item.starred) {
+          const live = sessionsById.get(item.sessionId);
+          const hostId = typeof item.meta?.starHostId === 'string' && item.meta.starHostId
+            || (live && (libraryHostId(live.projectId, remoteProjectsForMetaRef.current) ?? live.targetId))
+            || 'local';
+          stars.add(JSON.stringify([hostId, item.sessionId]));
         }
       }
-      applyHydrated(dbGroups, dbMeta);
-    }).catch(() => {
-      if (!cancelled) metaHydratedRef.current = true;
+      const sort = (items: WorkbenchSessionMetaRecord[]) => items.sort((a, b) =>
+        ((a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER))
+          || (a.updatedAt - b.updatedAt)).map(item => item.sessionId);
+      const pinnedIds = sort(pinned);
+      const order = sort(ordered);
+      const ranked = new Set([...pinnedIds, ...order]);
+      setArrangement((prev) => ({
+        ...prev, pinned: pinnedIds, order: [...order, ...prev.order.filter(id => !ranked.has(id))],
+      }));
+      setCustomSessionNames(names);
+      writeStoredSessionNames(names);
+      setArchivedIds(archived);
+      writeStoredArchivedSessions(archived);
+      setStarredKeys(stars);
+      writeTaskStars(stars);
+    }
+    void load().catch(() => {
+      if (!cancelled) setNotice(t('sessions.workbenchMetaReadFailed'));
+    }).finally(() => {
+      if (!cancelled) metaWriter.start();
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [metaWriter]);
 
-  // Persist Compare Groups to SQLite (primary) and localStorage (browser preview fallback).
   useEffect(() => {
     writeStoredCompareGroups(compareGroups);
-    if (!nativeAvailable || !metaHydratedRef.current) return;
-    const currentIds = new Set(compareGroups.map((g) => g.id));
-    for (const oldId of savedCompareIdsRef.current) {
-      if (!currentIds.has(oldId)) {
-        void workbenchMeta.deleteCompareGroup(oldId).catch(() => {});
-      }
-    }
-    const now = Date.now();
-    for (const group of compareGroups) {
-      void workbenchMeta.saveCompareGroup({
-        id: group.id,
-        title: group.title,
-        repositoryRoot: group.repositoryRoot,
-        adoptedCandidateId: group.adoptedCandidateId,
-        data: group as unknown as Record<string, unknown>,
-        createdAt: group.createdAt,
-        updatedAt: now,
-      }).catch(() => {});
-    }
-    savedCompareIdsRef.current = currentIds;
-  }, [compareGroups]);
-
-  // Passive Agent Team listing: zero background polling, subscribes to events only when teams exist (R1 / R2).
-  const reloadTeams = useCallback(async () => {
     if (!nativeAvailable) return;
-    try {
-      const list = await agentTeam.list();
-      if (Array.isArray(list)) setTeams(list);
-    } catch { /* keep last known list */ }
-  }, []);
-
-  useEffect(() => {
-    if (!active || !nativeAvailable) return;
-    void reloadTeams();
-  }, [active, reloadTeams]);
-
-  const hasTeams = teams.length > 0;
-  useEffect(() => {
-    if (!hasTeams || !nativeAvailable) return;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    void onTeamUpdated(() => {
-      if (!disposed) void reloadTeams();
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    }).catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [hasTeams, reloadTeams]);
+    metaWriter.enqueue(...compareEdits(savedCompareRef.current, compareGroups));
+    savedCompareRef.current = compareGroups;
+  }, [compareGroups, metaWriter]);
 
   // Multi-pane grid keeps panes in fixed slots. Selecting a session that is not on screen
   // replaces the previously focused pane slot; selecting another visible pane only moves focus.
@@ -2565,12 +2399,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     },
     [tools, activeTargetId, customAgentRows],
   );
+  // Custom agents start through their own API without worktree isolation.
+  const compareTools = useMemo(() => terminalTools.filter(
+    (tool) => !customAgentRows.some((custom) => custom.toolId === tool.id),
+  ), [terminalTools, customAgentRows]);
   // Keep default compare candidates seeded once tools are loaded.
   useEffect(() => {
-    if (compareCandidates.length === 0 && terminalTools.length > 0) {
-      setCompareCandidates(createDefaultCompareCandidates(terminalTools, launchToolId));
+    if (compareCandidates.length === 0 && compareTools.length > 0) {
+      setCompareCandidates(createDefaultCompareCandidates(compareTools, launchToolId));
     }
-  }, [compareCandidates.length, terminalTools, launchToolId]);
+  }, [compareCandidates.length, compareTools, launchToolId]);
   const [choiceVersion, setChoiceVersion] = useState(0);
   const savedChoice = useMemo(
     () => launcherOpen ? readProjectChoice(activeTargetId, workspaceValue) : null,
@@ -2585,6 +2423,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // workspace, switching away and back, or unmounting during a native prompt.
   useLayoutEffect(() => () => { launcherGeneration.current++; },
     [active, activeTargetId, effectiveLaunchToolId, workspaceValue, endpointId, launcherOpen, newDialogOpen, dialogInteraction, compareMode]);
+  // An empty launcher disappears naturally when the first Compare session
+  // arrives. Only an explicit change of launch intent cancels grid selection.
+  useLayoutEffect(() => () => { compareGeneration.current++; },
+    [active, activeTargetId, workspaceValue, endpointId, compareMode]);
   const launchSelection = useRef({ host: activeTargetId, tool: effectiveLaunchToolId, workspace: workspaceValue, open: launcherOpen });
   launchSelection.current = { host: activeTargetId, tool: effectiveLaunchToolId, workspace: workspaceValue, open: launcherOpen };
   const selectedLaunchTool = useMemo(
@@ -3323,6 +3165,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setCompanionOpen(true);
     },
     distillMessage: (id, kind, text) => {
+      ++distillGeneration.current;
       const row = acpSessionRow(id);
       const snap = acpStore.get(id)?.snapshot;
       setDistillRequest({
@@ -3330,7 +3173,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         title: row ? stableTitle(taskTitle(row)) : (snap?.info?.title ?? ''),
         content: text,
         sourceToolId: row?.toolId ?? snap?.toolId ?? null,
-        projectPath: row?.directory ?? snap?.directory ?? null,
+        projectPath: row?.remoteSessionId || row?.projectId?.startsWith('remote:') || snap?.transport?.target === 'remote'
+          ? null : row?.directory ?? snap?.directory ?? null,
       });
     },
     quickHandoffMessage: (id, text) => {
@@ -3836,6 +3680,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function remapSessionMetadata(restored: Record<string, string>) {
     const entries = Object.entries(restored).filter(([oldId, newId]) => oldId && newId && oldId !== newId);
     if (!entries.length) return;
+    persistSessionEdits([{ kind: 'restore', restored }]);
+    setStarredKeys(current => {
+      if (!current.size) return current;
+      const next = restoreStars(current, restored);
+      writeTaskStars(next);
+      return next;
+    });
     setArchivedIds((current) => {
       if (!current.size) return current;
       const next = remapArchivedIds(current, restored);
@@ -4672,6 +4523,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   /** Resolves once the saved settings have decided what the prefill left open. */
   function openNewSessionDialog(prefill?: Omit<LauncherPrefillRequest, 'targetId' | 'submit'> & { prefillDraftOnly?: boolean; compare?: boolean }, targetOverride?: string): Promise<void> {
+    compareGeneration.current++;
     setWorktreeMenuOpen(false);
     setDialogError('');
     setEndpointId('');
@@ -5466,7 +5318,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   /** One prompt in an existing conversation. The launch's own first prompt was already
    *  submitted by the native host, so nothing here resends it. */
-  async function promptConversation(sessionId: string, text: string, attachments: AcpAttachment[] = []) {
+  async function prepareConversationText(sessionId: string, text: string) {
     // A local conversation's agent reaches the secret broker through its own local session,
     // like a workbench terminal: a draft holding {{cliora-secret:…}} references (a prompt
     // inserted from the library, a reused message) gets the same local access instructions
@@ -5479,7 +5331,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       && !session.projectId?.startsWith('remote:')
       && target !== 'remote'
       && target !== 'endpoint';
-    const outgoing = local && promptSecretTokens(text).length ? await localSessionPrompt(text, session.toolId) : text;
+    return local && promptSecretTokens(text).length ? localSessionPrompt(text, session.toolId) : text;
+  }
+
+  async function promptConversation(sessionId: string, text: string, attachments: AcpAttachment[] = []) {
+    const outgoing = await prepareConversationText(sessionId, text);
     clearDismissedInboxReadIds([sessionId]);
     await acp.prompt(sessionId, outgoing, attachments);
   }
@@ -5814,6 +5670,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (resumeRemoteId) remoteReplacements.current.set(opened, session.id);
         if (!session.running && !resumeRemoteId) {
           setArrangement((current) => remapArrangement(current, { [session.id]: opened }));
+          remapSessionMetadata({ [session.id]: opened });
           await native.closeWorkbenchSession(session.id).catch(() => {});
           forgetSession(session.id, { preserveArrangement: true });
         }
@@ -5830,6 +5687,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
     } finally { setBusy(''); refreshLedger(); }
+  }
+
+  async function writeTerminalInput(sessionId: string, rawText: string) {
+    await native.writeWorkbenchSession(sessionId, encodeBase64(new TextEncoder().encode(rawText)));
+    clearDismissedInboxReadIds([sessionId]);
   }
 
   async function sendToSession(session: WorkbenchSession, rawText: string): Promise<boolean> {
@@ -5855,8 +5717,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
     }
     try {
-      await native.writeWorkbenchSession(session.id, encodeBase64(new TextEncoder().encode(rawText)));
-      clearDismissedInboxReadIds([session.id]);
+      await writeTerminalInput(session.id, rawText);
       if (selectedIdRef.current === session.id) handles.current.get(session.id)?.focus();
       return true;
     } catch (error) {
@@ -6274,14 +6135,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function batchArchiveSessions(targets: WorkbenchSession[], archive: boolean) {
     if (!targets.length) return;
     const nextArchived = new Set(archivedIds);
+    const patches: WorkbenchSessionMetaPatch[] = [];
     for (const session of targets) {
       for (const key of [session.id, archiveRemoteKey(session)]) {
         if (!key) continue;
         if (archive) nextArchived.add(key);
         else nextArchived.delete(key);
+        patches.push({ sessionId: key, archived: archive });
       }
-      persistSessionMeta({ sessionId: session.id, archived: archive });
     }
+    persistSessionMeta(...patches);
     setArchivedIds(nextArchived);
     writeStoredArchivedSessions(nextArchived);
     if (archive && selectedIdRef.current && targets.some((item) => item.id === selectedIdRef.current)) {
@@ -6300,7 +6163,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setArrangement((current) => current.pinned.includes(id)
       ? { ...current, pinned: current.pinned.filter((item) => item !== id) }
       : { ...current, pinned: [...current.pinned, id], order: current.order.filter((item) => item !== id) });
-    persistSessionMeta({ sessionId: id, pinned: willPin });
+    persistSessionMeta({ sessionId: id, pinned: willPin, sortOrder: willPin ? arrangement.pinned.length : null });
   }
 
   function toggleArchiveSession(session: WorkbenchSession) {
@@ -6316,7 +6179,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     setArchivedIds(nextArchived);
     writeStoredArchivedSessions(nextArchived);
-    persistSessionMeta({ sessionId: session.id, archived: !currentlyArchived });
+    persistSessionMeta({ sessionId: session.id, archived: !currentlyArchived },
+      ...(remoteKey ? [{ sessionId: remoteKey, archived: !currentlyArchived }] : []));
     if (!currentlyArchived && selectedIdRef.current === session.id) {
       const unarchived = scopedSessions.filter((item) => item.id !== session.id && !isSessionArchived(item, nextArchived));
       if (unarchived.length > 0) {
@@ -6346,16 +6210,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       pinned: nextPinned,
       order: nextOrder,
     }));
+    const patches: WorkbenchSessionMetaPatch[] = [];
     if (reorderedPinned.length > 0) {
       nextPinned.forEach((sessionId, index) => {
-        persistSessionMeta({ sessionId, pinned: true, sortOrder: index });
+        const row = sessionMetaById.get(sessionId);
+        if (!row?.pinned || row.sortOrder !== index) patches.push({ sessionId, pinned: true, sortOrder: index });
       });
     }
     if (reorderedNormal.length > 0) {
       nextOrder.forEach((sessionId, index) => {
-        persistSessionMeta({ sessionId, sortOrder: index });
+        const row = sessionMetaById.get(sessionId);
+        if (row?.pinned || row?.sortOrder !== index) patches.push({ sessionId, pinned: false, sortOrder: index });
       });
     }
+    persistSessionMeta(...patches);
   }
 
   function stepSession(step: 1 | -1) {
@@ -7842,7 +7710,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [hostRailSessions, matchingSessionIds]);
 
   // Cross-host Global Inbox items aggregated across ALL loaded local + SSH sessions (never clipped by activeTargetId or railSearch, R3).
-  const globalInboxItems: GlobalInboxItem[] = useMemo(() => {
+  const inboxItems: GlobalInboxItem[] = useMemo(() => {
     const seen = new Set<string>();
     const allLoaded: WorkbenchSession[] = [];
     for (const s of [...sessions, ...conversationRows]) {
@@ -7914,7 +7782,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         for (const request of requests) {
           const label = t(request.kind === 'approval' ? 'sessions.inboxApproval'
             : request.kind === 'question' ? 'sessions.inboxQuestion' : 'sessions.inboxLogin');
-          items.push({ ...base, id: JSON.stringify([itemKey, request.kind, request.id]), request,
+          items.push({ ...base, id: JSON.stringify([itemKey, request.kind, request.id, request.cardId, request.turnId]), request,
             detail: [label, request.label].filter(Boolean).join(' · ') });
         }
       } else if (!syncing) items.push(base);
@@ -7926,6 +7794,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return items;
   }, [sessions, conversationRows, remoteProjects, remoteTargets, activeTargetId, reviewStates, dismissedDeliveryKeys, dismissedInboxDoneIds, feedback, unreadIds, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, semanticsById, t, titles, tools]);
 
+  const { visible: globalInboxItems, respond: respondInboxInline } = useInboxDecisions(inboxItems, acpStore);
   const attentionCount = useMemo(() => new Set(globalInboxItems.map((item) => item.sessionId)).size, [globalInboxItems]);
   const onAttentionCountChangeRef = useRef(onAttentionCountChange);
   onAttentionCountChangeRef.current = onAttentionCountChange;
@@ -8084,32 +7953,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }, [jumpToSessionAcrossHosts]);
 
-  // R3: Inline Approve / Deny for non-redline permission & access items without leaving the active session.
-  const respondInboxInline = useCallback(async (item: GlobalInboxItem, decision: 'approve' | 'deny') => {
-    const req = item.request;
-    if (!req || !req.id || req.redline) {
-      throw new Error(t('sessions.inboxInlineBlocked'));
-    }
-    if (req.actionKind === 'permission') {
-      const optionId = decision === 'approve' ? req.allowOptionId : req.rejectOptionId;
-      if (!optionId) throw new Error(t('sessions.inboxInlineBlocked'));
-      await acp.respondPermission(item.sessionId, req.id, optionId);
-      return;
-    }
-    if (req.actionKind === 'access') {
-      await acp.respondAccess(item.sessionId, req.id, decision === 'approve' ? 'once' : 'deny');
-      return;
-    }
-    throw new Error(t('sessions.inboxInlineBlocked'));
-  }, [t]);
-
-  async function extractSessionExcerpt(session: WorkbenchSession, explicitText?: string): Promise<string> {
-    if (explicitText?.trim()) return explicitText.trim();
+  async function extractSessionExcerpt(session: WorkbenchSession, explicitText?: string, includeChangedFiles = true): Promise<string> {
+    if (explicitText?.trim()) return contextExcerpt(redactContextText(explicitText.trim()), 3500);
     const snap = acpStore.get(session.id)?.snapshot;
     if (snap) {
       return buildAcpConversationSummary(snap, {
-        locale: i18n.language || 'zh',
-        maxChars: 3500,
+        locale: i18n.language || 'zh', maxChars: 3500, handoff: true, includeChangedFiles,
       });
     }
     try {
@@ -8119,72 +7968,75 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         : replay?.dataBase64
           ? new TextDecoder().decode(Uint8Array.from(atob(replay.dataBase64), (ch) => ch.charCodeAt(0)))
           : '';
-      const plain = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
-      const lines = plain.split('\n').map((l: string) => l.trimEnd()).filter(Boolean);
-      return lines.slice(-60).join('\n').slice(0, 3500);
+      return terminalHandoffExcerpt(raw);
     } catch {
       return '';
     }
   }
 
   async function openSessionDistill(session: WorkbenchSession, kind: SessionDistillKind, explicitText?: string) {
+    const generation = ++distillGeneration.current;
     const content = await extractSessionExcerpt(session, explicitText);
+    if (generation !== distillGeneration.current || !activeRef.current || selectedIdRef.current !== session.id) return;
     setDistillRequest({
       kind,
       title: stableTitle(taskTitle(session)),
       content: content || stableTitle(taskTitle(session)),
       sourceToolId: session.toolId,
-      projectPath: session.directory || null,
+      projectPath: session.remoteSessionId || session.projectId?.startsWith('remote:') ? null : session.directory || null,
     });
   }
 
   async function openQuickHandoff(session: WorkbenchSession, explicitText?: string) {
-    const [summary, changes] = await Promise.all([
-      extractSessionExcerpt(session, explicitText),
-      acpStore.has(session.id)
-        ? acp.worktreeChanges(session.id).catch(() => null)
-        : (session.directory && !session.projectId?.startsWith('remote:')
-            ? native.workspaceGitChanges(session.directory).catch(() => null)
-            : Promise.resolve(null)),
+    const generation = ++handoffGeneration.current;
+    const conversation = acpStore.has(session.id);
+    const remote = !!session.remoteSessionId || session.projectId?.startsWith('remote:');
+    const [changes, terminal] = await Promise.all([
+      conversation ? acp.worktreeChanges(session.id).catch(() => null)
+        : session.directory && !remote ? native.workspaceGitChanges(session.directory).catch(() => null) : null,
+      conversation ? null : extractSessionExcerpt(session, explicitText),
     ]);
+    const files = changes?.available ? [...new Set(changes.files.map(file => file.path).filter(Boolean))] : [];
+    const summary = terminal ?? await extractSessionExcerpt(session, explicitText, !files.length);
+    if (generation !== handoffGeneration.current) return;
     setQuickHandoffSource({
       sessionId: session.id,
-      title: stableTitle(taskTitle(session)),
+      title: safeTruncatePreservingSecrets(redactContextText(stableTitle(taskTitle(session))), 160),
       toolId: session.toolId,
       toolName: toolName(session),
       directory: session.directory,
       projectId: session.projectId ?? null,
       summary,
-      changedFiles: changes?.available ? changes.files.map((f: { path: string }) => f.path) : [],
+      changedFiles: files,
+      changesUnavailable: !changes?.available,
+      changesTruncated: !!changes?.truncated,
     });
   }
 
   async function launchQuickHandoff(payload: QuickHandoffLaunchPayload) {
     setQuickHandoffLaunching(true);
     try {
+      const remote = payload.projectId?.startsWith('remote:');
       const result = await native.launchCli({
         toolId: payload.targetToolId,
         projectId: payload.projectId,
         sessionId: null,
-        directory: payload.directory || null,
+        directory: remote ? null : payload.directory || null,
+        ...(remote ? { remoteIntent: { kind: 'new' as const } } : { taskText: firstTaskLine(payload.prompt) }),
         mode: 'normal',
         interaction: payload.interaction,
         initialPrompt: payload.prompt,
-        taskText: payload.prompt.slice(0, 80),
       });
-      if (result.sessionId) {
-        persistSessionMeta({
-          sessionId: result.sessionId,
-          handoffSourceId: payload.sourceSessionId,
-        });
-        if (payload.interaction === 'acp') {
-          const snap = await acp.session(result.sessionId).catch(() => null);
-          if (snap) registerConversation(snap);
-        }
-        setReload((value) => value + 1);
-        selectPendingSession(result.sessionId, payload.projectId);
-        setNotice(t('sessions.quickHandoffLaunched'));
+      const opened = await adoptLaunchResult(result);
+      const warnings = launchResultWarnings(result);
+      if (!opened) {
+        setNotice(noticeLines(t('sessions.quickHandoffExternal'), ...warnings));
+        return;
       }
+      persistSessionMeta({ sessionId: opened, handoffSourceId: payload.sourceSessionId });
+      setReload((value) => value + 1);
+      selectPendingSession(opened, result.projectId);
+      setNotice(noticeLines(t('sessions.quickHandoffLaunched'), ...warnings));
     } finally {
       setQuickHandoffLaunching(false);
     }
@@ -8200,7 +8052,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       directory: member.worktreePath || team.workspaceDir || null,
       mode: member.permissionProfile === 'auto_yolo' ? 'yolo' : 'normal',
       interaction: member.launchMode,
-      worktreeIntent: member.sharedDirectory ? 'given' : 'explicit',
+      worktreeIntent: member.sharedDirectory || member.worktreePath ? 'given' : 'explicit',
       taskText: `${team.name} · ${member.name}`,
       ...(member.launchMode === 'acp' && trimmedModel
         ? { acpInitialSettings: [{ selector: 'model' as const, value: trimmedModel }] }
@@ -8211,9 +8063,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     const sessionId = launched.launch.sessionId ?? null;
     if (sessionId && member.launchMode === 'acp') {
-      if (member.permissionProfile === 'workspace_safe') {
-        await acp.setPermissionProfile(sessionId, 'workspace_safe');
-      }
+      // The native launch applies the member profile before its first dispatch.
       const snap = await acp.session(sessionId).catch(() => null);
       if (snap) registerConversation(snap);
     }
@@ -8225,14 +8075,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setTeams((prev) => [detail.team, ...prev.filter((item) => item.id !== detail.team.id)]);
     setTeamLaunchNotice(null);
     if (autoLaunchMembers && nativeAvailable) {
-      const failures: string[] = [];
-      for (const member of detail.members) {
-        try {
-          await launchTeamMember(detail.team, member);
-        } catch (err) {
-          failures.push(`${member.name}: ${formatFailure(err, t('sessions.teamMemberLaunchFailed', { name: member.name }), '')}`);
-        }
-      }
+      // Workers should be ready to accept work when the Lead decomposes a
+      // goal. Native worktree preparation still owns its repository lock.
+      const members = [...detail.members].sort((a, b) => Number(a.isLead) - Number(b.isLead));
+      const results = await mapSettled(members, Math.min(3, detail.team.maxConcurrency),
+        (member) => launchTeamMember(detail.team, member));
+      const failures = results.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [];
+        const name = members[index].name;
+        return [`${name} · ${formatFailure(result.reason, t('sessions.teamMemberLaunchFailed', { name }), '')}`];
+      });
       if (failures.length > 0) {
         const message = t('sessions.teamLaunchPartialFailure', { details: failures.join('；') });
         setNotice(message);
@@ -8244,43 +8096,56 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void reloadTeams();
   }
 
-  async function broadcastCompareFollowup(
-    group: CompareGroup,
-    candidateIds: string[],
-    message: string,
-  ): Promise<{ sent: number; failed: Array<{ label: string; reason: string }> }> {
-    let sent = 0;
-    const failed: Array<{ label: string; reason: string }> = [];
-    for (const candidateId of candidateIds) {
-      const candidate = group.candidates.find((c) => c.id === candidateId);
-      if (!candidate?.sessionId) continue;
-      try {
-        if (acpStore.has(candidate.sessionId)) {
-          const handle = acpHandles.current.get(candidate.sessionId);
-          if (handle) {
-            await handle.submitText(message);
-          } else {
-            const snap = acpStore.get(candidate.sessionId)?.snapshot;
-            if (snap && (snap.state === 'running' || snap.state === 'waiting_permission')) {
-              await acp.queue(candidate.sessionId, { op: 'add', text: message, attachments: [], labels: [], immediate: false });
-            } else {
-              await acp.prompt(candidate.sessionId, message, []);
-            }
-          }
-        } else {
-          const session = scopedSessions.find((s) => s.id === candidate.sessionId);
-          if (!session || !session.running) throw new Error(t('sessions.compareBroadcastSessionEnded'));
-          await native.writeWorkbenchSession(candidate.sessionId, encodeBase64(new TextEncoder().encode(`${message}\r`)));
+  async function broadcastCompareFollowup(group: CompareGroup, candidateIds: string[], message: string) {
+    acpStore.flush();
+    return broadcastToCandidates(group.candidates, candidateIds, async (sessionId, candidate) => {
+      const snap = acpStore.get(sessionId)?.snapshot;
+      if (snap) {
+        if (snap.state === 'failed' || snap.state === 'closed') throw new Error(t('sessions.compareBroadcastSessionEnded'));
+        if (snap.state !== 'ready' && snap.state !== 'running' && snap.state !== 'waiting_permission') {
+          throw new Error(t('sessions.compareBroadcastNotReady'));
         }
-        sent += 1;
-      } catch (err) {
-        failed.push({
-          label: candidate.label,
-          reason: formatFailure(err, t('sessions.compareBroadcastFailed'), ''),
-        });
+        // A broadcast never consumes the candidate's unrelated draft, files or image tray.
+        const handle = acpHandles.current.get(sessionId);
+        if (snap.state === 'ready' && !snap.pending.length && handle?.submitPlainText) {
+          await handle.submitPlainText(message);
+          return 'sent';
+        }
+        if (!beginAcpSend(sessionId)) throw new Error(t('sessions.acpSendBusy'));
+        try {
+          if (snap.state !== 'ready' || snap.pending.length) {
+            const text = await prepareConversationText(sessionId, message);
+            await acp.queue(sessionId, { op: 'add', text, attachments: [], labels: [], immediate: false });
+            return 'queued';
+          }
+          await promptConversation(sessionId, message);
+          return 'sent';
+        } finally {
+          endAcpSend(sessionId);
+        }
       }
-    }
-    return { sent, failed };
+      const session = scopedSessions.find((item) => item.id === sessionId);
+      if (candidate.interaction !== 'terminal' || !session?.running) {
+        throw new Error(t('sessions.compareBroadcastSessionEnded'));
+      }
+      const state = taskStateOf(session);
+      if (state === 'needsYou' || state === 'working' || state === 'error' || composerSending.current.has(sessionId)
+        || (session.connectionState && session.connectionState !== 'connected')) {
+        throw new Error(t('sessions.compareBroadcastNotReady'));
+      }
+      const local = !session.remoteSessionId && !session.projectId?.startsWith('remote:');
+      composerSending.current.add(sessionId);
+      try {
+        const text = local ? await localSessionPrompt(message, session.toolId) : message;
+        const input = terminalBroadcastInput(text, !!handles.current.get(sessionId)?.bracketedPaste);
+        if (!input) throw new Error(t('sessions.compareBroadcastUnsafeInput'));
+        await writeTerminalInput(sessionId, input);
+        return 'sent';
+      } finally {
+        composerSending.current.delete(sessionId);
+      }
+    }, (error, uncertain) => uncertain ? t('sessions.compareBroadcastUnconfirmed')
+      : formatFailure(error, t('sessions.compareBroadcastFailed'), ''));
   }
 
   // Cross-session in-memory ACP search across all open conversations (R2).
@@ -8454,9 +8319,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   async function launchCompareGroup() {
-    if (compareLaunching || launchingNew || dialogPrefillDraftOnly.current) return;
-    const validation = validateCompareLaunch(initialPrompt, compareCandidates);
-    if (!validation.valid) {
+    if (compareLaunching || launchingNew || newLaunchPending.current || dialogPrefillDraftOnly.current) return;
+    if (!validateCompareLaunch(initialPrompt, compareCandidates).valid) {
       setDialogError(t('sessions.compareNeedPrompt'));
       return;
     }
@@ -8465,139 +8329,122 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setDialogError(t('sessions.compareReasonNotGit'));
       return;
     }
-    const resolvedBase: WorktreeBase = baseChoice ?? (basePreview.reference ? { kind: 'reference', reference: basePreview.reference } : { kind: 'default' });
-    const baseRefLabel = basePreview.reference ?? (resolvedBase.kind === 'reference' ? resolvedBase.reference : 'HEAD');
+    const blocked = launchAttachmentBlock(initialAttachments, attachmentScope, 'chat');
+    if (blocked) {
+      setDialogError(t(blocked.message));
+      return;
+    }
+    const generation = compareGeneration.current;
+    const isCurrent = () => generation === compareGeneration.current;
     const sharedPrompt = initialPrompt.trim();
-    const payloadAttachments = attachmentPayload(initialAttachments);
-    const composedAcpPrompt = initialAttachments.length > 0
-      ? composePromptWithContexts(submittedAttachmentText(sharedPrompt, initialAttachments), initialAttachments, { zh: !i18n.language?.startsWith('en') })
-      : sharedPrompt;
+    const payload = attachmentPayload(initialAttachments);
+    const locale = { zh: !i18n.language?.startsWith('en') };
+    const acpPrompt = composePromptWithContexts(submittedAttachmentText(sharedPrompt, initialAttachments), initialAttachments, locale);
+    const textOnly = payload.length ? stripFileReferences(stripImageReferences(sharedPrompt).text).text.trim() : sharedPrompt;
+    const terminalPrompt = composePromptWithContexts(textOnly, initialAttachments, locale);
     const projectId = workspaceValue.startsWith('project:') ? workspaceValue.slice('project:'.length) : null;
-    const groupId = `compare-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-
+    const groupId = 'compare-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    const environment = normalizeEnvironmentSelection(launchEnvRef.current);
+    const titlePrompt = redactContextText(sharedPrompt);
+    const taskLabel = safeTruncatePreservingSecrets(firstTaskLine(titlePrompt) ?? '', 60);
+    newLaunchPending.current = true;
     setCompareLaunching(true);
     setDialogError('');
-    const candidateRecords: CompareCandidateRecord[] = [];
-    const launchedSessionIds: string[] = [];
-    const compareSkippedKeys: string[] = [];
-
     try {
-      for (const candidate of compareCandidates) {
-        const startedAt = Date.now();
-        try {
-          const compareEnv = normalizeEnvironmentSelection(launchEnvRef.current);
-          const request: LaunchRequest = {
-            toolId: candidate.toolId,
-            projectId,
-            sessionId: null,
-            directory: repoDir,
-            mode: candidate.mode,
-            interaction: candidate.interaction,
-            worktreeIntent: 'explicit',
-            taskText: `${sharedPrompt.slice(0, 60)} ${candidate.label}`,
-            worktree: {
-              base: resolvedBase,
-            },
-            initialPrompt: candidate.interaction === 'acp' ? composedAcpPrompt : sharedPrompt,
-            ...(candidate.interaction === 'acp' && payloadAttachments.length > 0 ? { initialAttachments: payloadAttachments } : {}),
-            ...(compareEnv ? { environment: compareEnv } : {}),
-            ...(candidate.interaction === 'acp' && candidate.model?.trim()
-              ? {
-                  acpInitialSettings: [{ selector: 'model', value: candidate.model.trim() }],
-                }
-              : {}),
-          };
-          const result = await native.launchCli(request);
-          const skipped = extractSkippedProtectedKeys(result.envSummary);
-          if (skipped.length) {
-            for (const key of skipped) {
-              if (!compareSkippedKeys.includes(key)) compareSkippedKeys.push(key);
-            }
-          }
-          const sessionId = result.sessionId ?? null;
-          if (!sessionId) throw new Error(t('sessions.compareLaunchMissingSession'));
-          launchedSessionIds.push(sessionId);
-          trackedCandidates.current.add(sessionId);
-          let resolvedDirectory: string | null = null;
-          let resolvedBranch: string | null = null;
-          if (candidate.interaction === 'acp') {
-            const snap = await acp.session(sessionId).catch(() => null);
-            if (snap) {
-              registerConversation(snap);
-              resolvedDirectory = snap.directory || null;
-            }
-          }
-          const gitCtx = await native.workbenchGitContext(sessionId).catch(() => null);
-          if (gitCtx?.branch) resolvedBranch = gitCtx.branch;
-          if (!resolvedDirectory && gitCtx?.worktree) resolvedDirectory = gitCtx.worktree;
-          candidateRecords.push({
-            id: candidate.id,
-            label: candidate.label,
-            toolId: candidate.toolId,
-            model: candidate.model,
-            presetName: candidate.presetName,
-            mode: candidate.mode,
-            interaction: candidate.interaction,
-            sessionId,
-            worktreePath: resolvedDirectory,
-            branch: resolvedBranch,
-            launchError: null,
-            startedAt,
-            finishedAt: null,
-          });
-        } catch (err) {
-          candidateRecords.push({
-            id: candidate.id,
-            label: candidate.label,
-            toolId: candidate.toolId,
-            model: candidate.model,
-            presetName: candidate.presetName,
-            mode: candidate.mode,
-            interaction: candidate.interaction,
-            sessionId: null,
-            worktreePath: null,
-            branch: null,
-            launchError: formatFailure(err, t('sessions.launchFailed'), ''),
-            startedAt,
-            finishedAt: Date.now(),
-          });
-        }
-      }
-
-      if (launchedSessionIds.length === 0) {
-        setDialogError(candidateRecords[0]?.launchError ?? t('sessions.launchFailed'));
+      // Resolve the base once at submission. All candidates use its exact
+      // commit even when a ref moves during worktree creation or setup.
+      const preview = await native.worktreeBasePreview(repoDir, baseChoice, taskLabel);
+      if (!isCurrent() || !launchSelection.current.open) return;
+      if (!preview?.available || !preview.commit) {
+        setDialogError(preview?.reason || t('sessions.compareReasonNoBase'));
         return;
       }
-
+      const base: WorktreeBase = { kind: 'reference', reference: preview.commit };
+      const startedAt: number[] = [];
+      const skipped = new Set<string>();
+      // Git reserves branch names under its own creation lock. Bound heavy
+      // prepare commands and CLI startups while overlapping their IPC waits.
+      const results = await mapSettled(compareCandidates, 2, async (candidate, index) => {
+        startedAt[index] = Date.now();
+        const descriptor = compareTools.find((tool) => tool.id === candidate.toolId);
+        const chat = candidate.interaction === 'acp';
+        if (!descriptor || (chat && descriptor.acp?.state !== 'supported')) throw new Error(t('sessions.launchUnavailable'));
+        if (!chat && !terminalPrompt.trim()) throw new Error(t('sessions.compareTerminalNeedsText'));
+        const request: LaunchRequest = {
+          toolId: candidate.toolId, projectId, sessionId: null, directory: repoDir,
+          mode: candidate.mode, interaction: candidate.interaction, worktreeIntent: 'explicit',
+          taskText: taskLabel + ' ' + candidate.label, worktree: { base },
+          initialPrompt: chat ? acpPrompt : terminalPrompt,
+          ...(chat && payload.length ? { initialAttachments: payload } : {}),
+          ...(chat ? { protocol: defaultAcpProtocol(descriptor) } : {}),
+          ...(environment ? { environment } : {}),
+          ...(chat && candidate.model?.trim()
+            ? { acpInitialSettings: [{ selector: 'model', value: candidate.model.trim() }] } : {}),
+        };
+        const result = await native.launchCli(request);
+        for (const key of extractSkippedProtectedKeys(result.envSummary)) skipped.add(key);
+        const sessionId = result.sessionId;
+        if (!sessionId) throw new Error(t('sessions.compareLaunchMissingSession'));
+        trackedCandidates.current.add(sessionId);
+        if (environment) sessionEnvsRef.current.set(sessionId, environment);
+        const [snap, git] = await Promise.all([
+          chat ? acp.session(sessionId).catch(() => null) : null,
+          native.workbenchGitContext(sessionId).catch(() => null),
+        ]);
+        if (snap) registerConversation(snap);
+        return { sessionId, worktreePath: snap?.directory || git?.worktree || null, branch: git?.branch || null };
+      });
+      // Keep the user's order for the group, first selection and grid. A
+      // failed launch still has a card alongside any successful candidates.
+      const candidates = results.map((result, index): CompareCandidateRecord => ({
+        ...compareCandidates[index],
+        startedAt: startedAt[index],
+        ...(result.status === 'fulfilled'
+          ? { ...result.value, launchError: null, finishedAt: null }
+          : {
+              sessionId: null, worktreePath: null, branch: null, finishedAt: Date.now(),
+              launchError: redactContextText(formatFailure(result.reason, t('sessions.launchFailed'), '')),
+            }),
+      }));
+      const sessions = candidates.flatMap((candidate) => candidate.sessionId ? [candidate.sessionId] : []);
+      if (!sessions.length) {
+        if (isCurrent()) setDialogError(candidates[0]?.launchError ?? t('sessions.launchFailed'));
+        return;
+      }
       const newGroup: CompareGroup = {
-        id: groupId,
-        title: buildCompareGroupTitle(sharedPrompt, t('sessions.compareGroupPrefix')),
-        prompt: sharedPrompt,
-        repositoryRoot: repoDir,
-        baseRef: baseRefLabel,
-        baseCommit: basePreview.commit ?? null,
-        createdAt: Date.now(),
-        adoptedCandidateId: null,
-        candidates: candidateRecords,
+        id: groupId, title: buildCompareGroupTitle(titlePrompt, t('sessions.compareGroupPrefix')),
+        prompt: titlePrompt, repositoryRoot: repoDir, baseRef: preview.reference || 'HEAD',
+        baseCommit: preview.commit, createdAt: startedAt[0], adoptedCandidateId: null, candidates,
       };
       setCompareGroups((prev) => [newGroup, ...prev]);
+      // Include new PTYs in the same render as the grid. Otherwise the
+      // pruning effect can discard them before their session list arrives.
+      const terminalList = candidates.some((item) => item.sessionId && item.interaction === 'terminal')
+        ? await native.listWorkbenchSessions().catch(() => null) : null;
+      if (terminalList) applyListedSessions(terminalList);
+      if (!terminalList || candidates.some((item) => item.sessionId && item.interaction === 'acp' && !acpStore.has(item.sessionId))) {
+        setReload((value) => value + 1);
+      }
+      if (!isCurrent()) return;
       setNewDialogOpen(false);
       setCompareMode(false);
       setInitialPrompt('');
-      setReload((value) => value + 1);
-      setSelectedId(launchedSessionIds[0]);
-      if (launchedSessionIds.length >= 2) {
-        setGridLayout(openSessionsInGrid(launchedSessionIds, compareGridTopology(launchedSessionIds.length)));
-      }
-      setSkippedEnvKeys(compareSkippedKeys);
-      const compareSkippedNotice = formatSkippedProtectedKeysNotice(
-        compareSkippedKeys.length ? { skippedProtectedKeys: compareSkippedKeys } : null,
-        t,
+      setInitialAttachments([]);
+      pendingSelectionId.current = sessions[0];
+      setSelectedId(sessions[0]);
+      if (sessions.length >= 2) setGridLayout(openSessionsInGrid(sessions, compareGridTopology(sessions.length)));
+      setSkippedEnvKeys([...skipped]);
+      const skippedNotice = formatSkippedProtectedKeysNotice(
+        skipped.size ? { skippedProtectedKeys: [...skipped] } : null, t,
       );
-      setNotice(noticeLines(t('sessions.compareLaunchedNotice', { count: launchedSessionIds.length }), compareSkippedNotice));
-      if (candidateRecords.some(candidate => candidate.launchError)) setCompareSummaryGroupId(groupId);
+      setNotice(noticeLines(t('sessions.compareLaunchedNotice', { count: sessions.length }), skippedNotice));
+      if (candidates.some((candidate) => candidate.launchError)) setCompareSummaryGroupId(groupId);
+    } catch (error) {
+      if (isCurrent()) setDialogError(formatFailure(error, t('sessions.worktreeBaseFailed'), t('sessions.failureHint')));
     } finally {
+      newLaunchPending.current = false;
       setCompareLaunching(false);
+      refreshLedger();
     }
   }
 
@@ -9987,6 +9834,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           active={active}
           canClose={newDialogOpen && scopedSessions.length > 0}
           onClose={() => {
+            compareGeneration.current++;
             launcherGeneration.current++;
             setNewDialogOpen(false);
             setInitialPrompt('');
@@ -10043,6 +9891,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onClearDialogError={() => setDialogError('')}
           onLaunch={(fallback) => void launchFromDialog(fallback)}
           terminalTools={terminalTools}
+          compareTools={compareTools}
           cliSelectOptions={cliSelectOptions}
           selectedToolId={effectiveLaunchToolId}
           selectedTool={selectedLaunchTool}
@@ -10219,7 +10068,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onAdoptCandidate={handleAdoptCompareCandidate}
           onBroadcastFollowup={(candidateIds, message) => {
             const activeGroup = compareGroups.find((item) => item.id === compareSummaryGroupId);
-            if (!activeGroup) return Promise.resolve({ sent: 0, failed: [] });
+            if (!activeGroup) return Promise.reject(new Error(t('sessions.compareBroadcastSessionEnded')));
             return broadcastCompareFollowup(activeGroup, candidateIds, message);
           }}
           onReviewAdoptedTwiglane={(sessionId) => {
@@ -10947,7 +10796,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     <TeamLaunchDialog
       open={teamLaunchOpen}
       tools={tools}
-      defaultWorkspaceDir={selected?.directory ?? null}
+      defaultWorkspaceDir={selected?.projectId?.startsWith('remote:') ? null : selected?.directory ?? null}
       defaultProjectId={selected?.projectId && !selected.projectId.startsWith('remote:') ? selected.projectId : null}
       preferredToolId={selected?.toolId ?? null}
       onCreated={handleTeamCreated}
@@ -10966,7 +10815,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         setSelectedTeamId(id);
       }}
       onOpenCreateTeam={() => setTeamLaunchOpen(true)}
-      onTeamsChanged={() => void reloadTeams()}
+      onTeamsChanged={reloadTeams}
       onLaunchMember={async (team, member) => {
         await launchTeamMember(team, member);
         setReload((value) => value + 1);
@@ -10992,12 +10841,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         setTeamMissionOpen(false);
       }}
     />
-    <SessionDistillDialog
+    {distillRequest && <SessionDistillDialog
       request={distillRequest}
       tools={tools}
       onSaved={(message) => setNotice(message)}
       onClose={() => setDistillRequest(null)}
-    />
+    />}
     <QuickHandoffDialog
       source={quickHandoffSource}
       tools={tools}

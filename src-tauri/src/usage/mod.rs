@@ -9,6 +9,7 @@ mod scheduler;
 mod official;
 mod profile;
 pub use profile::ensure_profile_query;
+pub(crate) use scheduler::refresh_and_wait;
 pub use scheduler::{
     UsageCache, UsageSample, cancel_refresh, evaluate_all_alerts, list_cache, list_samples,
     refresh_query, refresh_query_with_app, scheduler_tick, scheduler_tick_with_app,

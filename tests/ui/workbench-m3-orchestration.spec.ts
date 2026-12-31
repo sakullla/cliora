@@ -197,7 +197,13 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
       fixture.__cleanedWorktrees = [];
       fixture.__closedCandidates = [];
       fixture.__inspectionMode = 'pending';
+      fixture.__releaseLaunch = [];
       internals.invoke = async (command: string, args: Record<string, any> = {}) => {
+        if (command === 'launch_cli') {
+          const result = await origInvoke(command, args);
+          await new Promise<void>((done) => fixture.__releaseLaunch.push(done));
+          return result;
+        }
         if (command === 'list_projects') {
           return [{ id: 'proj-git', name: 'cliora-repo', path: 'C:/work/cliora-repo', available: true, toolId: 'claude_code', updatedAt: 1 }];
         }
@@ -283,6 +289,18 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     // Ordinary single-task submit button stays absent in compare mode; Cmd/Ctrl+Enter launches compare candidates (R4).
     await expect(page.locator('[data-launcher-submit]')).toHaveCount(0);
     await page.locator('[data-launcher-input]').press('Control+Enter');
+    // Two independent requests overlap. The third starts as soon as the
+    // second settles, even with candidate A still awaiting its IPC response.
+    const inflight = () => page.evaluate(() => (window as any).__releaseLaunch.length);
+    await expect.poll(inflight).toBe(2);
+    await page.evaluate(() => (window as any).__releaseLaunch[1]());
+    await expect.poll(inflight).toBe(3);
+    await page.evaluate(() => {
+      (window as any).__releaseLaunch[2]();
+      (window as any).__releaseLaunch[0]();
+    });
+    const bases = await page.evaluate(() => (window as any).__acpTest.launches.map((request: any) => request.worktree.base));
+    expect(bases).toEqual(Array(3).fill({ kind: 'reference', reference: 'abc1234' }));
 
     // All 3 candidates launch in isolated Worktrees and auto-open in 3-pane grid!
     const canvas = page.locator('[data-grid-topology]');

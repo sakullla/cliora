@@ -97,7 +97,48 @@ Acceptance is limited: Windows isolated local plugin lifecycle checks and Grok/O
 
 The desktop shell now mounts the tool workspace, project launcher, records, migration/sync settings, and terminal settings. A project keeps a stable local ID when its directory moves; relinking preserves its chosen tool and profile, while the old directory's applied native binding is marked for reapplication. Home can open a project's folder or start a managed CLI in an external terminal. Normal mode is the default; YOLO is offered only when the adapter has an identified native flag. The tray offers managed profiles and recent projects, with the same apply path as the window. A confirmed CLI identity permits native editing and guarded transactional writes for its recognized file roles; a minor or patch version change does not disable them. An adapter can block a specific version/operation only with concrete incompatibility evidence. A version probe alone does not prove every generated provider setting is accepted by the CLI.
 
+## Desktop Agent Teams
+
+Start a team from the workbench. Choose a local workspace, one Lead and the members the work needs. Give each task an outcome, acceptance checks and repository-relative paths. Use dependencies for overlapping writes and separate worktrees for independent changes. Path leases coordinate declared work in Cliora. They cannot prevent another process from writing a file. Leaving the board empty lets an eligible Lead plan the initial tasks. A terminal Lead can inspect the goal and create tasks from the helper.
+
+Mission Control loads 24 rows at a time. Search by title, goal, path or task ID, filter by assignee, status or dependency and follow links to upstream results. Editing captures the task version. If another member changes or claims the task, reopen the latest version before applying the edit. Only the desktop user can configure a local command gate. The command runs as an executable with a list of arguments in the task workspace. Choose a separate member for a reviewer gate. A lost reviewer, interrupted work or an exhausted retry allowance may require a human decision.
+
+Keep titles within 240 UTF-8 bytes, goals and reviewer instructions within 4,096 bytes each, and each of up to 32 acceptance checks within 512 bytes. A task can own up to 64 relative paths, each up to 4 KiB and together up to 64 KiB. An oversized field rejects the entire creation batch. An agent cannot request more gate retries than the team allows. Avoid credentials in command arguments. Cliora rejects commands it recognizes as containing plaintext credentials.
+
+### Keeping a team within budget
+
+- The defaults allow four concurrent members, six automatic rounds per task and two gate retries. Lower concurrency for tightly coupled work. The optional **Only the Lead agent can create tasks** setting is chosen at creation. It leaves desktop creation available and removes the creation tool from other agents. Existing teams keep their previous permissions.
+- The optional total wake limit applies across restarts and resumes. Automatic task starts, Lead kickoff and mailbox turns share it. Failed handoffs release reservations. Adjusting limits preserves the counters. Resume explicitly after resolving a pause.
+- **Inbox only** is useful for progress notes and reference material. It leaves an unread receipt for each recipient without starting another turn. For action requests, address the responsible member. Cliora batches up to eight pending messages into a single wake of at most 4 KiB. Members can retrieve the full texts independently. Marking a broadcast read in one inbox leaves the others unchanged.
+- Context growth counts positive changes to the reported context size. Prompt bytes measure local handoffs. Reported input and output appear only for turns with separate usage information. The USD soft cap uses increases in reported cumulative USD cost and stops further automatic dispatch. An active turn can finish above the cap. Missing or delayed usage, manual work, other currencies and unreported provider charges limit what this control can guarantee.
+
+### Member handoffs
+
+ACP members use a session-scoped `cliora-team` MCP server when supported. Terminal members and compatible fallback sessions call the same local broker with a helper. Silent terminals pull work explicitly. Cliora does not type into a terminal on the assumption that silence means a shell prompt. The socket, authorization and discovery hints are temporary and excluded from session restoration.
+
+| MCP tool | Helper command | Purpose |
+| --- | --- | --- |
+| `team_status` | `status --offset 0` | Inspect the goal, role, authority and limits. Use `nextOffset` for more roster, assignment and lease rows. Fetch the full contract when a lease has `scopeInTaskContext`. |
+| `list_ready_tasks` | `list-ready --offset 0` | Read up to eight candidate summaries. Use `nextOffset` to continue. |
+| `task_context` | `context --task ID` | Retrieve the full task scope, criteria, dependencies, execution directory and result. Local command arguments stay on the desktop. |
+| `create_tasks` | `create-task --json TASKS` | Supply a nonempty array. Use a unique `clientKey` per new task and refer to it from `dependsOn` within the batch. |
+| `update_task` | `update-task --task ID --json PATCH` | The Lead can edit eligible tasks with `expectedUpdatedAt`. Gate configuration and retry limits remain protected. |
+| `claim_task` | `claim --task ID` | Claim a ready task and its path leases together. Check the actual contract before writing. |
+| `complete_task` | `complete --task ID --summary TEXT` | Report changes, checks and remaining risks. A designated reviewer supplies `--review-decision approve` or `reject`. |
+| `send_message` | `send --to MEMBER --task ID --body TEXT` | Omit the recipient to broadcast. Use `inboxOnly` or `--inbox-only` for a quiet delivery. |
+| `read_inbox` | `inbox` | Retrieve up to eight unread texts within 12 KiB. Use `--id ID` for one item, `--include-read` for recent history and `--before ID` for the next page. |
+
+For example, from a participating POSIX shell, use `"$CLIORA_TEAM_HELPER" --cliora-internal-team-cli-v1 status`. In PowerShell use `& "$env:CLIORA_TEAM_HELPER" --cliora-internal-team-cli-v1 status`. The helper reads authorization from its session. Keep it out of arguments, messages and logs.
+
+When retrying a task batch or message after a lost reply, repeat the same payload and `requestId` (CLI `--request-id`). Use 1–96 ASCII letters, digits or `-_.:`. A replay returns the original IDs and current state with `replayed` set. A new operation needs a new ID. Inbox history returns `nextBeforeMessageId` for `beforeMessageId`. Only returned messages are acknowledged. Desktop `cliora:team-mailbox` events contain routing metadata and delivery state. Fetch the text from the inbox.
+
+See the [desktop and Agent Team verification notes](verification/desktop-agent-team-2026-12-31.md) for the measurements, migration and platform limits.
+
 ## History and memory loading
+
+Schema 48 upgrades local team state and queues the derived FTS5 history index for rebuilding. Back up the application data with Cliora closed before upgrading. Older builds cannot open a newer schema. To roll back, restore the backup with the older app. Local records remain available while indexing runs in batches. Search can fall back to pending records, including short Chinese queries. Pausing the indexer keeps unfinished work for a later session. Export streams sanitized records to a temporary file and publishes only a completed result to an unused destination.
+
+When copying memory across tools or distilling a conversation, review the proposed text and destination. A change to the source or destination during review requires a new comparison. Usage budget evaluation shares a history scan across the day and month and only counts costs denominated in USD.
 
 Remote records reuse the current list snapshot when searching or filtering. Refresh keeps the current transcript readable, supports cancellation, and reports slow reads and source failures. A remote record that names a verifiable native conversation resumes where it ran: its own tool, conversation and directory become one terminal launch on that host, planned by the same remote planner that previews the command, and it follows the saved terminal setting like any remote launch. A directory outside every saved project of the host is added as a remote project first and the launch result says so. Remote usage and the local-index favorite, project and export actions stay hidden. No remote helper is installed to read history. The backend shares immutable parsed history between list and detail reads, copies only the selected transcript, counts cache admission size without allocating a JSON buffer, and borrows archive payloads before releasing the transfer buffer ahead of parsing. Cold reads still transfer bounded native files over SSH; this is not a remote index or a measured live-host speed guarantee.
 

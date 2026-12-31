@@ -55,3 +55,11 @@ export type WorkbenchMetaMigrationResult = {
   importedSessionMeta: number;
   alreadyMigrated: boolean;
 };
+
+export type WorkbenchMetaSnapshot = WorkbenchLegacyMetaMigration & { legacyMigrated: boolean };
+
+export type WorkbenchEdit =
+  | { kind: 'patch'; meta: WorkbenchSessionMetaPatch }
+  | { kind: 'restore'; restored: Record<string, string> }
+  | { kind: 'saveGroup'; group: WorkbenchCompareGroupRecord }
+  | { kind: 'deleteGroup'; id: string };

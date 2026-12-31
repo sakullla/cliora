@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { Scope } from '../../types/native';
 import type { NativeSkillEntry, SkillFileChange, SkillFileListing, SkillImportPreview, SkillInstallation, SkillManifest, SkillPackage, SkillRecoveryIssue, SkillTargetPreview, SkillTargetResult, SkillUpdateCheck } from '../../types/resources';
 import { SkillManifestView, isSkillManifest, skillBody } from './SkillManifestView';
-import { SkillRemoteDialog, SkillUpdateConfirmDialog } from './SkillRemoteDialog';
+import { hasSkillUpstream, SkillRemoteDialog, SkillUpdateConfirmDialog } from './SkillRemoteDialog';
 import { fileFormat } from '../../lib/markdownLinks';
 import { SKILL_FILE, SkillFileTrail, SkillFileView, SkillFilesPanel, useSkillReferences, type SkillFileState } from './SkillReader';
 import { displayPath } from '../../lib/paths';
@@ -905,7 +905,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         {selected && canEditSkill && installed?.state !== 'disabled' && installed?.state !== 'current' && <Badge tone={installState.tone}>{installState.label}</Badge>}
       </>}
       tools={<>
-        {!remoteTargetId && selected?.upstreamRepo && (
+        {!remoteTargetId && selected && hasSkillUpstream(selected) && (
           <Button
             size="sm"
             variant="ghost"

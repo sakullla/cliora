@@ -6,9 +6,9 @@ import type {
   AcpTimelineItem,
   AcpToolCall,
 } from '../../../types/acp';
-import { displayPath, previewText, terminalText, visibleControls, visibleMessageText } from './acpView.ts';
+import { displayPath, previewText, visibleControls, visibleMessageText } from './acpView.ts';
 import { extractChangedFiles } from './changedFilesModel.ts';
-import { safeTruncatePreservingSecrets } from './acpSummary.ts';
+import { redactContextText, safeTruncatePreservingSecrets, terminalContextText, truncateUtf8Text } from '../../../lib/contextText.ts';
 
 /** Hard byte cap aligned with the Rust `acp_export_markdown` command (16 MiB). */
 export const ACP_EXPORT_MAX_BYTES = 16 * 1024 * 1024;
@@ -17,7 +17,6 @@ export const ACP_EXPORT_TOOL_OUTPUT_MAX_CHARS = 8_000;
 
 const SECRET_PLACEHOLDER_EXACT = /^\{\{cliora-secret:[0-9a-f-]+\}\}$/i;
 const SENSITIVE_KEY_PATTERN = /(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer|secret|password|passwd|cookie|credential|private[_-]?key)/i;
-const BEARER_VALUE_PATTERN = /\b(Bearer\s+)(?!\{\{cliora-secret:[0-9a-f-]+\}\})([A-Za-z0-9._~+/=-]{8,})/gi;
 
 export type AcpExportOptions = {
   toolName: string;
@@ -43,7 +42,7 @@ function formatTimestamp(value?: string | Date): string {
 function redactObjectSecrets(value: unknown): unknown {
   if (typeof value === 'string') {
     if (SECRET_PLACEHOLDER_EXACT.test(value.trim())) return value;
-    return value.replace(BEARER_VALUE_PATTERN, '$1[REDACTED]');
+    return redactContextText(value);
   }
   if (Array.isArray(value)) return value.map(redactObjectSecrets);
   if (value && typeof value === 'object') {
@@ -73,7 +72,7 @@ export function sanitizeExportToolInput(rawInput: string | null | undefined): st
     const cleaned = redactObjectSecrets(parsed);
     return safeTruncatePreservingSecrets(visibleControls(JSON.stringify(cleaned, null, 2)), 2_000);
   } catch {
-    const masked = trimmed.replace(BEARER_VALUE_PATTERN, '$1[REDACTED]');
+    const masked = redactContextText(trimmed);
     return safeTruncatePreservingSecrets(visibleControls(masked), 2_000);
   }
 }
@@ -215,7 +214,7 @@ function formatToolBlock(
   // A result reported only in rawOutput (an MCP call's result) exports like any output.
   if (entry.output?.text.trim() && !(entry.content ?? []).some((piece) => piece.type === 'text' || piece.type === 'terminal')) {
     const body = safeTruncatePreservingSecrets(
-      visibleControls(entry.output.text.trim()),
+      visibleControls(redactContextText(entry.output.text.trim())),
       ACP_EXPORT_TOOL_OUTPUT_MAX_CHARS,
       isZh ? '\n…（输出已截断）' : '\n... (output truncated)',
     );
@@ -226,7 +225,7 @@ function formatToolBlock(
   for (const piece of entry.content ?? []) {
     if (piece.type === 'text' && piece.text.trim()) {
       const body = safeTruncatePreservingSecrets(
-        visibleControls(piece.text.trim()),
+        visibleControls(redactContextText(piece.text.trim())),
         ACP_EXPORT_TOOL_OUTPUT_MAX_CHARS,
         isZh ? '\n…（输出已截断）' : '\n... (output truncated)',
       );
@@ -238,7 +237,7 @@ function formatToolBlock(
     } else if (piece.type === 'terminal') {
       const term = terminalsById.get(piece.terminalId);
       if (term) {
-        const cleaned = terminalText(term.output || '').trim();
+        const cleaned = redactContextText(terminalContextText(term.output || '')).trim();
         const header = `$ ${visibleControls(term.command)}`;
         const body = safeTruncatePreservingSecrets(
           cleaned ? `${header}\n${cleaned}` : header,
@@ -380,24 +379,16 @@ export function formatAcpMarkdown(
     }
   }
 
-  let output = `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
+  let output = redactContextText(`${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`);
 
   // Enforce the 16 MiB export budget cleanly without splitting secret placeholders.
   const encoder = new TextEncoder();
-  if (encoder.encode(output).length > ACP_EXPORT_MAX_BYTES) {
+  if (output.length > ACP_EXPORT_MAX_BYTES / 3 && truncateUtf8Text(output, ACP_EXPORT_MAX_BYTES).truncated) {
     const suffix = isZh
       ? '\n\n<!-- 导出内容超出 16 MiB 上限，已截断 -->\n'
       : '\n\n<!-- Export exceeded 16 MiB limit and was truncated -->\n';
     const budget = ACP_EXPORT_MAX_BYTES - encoder.encode(suffix).length;
-    // Binary search max char length whose UTF-8 byte length <= budget.
-    let low = 0;
-    let high = output.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (encoder.encode(output.slice(0, mid)).length <= budget) low = mid;
-      else high = mid - 1;
-    }
-    output = safeTruncatePreservingSecrets(output, low + suffix.length, suffix);
+    output = truncateUtf8Text(output, budget).content + suffix;
   }
 
   return output;

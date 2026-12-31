@@ -6,6 +6,7 @@ pub use cliora_core::native_format as format;
 pub mod intake;
 pub mod models;
 pub mod profile;
+pub mod profile_choices;
 pub mod transaction;
 
 pub mod registered;

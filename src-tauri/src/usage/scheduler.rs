@@ -105,8 +105,16 @@ pub fn cancel_refresh(id: &str) -> Result<(), UsageError> {
     Ok(())
 }
 pub fn list_cache(db: &Database) -> Result<Vec<UsageCache>, UsageError> {
-    let state = flights().lock().map_err(|_| UsageError::storage())?;
     let queries = list_queries(db)?;
+    let mut caches = query_caches(db, &queries)?;
+    let state = flights().lock().map_err(|_| UsageError::storage())?;
+    for cache in &mut caches {
+        cache.refreshing = state.get(&cache.query_id).is_some_and(|f| f.generation == cache.generation);
+    }
+    Ok(caches)
+}
+
+fn query_caches(db: &Database, queries: &[UsageQuery]) -> Result<Vec<UsageCache>, UsageError> {
     // Account/context/profile changes invalidate display immediately, even when
     // refresh is manual. Do not show another account's previous success.
     let invalid: HashMap<_, _> = queries
@@ -128,7 +136,7 @@ pub fn list_cache(db: &Database) -> Result<Vec<UsageCache>, UsageError> {
             .iter()
             .map(|q| {
                 let mut cache = read(conn, q)?;
-                cache.refreshing = state.contains_key(&q.id);
+                cache.refreshing = false;
                 if let Some(error) = invalid.get(&q.id) {
                     cache.success = None;
                     cache.errors = vec![error.clone()];
@@ -192,7 +200,8 @@ fn update(cache: &mut UsageCache, q: &UsageQuery, result: UsageResult, time: i64
     cache.refreshing = false;
 }
 /// Sampling failure is logged only; it must never roll back the refresh result.
-fn record_sample(db: &Database, query_id: &str, snapshot: &UsageSnapshot) {
+fn record_sample(db: &Database, query: &UsageQuery, snapshot: &UsageSnapshot) {
+    let query_id = &query.id;
     let measured_at = now();
     let outcome = db.with_connection(|conn| {
         let tx = conn
@@ -200,8 +209,9 @@ fn record_sample(db: &Database, query_id: &str, snapshot: &UsageSnapshot) {
             .map_err(|e| e.to_string())?;
         let payload = serde_json::to_string(snapshot).map_err(|e| e.to_string())?;
         tx.execute(
-            "INSERT INTO usage_samples(query_id,measured_at,payload) VALUES(?1,?2,?3)",
-            params![query_id, measured_at, payload],
+            "INSERT INTO usage_samples(query_id,measured_at,payload)
+             SELECT ?1,?2,?3 WHERE EXISTS (SELECT 1 FROM usage_queries WHERE id=?1 AND generation=?4)",
+            params![query_id, measured_at, payload, query.generation],
         )
         .map_err(|e| e.to_string())?;
         tx.execute(
@@ -216,35 +226,44 @@ fn record_sample(db: &Database, query_id: &str, snapshot: &UsageSnapshot) {
     }
 }
 pub fn list_samples(db: &Database, query_id: &str) -> Result<Vec<UsageSample>, UsageError> {
-    db.with_read_connection(|conn| {
-        let mut statement = conn
-            .prepare(
-                "SELECT measured_at,payload FROM usage_samples WHERE query_id=?1 ORDER BY measured_at ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = statement
-            .query_map([query_id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut samples = Vec::new();
-        for row in rows {
-            let (measured_at, payload) = row.map_err(|e| e.to_string())?;
-            match serde_json::from_str::<UsageSnapshot>(&payload) {
-                Ok(snapshot) => samples.push(UsageSample {
-                    query_id: query_id.into(),
-                    measured_at,
-                    snapshot,
-                }),
-                Err(error) => {
-                    eprintln!("usage sample for {query_id} at {measured_at} unreadable: {error}")
-                }
+    db.with_read_connection(|conn| read_samples(conn, query_id, None))
+        .map_err(|_| UsageError::storage())
+}
+
+fn read_samples(
+    conn: &rusqlite::Connection,
+    query_id: &str,
+    generation: Option<u32>,
+) -> Result<Vec<UsageSample>, String> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT measured_at,payload FROM usage_samples WHERE query_id=?1
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM usage_queries WHERE id=?1 AND generation=?2))
+             ORDER BY measured_at ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(params![query_id, generation], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut samples = Vec::new();
+    for row in rows {
+        let (measured_at, payload) = row.map_err(|e| e.to_string())?;
+        match serde_json::from_str::<UsageSnapshot>(&payload) {
+            Ok(snapshot) => samples.push(UsageSample {
+                query_id: query_id.into(),
+                measured_at,
+                snapshot,
+            }),
+            Err(error) => {
+                eprintln!("usage sample for {query_id} at {measured_at} unreadable: {error}")
             }
         }
-        Ok(samples)
-    })
-    .map_err(|_| UsageError::storage())
+    }
+    Ok(samples)
 }
+
 /// `sample` is set for automatic refreshes only; manual refresh never samples.
 /// Returns the persisted cache entry when the query generation still matches.
 fn publish(
@@ -281,7 +300,7 @@ fn publish(
         .map_err(|_| UsageError::storage())?;
     if let Some(ref cache) = published {
         if let (true, Some(ref snapshot)) = (sample, &cache.success) {
-            record_sample(db, &q.id, snapshot);
+            record_sample(db, q, snapshot);
         }
     }
     Ok(published)
@@ -299,7 +318,16 @@ pub fn refresh_query_with_app(
     manual: bool,
     app: Option<AppHandle>,
 ) -> Result<(), UsageError> {
-    refresh_with(db, id, manual, app, run_saved)
+    refresh_with(db, id, manual, app, run_saved).map(drop)
+}
+
+/// A bulk UI refresh only releases its concurrency slot when the native
+/// worker exits. Joining happens on a blocking thread outside the registry.
+pub(crate) fn refresh_and_wait(db: Arc<Database>, id: &str, app: AppHandle) -> Result<(), UsageError> {
+    if let Some(handle) = refresh_with(db, id, true, Some(app), run_saved)? {
+        handle.join().map_err(|_| UsageError::storage())?;
+    }
+    Ok(())
 }
 fn run_saved(db: &Database, q: &UsageQuery, execution: String) -> UsageResult {
     let draft = UsageQueryDraft {
@@ -338,17 +366,17 @@ fn refresh_with(
     manual: bool,
     app: Option<AppHandle>,
     run: impl FnOnce(&Database, &UsageQuery, String) -> UsageResult + Send + 'static,
-) -> Result<(), UsageError> {
+) -> Result<Option<std::thread::JoinHandle<()>>, UsageError> {
     let mut state = flights().lock().map_err(|_| UsageError::storage())?;
     if state.contains_key(id) {
-        return Ok(());
+        return Ok(None);
     }
     let q = get_query(&db, id)?;
     let cache = db
         .with_connection(|c| read(c, &q))
         .map_err(|_| UsageError::storage())?;
     if !due(&cache, &q, manual, now()) {
-        return Ok(());
+        return Ok(None);
     }
     // Includes queued saved jobs; helper registry also bounds drafts + saved together.
     if state.len() >= 4 {
@@ -405,7 +433,7 @@ fn refresh_with(
                 notify_after_publish(&app, &db, &q, &cache);
             }
         });
-    if spawn.is_err() {
+    let Ok(handle) = spawn else {
         if let Some(flight) = state.remove(id) {
             let _ = cancel_test_execution(&flight.execution);
         }
@@ -414,8 +442,8 @@ fn refresh_with(
             UsageStage::Launch,
             "无法启动额度刷新",
         ));
-    }
-    Ok(())
+    };
+    Ok(Some(handle))
 }
 
 fn notify_after_publish(app: &AppHandle, db: &Database, query: &UsageQuery, cache: &UsageCache) {
@@ -431,33 +459,34 @@ fn notify_after_publish(app: &AppHandle, db: &Database, query: &UsageQuery, cach
     if !prefs.enabled || !prefs.quota_alerts_enabled {
         return;
     }
-    let samples = list_samples(db, &query.id).unwrap_or_default();
+    // Spending comes from history, independently of these subscription snapshots.
     let current_ts = now();
-    let mut alerts = evaluate_quota_alerts_for_cache(query, cache, &samples, &prefs, current_ts);
-    alerts.extend(evaluate_budget_alerts(db, &prefs, current_ts));
+    let samples = if needs_burn_down(query, cache, &prefs, current_ts) {
+        db.with_read_connection(|conn| read_samples(conn, &query.id, Some(query.generation)))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let alerts = evaluate_quota_alerts_for_cache(query, cache, &samples, &prefs, current_ts);
     for alert in alerts {
         let _ = crate::attention::notify_quota_alert(app, &alert);
     }
 }
 
 pub fn scheduler_tick(db: Arc<Database>) -> Result<(), UsageError> {
-    scheduler_tick_with_app(db, None)
+    scheduler_tick_with_app(db, None, false)
 }
 
 pub fn scheduler_tick_with_app(
     db: Arc<Database>,
     app: Option<AppHandle>,
+    check_budgets: bool,
 ) -> Result<(), UsageError> {
-    for q in list_queries(&db)? {
-        if q.config.enabled && q.config.refresh_interval_seconds >= 60 {
-            let _ = refresh_query_with_app(db.clone(), &q.id, false, app.clone());
-        }
+    for id in scheduled_query_ids(&db, now())? {
+        let _ = refresh_query_with_app(db.clone(), &id, false, app.clone());
     }
-    if let Some(ref app) = app {
-        let prefs = db
-            .preferences()
-            .map(|p| p.notifications)
-            .unwrap_or_default();
+    if let Some(ref app) = app.filter(|_| check_budgets) {
+        let prefs = db.preferences().map_err(|_| UsageError::storage())?.notifications;
         if prefs.enabled && prefs.quota_alerts_enabled {
             for alert in evaluate_budget_alerts(&db, &prefs, now()) {
                 let _ = crate::attention::notify_quota_alert(app, &alert);
@@ -465,6 +494,26 @@ pub fn scheduler_tick_with_app(
         }
     }
     Ok(())
+}
+
+fn scheduled_query_ids(db: &Database, current_ts: i64) -> Result<Vec<String>, UsageError> {
+    // Filter before entering the flight registry. A due job is rechecked under
+    // the registry lock so concurrent manual refreshes still coalesce.
+    db.with_connection(|conn| {
+        let mut statement = conn.prepare_cached(
+            "SELECT q.id FROM usage_queries q
+             LEFT JOIN usage_cache c ON c.query_id = q.id AND c.generation = q.generation
+             WHERE json_extract(q.data, '$.config.enabled') = 1
+               AND json_extract(q.data, '$.config.refreshIntervalSeconds') >= 60
+               AND (c.data IS NULL OR (json_extract(c.data, '$.authPaused') = 0
+                    AND json_extract(c.data, '$.nextAllowedAt') <= ?1
+                    AND json_extract(c.data, '$.nextAutoAt') <= ?1))
+             ORDER BY q.id"
+        ).map_err(|e| e.to_string())?;
+        let rows = statement.query_map([current_ts], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }).map_err(|_| UsageError::storage())
 }
 
 fn query_tool_id(query: &UsageQuery) -> Option<String> {
@@ -667,123 +716,98 @@ pub(crate) fn evaluate_quota_alerts_for_cache(
     alerts
 }
 
-/// Evaluates daily and monthly estimated USD spending budgets from local
-/// `history_usage` statistics. Unpriced usage (`None`) never triggers alerts.
+fn needs_burn_down(
+    query: &UsageQuery,
+    cache: &UsageCache,
+    prefs: &NotificationPreferences,
+    now: i64,
+) -> bool {
+    prefs.quota_depletion_alert && query.config.enabled && !cache.auth_paused && cache.errors.is_empty()
+        && !is_cache_stale(query, cache, now)
+        && cache.success.as_ref().is_some_and(|snapshot| {
+            snapshot.result.status != UsageStatus::Failed && snapshot.result.metrics.iter().any(|metric| {
+                !metric.unlimited && metric.window.as_ref().and_then(|w| w.resets_at.as_ref()).is_some()
+            })
+        })
+}
+
+/// Evaluates both budget periods without building dashboard charts, rankings,
+/// session metadata, comparison periods or non-USD totals.
 pub(crate) fn evaluate_budget_alerts(
     db: &Database,
     prefs: &NotificationPreferences,
     now_secs: i64,
 ) -> Vec<QuotaAlert> {
-    if !prefs.quota_alerts_enabled {
+    let valid = |b: &f64| b.is_finite() && *b > 0.0;
+    let day = prefs.daily_cost_budget_usd.filter(valid);
+    let month = prefs.monthly_cost_budget_usd.filter(valid);
+    if !prefs.quota_alerts_enabled || (day.is_none() && month.is_none()) {
         return Vec::new();
     }
-    if prefs.daily_cost_budget_usd.is_none() && prefs.monthly_cost_budget_usd.is_none() {
-        return Vec::new();
-    }
-    let Some(local_now) = Local.timestamp_opt(now_secs, 0).single() else {
+    let Some(local) = Local.timestamp_opt(now_secs, 0).single() else {
         return Vec::new();
     };
-    let end_ms = now_secs.saturating_mul(1000).saturating_add(1000);
+    let midnight = |date: chrono::NaiveDate| {
+        date.and_hms_opt(0, 0, 0)
+            .and_then(|dt| Local.from_local_datetime(&dt).earliest())
+            .map(|dt| dt.timestamp_millis())
+    };
+    let day_start = day.and_then(|_| midnight(local.date_naive()));
+    let month_start = month.and_then(|_| local.date_naive().with_day(1)).and_then(midnight);
+    let end = now_secs.saturating_mul(1000).saturating_add(1000);
+    let Ok((daily, monthly)) = crate::history::budget_costs_usd(db, day_start, month_start, end) else {
+        return Vec::new();
+    };
     let mut alerts = Vec::new();
-
-    if let Some(daily_budget) = prefs.daily_cost_budget_usd.filter(|b| b.is_finite() && *b > 0.0) {
-        if let Some(day_start) = local_now
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .and_then(|dt| Local.from_local_datetime(&dt).earliest())
-        {
-            let filter = crate::history::HistoryFilter {
-                from_ms: Some(day_start.timestamp_millis()),
-                to_ms: Some(end_ms),
-                ..Default::default()
-            };
-            if let Ok(report) = crate::history::usage_report(db, &filter) {
-                if let Some(spent) = report.totals.cost.or(report.totals.native_cost_usd) {
-                    if spent >= daily_budget {
-                        let day_key = local_now.format("%Y-%m-%d").to_string();
-                        alerts.push(QuotaAlert {
-                            key: format!("budget:daily:{day_key}"),
-                            kind: "daily_budget".into(),
-                            severity: "warning".into(),
-                            query_id: None,
-                            tool_id: None,
-                            profile_id: None,
-                            title: "今日估算费用已达预算上限".into(),
-                            detail: format!(
-                                "今日估算花费约 ${spent:.2}（上限 ${daily_budget:.2}，基于本地记录估算）"
-                            ),
-                            remaining_pct: None,
-                            created_at: now_secs,
-                        });
-                    }
-                }
-            }
-        }
+    for (period, label, format, budget, spent) in [
+        ("daily", "今日", "%Y-%m-%d", day, daily),
+        ("monthly", "本月", "%Y-%m", month, monthly),
+    ] {
+        let Some((budget, spent)) = budget.zip(spent).filter(|(limit, usd)| usd >= limit) else {
+            continue;
+        };
+        alerts.push(QuotaAlert {
+            key: format!("budget:{period}:{}", local.format(format)),
+            kind: format!("{period}_budget"),
+            severity: "warning".into(),
+            query_id: None,
+            tool_id: None,
+            profile_id: None,
+            title: format!("{label}估算费用已达预算上限"),
+            detail: format!("{label}估算花费约 ${spent:.2}（上限 ${budget:.2}，基于本地记录估算）"),
+            remaining_pct: None,
+            created_at: now_secs,
+        });
     }
-
-    if let Some(monthly_budget) = prefs
-        .monthly_cost_budget_usd
-        .filter(|b| b.is_finite() && *b > 0.0)
-    {
-        if let Some(month_start) = chrono::NaiveDate::from_ymd_opt(local_now.year(), local_now.month(), 1)
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .and_then(|dt| Local.from_local_datetime(&dt).earliest())
-        {
-            let filter = crate::history::HistoryFilter {
-                from_ms: Some(month_start.timestamp_millis()),
-                to_ms: Some(end_ms),
-                ..Default::default()
-            };
-            if let Ok(report) = crate::history::usage_report(db, &filter) {
-                if let Some(spent) = report.totals.cost.or(report.totals.native_cost_usd) {
-                    if spent >= monthly_budget {
-                        let month_key = local_now.format("%Y-%m").to_string();
-                        alerts.push(QuotaAlert {
-                            key: format!("budget:monthly:{month_key}"),
-                            kind: "monthly_budget".into(),
-                            severity: "warning".into(),
-                            query_id: None,
-                            tool_id: None,
-                            profile_id: None,
-                            title: "本月估算费用已达预算上限".into(),
-                            detail: format!(
-                                "本月估算花费约 ${spent:.2}（上限 ${monthly_budget:.2}，基于本地记录估算）"
-                            ),
-                            remaining_pct: None,
-                            created_at: now_secs,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
     alerts
 }
 
 /// Evaluates all current quota and budget alerts across saved queries.
-pub fn evaluate_all_alerts(db: &Database) -> Result<Vec<QuotaAlert>, UsageError> {
-    let prefs = db
-        .preferences()
-        .map(|p| p.notifications)
-        .unwrap_or_default();
-    let current_ts = now();
-    let queries = list_queries(db)?;
-    let caches = list_cache(db)?;
-    let cache_map: HashMap<String, UsageCache> = caches
-        .into_iter()
-        .map(|c| (c.query_id.clone(), c))
-        .collect();
-    let mut alerts = Vec::new();
-    for query in &queries {
-        if let Some(cache) = cache_map.get(&query.id) {
-            let samples = list_samples(db, &query.id).unwrap_or_default();
-            alerts.extend(evaluate_quota_alerts_for_cache(
-                query, cache, &samples, &prefs, current_ts,
-            ));
-        }
+pub fn evaluate_all_alerts(db: &Database, include_budgets: bool) -> Result<Vec<QuotaAlert>, UsageError> {
+    let prefs = db.preferences().map_err(|_| UsageError::storage())?.notifications;
+    if !prefs.quota_alerts_enabled {
+        return Ok(Vec::new());
     }
-    alerts.extend(evaluate_budget_alerts(db, &prefs, current_ts));
+    let current_ts = now();
+    let mut alerts = Vec::new();
+    if prefs.quota_depletion_alert || prefs.quota_low_threshold_pct > 0 {
+        let queries: Vec<_> = list_queries(db)?.into_iter().filter(|q| q.config.enabled).collect();
+        let caches = query_caches(db, &queries)?;
+        db.with_read_connection(|conn| {
+            for (query, cache) in queries.iter().zip(&caches) {
+                let samples = if needs_burn_down(query, cache, &prefs, current_ts) {
+                    read_samples(conn, &query.id, Some(query.generation)).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                alerts.extend(evaluate_quota_alerts_for_cache(query, cache, &samples, &prefs, current_ts));
+            }
+            Ok(())
+        }).map_err(|_| UsageError::storage())?;
+    }
+    if include_budgets {
+        alerts.extend(evaluate_budget_alerts(db, &prefs, current_ts));
+    }
     Ok(alerts)
 }
 
@@ -811,34 +835,23 @@ pub fn tray_quota_summaries_in_conn(
         })
         .map_err(|e| e.to_string())?;
 
-    let mut queries = Vec::new();
+    let mut summaries = Vec::new();
     for row in rows {
         let (id, version, generation, data) = row.map_err(|e| e.to_string())?;
-        let Ok(config) = serde_json::from_str::<QueryConfig>(&data) else {
+        let Ok(query) = serde_json::from_str::<UsageQuery>(&data) else {
             continue;
         };
-        if !config.enabled {
+        if query.id != id || query.version != version || query.generation != generation || !query.config.enabled {
             continue;
         }
-        queries.push(UsageQuery {
-            id,
-            version,
-            generation,
-            config,
-            credentials: Vec::new(),
-        });
-    }
-
-    let mut summaries = Vec::new();
-    for query in queries {
         let tool_id = query_tool_id(&query);
         let profile_id = query.config.identity.profile_id.clone();
 
         // Include queries linked to an active global profile, or official queries
         // for managed tools, or standalone enabled builtin queries.
         let relevant = match (&profile_id, &tool_id) {
-            (Some(pid), _) => active_profile_ids.is_empty() || active_profile_ids.contains(pid),
-            (None, Some(tid)) => managed_tools.is_empty() || managed_tools.contains(tid),
+            (Some(pid), _) => active_profile_ids.contains(pid),
+            (None, Some(tid)) => managed_tools.contains(tid),
             (None, None) => true,
         };
         if !relevant {
@@ -1127,6 +1140,48 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_reads_and_samples_follow_the_saved_query_and_identity() {
+        struct NoSecrets;
+        impl crate::credentials::CredentialStore for NoSecrets {
+            fn put(&self, _: &str, _: &str) -> Result<(), String> { unreachable!() }
+            fn get(&self, _: &str) -> Result<String, String> { unreachable!() }
+            fn delete(&self, _: &str) -> Result<(), String> { unreachable!() }
+        }
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let save = |old: Option<&UsageQuery>, config| {
+            save_query(&db, &NoSecrets, UsageQueryDraft {
+                id: old.map(|q| q.id.clone()),
+                expected_version: old.map(|q| q.version),
+                config,
+                credentials: Vec::new(),
+            }).unwrap().query
+        };
+        let mut config = sample_query("unsaved", "test").config;
+        config.program = QueryProgram::JavaScript { source: "return {}".into() };
+        config.targets = vec![QueryTarget { origin: config.site.clone(), allow_private_network: false }];
+        let first = save(None, config.clone());
+        let mut cache = list_cache(&db).unwrap().pop().unwrap();
+        let due_at = cache.next_auto_at;
+        assert!(scheduled_query_ids(&db, due_at - 1).unwrap().is_empty());
+        assert_eq!(scheduled_query_ids(&db, due_at).unwrap(), std::slice::from_ref(&first.id));
+        cache.auth_paused = true;
+        db.with_connection(|conn| write(conn, &cache)).unwrap();
+        assert!(scheduled_query_ids(&db, due_at + 1).unwrap().is_empty());
+
+        let snapshot = fresh_cache(&first, vec![], now()).success.unwrap();
+        record_sample(&db, &first, &snapshot);
+        config.label = "renamed".into();
+        config.refresh_interval_seconds = 0;
+        let renamed = save(Some(&first), config.clone());
+        assert_eq!(list_samples(&db, &first.id).unwrap().len(), 1);
+        assert!(scheduled_query_ids(&db, due_at + 1).unwrap().is_empty());
+        config.identity.profile_id = Some("new-profile".into());
+        let changed = save(Some(&renamed), config);
+        record_sample(&db, &first, &snapshot);
+        assert!(list_samples(&db, &changed.id).unwrap().is_empty());
+    }
+
+    #[test]
     fn tray_quota_summaries_in_conn_never_shows_zero_for_auth_error_or_stale() {
         let now_ts = 1_750_000_000i64;
         let db = Database::open(Path::new(":memory:")).unwrap();
@@ -1142,7 +1197,7 @@ mod tests {
             for (q, c) in [(&q_ok, &c_ok), (&q_err, &c_err)] {
                 conn.execute(
                     "INSERT INTO usage_queries(id, version, generation, data) VALUES (?1, ?2, ?3, ?4)",
-                    params![q.id, q.version, q.generation, serde_json::to_string(&q.config).unwrap()],
+                    params![q.id, q.version, q.generation, serde_json::to_string(q).unwrap()],
                 )
                 .map_err(|e| e.to_string())?;
                 write(conn, c)?;
@@ -1158,6 +1213,7 @@ mod tests {
             assert_eq!(summaries[1].status, "error");
             assert_eq!(summaries[1].remaining_pct, None);
             assert!(!summaries[1].display_text.contains("0%"));
+            assert!(tray_quota_summaries_in_conn(conn, &HashSet::new(), &managed, 20, now_ts)?.is_empty());
             Ok(())
         })
         .unwrap();
@@ -1221,6 +1277,17 @@ mod tests {
             ..Default::default()
         };
         assert!(evaluate_budget_alerts(&db, &prefs, now_ts).is_empty());
+
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO history_prices VALUES ('codex', 'unpriced-model', 'CNY', 20000, 0, 0, 0, 'custom', ?1)",
+                [now_ms],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(evaluate_budget_alerts(&db, &prefs, now_ts).is_empty(), "CNY is not a USD estimate");
 
         // Now add native_cost_usd = 12.50 -> triggers both daily ($5) and monthly ($10) alerts.
         db.with_connection(|conn| {

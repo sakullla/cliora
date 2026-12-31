@@ -6,6 +6,7 @@ import { native, nativeAvailable } from '../../lib/native';
 import { confirmAction } from '../../lib/confirm';
 import { useFeedback } from '../../lib/toast';
 import { BoundedCache } from '../../lib/boundedCache';
+import { mapSettled } from '../../lib/mapSettled';
 import type { AuthAccount } from '../../types/accounts';
 import type { CredentialDraft, DraftTestReport, QueryConfig, UsageCache, UsageMetric, UsagePreset, UsageQuery, UsageQueryDraft, UsageResult, UsageSample } from '../../types/usage';
 import { GuideDialog } from '../../components/GuideDialog';
@@ -106,13 +107,18 @@ export function useUsageQuota(active: boolean) {
           const [q, c, p] = await Promise.all([native.listUsageQueries(), native.listUsageCache(), presetSnapshot.current ?? native.usagePresets()]);
           if (current !== sequence.current || !enabled.current) continue;
           const readings = new Map((c ?? []).map(entry => [entry.queryId, entry]));
-          const history = await Promise.all((q ?? []).map(async query => {
+          const history = await mapSettled(q ?? [], 3, async query => {
             const reading = readings.get(query.id);
             const version = JSON.stringify([query.generation, reading?.success?.measuredAt, reading?.success?.attemptedAt]);
-            if (!refreshHistory && sampleVersions.current.get(query.id) === version) return { id: query.id, version, samples: null };
+            if (current !== sequence.current || !enabled.current) return null;
+            // Never attach a previous account's curve after an edit, a failed
+            // identity check, or a race between listing queries and readings.
+            if (reading?.generation !== query.generation || !reading.success || reading.authPaused) return null;
+            const unchanged = sampleVersions.current.get(query.id) === version;
+            if (!refreshHistory && unchanged) return { id: query.id, version, samples: null };
             try { return { id: query.id, version, samples: await native.listUsageSamples(query.id) ?? [] }; }
-            catch { return { id: query.id, version, samples: null }; }
-          }));
+            catch { return unchanged ? { id: query.id, version, samples: null } : null; }
+          });
           if (current !== sequence.current || !enabled.current) continue;
           presetSnapshot.current = p ?? [];
           const anyRefreshing = (c ?? []).some(entry => entry.refreshing);
@@ -123,15 +129,11 @@ export function useUsageQuota(active: boolean) {
           refreshingRef.current = anyRefreshing;
           setQueries(q ?? []); setCache(c ?? []); setPresets(p ?? []); setError(''); setReady(true);
           rememberKnown(q ?? []);
-          const versions = new Map<string, string>();
-          for (const entry of history) {
-            const version = entry.samples !== null ? entry.version : sampleVersions.current.get(entry.id);
-            if (version !== undefined) versions.set(entry.id, version);
-          }
-          sampleVersions.current = versions;
+          const valid = history.flatMap(entry => entry.status === 'fulfilled' && entry.value ? [entry.value] : []);
+          sampleVersions.current = new Map(valid.map(entry => [entry.id, entry.version]));
           setSamples(previous => {
             const next: Record<string, UsageSample[]> = {};
-            for (const entry of history) next[entry.id] = entry.samples ?? previous[entry.id] ?? [];
+            for (const entry of valid) next[entry.id] = entry.samples ?? previous[entry.id] ?? [];
             return next;
           });
         } catch (e) { if (current === sequence.current && enabled.current) { setError(message(e)); setReady(true); } }

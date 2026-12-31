@@ -1,12 +1,10 @@
 use crate::adapters::Registry;
 use std::collections::{BTreeSet, HashSet};
 use std::io::Read;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::blocking::Client;
-use reqwest::header::{ACCEPT, AUTHORIZATION};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -94,6 +92,18 @@ pub struct BatchConnectionCheckResult {
 
 pub const BATCH_CHECK_MAX_CONCURRENCY: usize = 3;
 
+impl BatchConnectionCheckResult {
+    pub(super) fn cancelled(id: &str, tool_id: &str, checked_at: u64) -> Self {
+        Self {
+            id: id.to_owned(),
+            tool_id: tool_id.to_owned(),
+            check: skipped_check("批量测速已取消"),
+            checked_at,
+            cancelled: true,
+        }
+    }
+}
+
 fn step(state: &'static str, message: impl Into<String>) -> CheckStep {
     CheckStep::new(state, message)
 }
@@ -134,141 +144,127 @@ pub fn test_registered_connection(
     test_registered_connection_guarded(registry,tool_id,connection,credentials,allow_model_request,||false)
 }
 
-pub fn test_registered_connection_guarded<F:Fn()->bool>(
+const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn no_model_request() -> CheckStep {
+    step("skipped", "未发送模型请求")
+}
+
+fn skipped_check(reason: &str) -> ConnectionCheck {
+    ConnectionCheck {
+        format: step("skipped", reason),
+        connectivity: step("skipped", reason),
+        model_request: no_model_request(),
+    }
+}
+
+struct DirectoryProbe {
+    adapter: &'static dyn crate::adapters::CliAdapter,
+    url: Url,
+    headers: HeaderMap,
+    format: CheckStep,
+}
+
+// Only the single-profile workflow can proceed to an explicitly confirmed
+// model request. Both entry points use identical validation and auth headers.
+fn prepare_directory_probe(
+    registry: &Registry,
+    tool_id: &str,
+    connection: &Connection,
+    credentials: &dyn CredentialStore,
+) -> Result<DirectoryProbe, Box<ConnectionCheck>> {
+    let invalid = |message: &str| Box::new(ConnectionCheck {
+        format: step("failed", message),
+        connectivity: step("skipped", "格式或地址检查未通过"),
+        model_request: no_model_request(),
+    });
+    let adapter = registry.get(tool_id).ok_or_else(|| invalid("CLI 适配器未注册"))?;
+    if !adapter.interface_formats().contains(&connection.interface_format.as_str()) {
+        return Err(invalid("该 CLI 不支持所选接口格式"));
+    }
+    let url = endpoint(connection).map_err(|error| invalid(&error))?;
+    let format = step("passed", "接口格式与地址有效；供应商是否支持此格式仍须实际请求验证");
+    let failed = |message: &str| Box::new(ConnectionCheck {
+        format: format.clone(),
+        connectivity: step("failed", message),
+        model_request: no_model_request(),
+    });
+    let mut headers = HeaderMap::new();
+    if let Some(id) = &connection.secret_ref {
+        if !profile::valid_connection_secret_ref(id) {
+            return Err(failed("连接密钥标识无效"));
+        }
+        let secret = credentials.get(id).ok().filter(|s| !s.is_empty())
+            .ok_or_else(|| failed("系统凭据库中的密钥不可用"))?;
+        let (key, value) = if connection.interface_format == "anthropic_messages" {
+            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+            ("x-api-key", secret)
+        } else {
+            ("authorization", format!("Bearer {secret}"))
+        };
+        let mut value = HeaderValue::from_str(&value).map_err(|_| failed("连接密钥格式无效"))?;
+        value.set_sensitive(true);
+        headers.insert(key, value);
+    }
+    Ok(DirectoryProbe { adapter, url, headers, format })
+}
+
+fn connectivity_step(response: Result<reqwest::StatusCode, reqwest::Error>, started: Instant) -> CheckStep {
+    let elapsed = Some(started.elapsed().as_millis() as u64);
+    match response {
+        Ok(code) => {
+            let status = code.as_u16();
+            let (state, message) = match status {
+                200..=299 => ("passed", format!("模型目录可访问（HTTP {status}）")),
+                404 => ("partial", "服务器可达，但没有模型目录；可直接填写模型 ID".into()),
+                401 | 403 => ("failed", "服务器可达，但认证失败".into()),
+                _ => ("partial", format!("服务器返回 HTTP {status}；无法确认模型目录")),
+            };
+            step_with_metrics(state, message, elapsed, Some(status))
+        }
+        Err(error) if error.is_timeout() => step_with_metrics("failed", "连接超时", elapsed, None),
+        Err(_) => step_with_metrics("failed", "无法连接服务器", elapsed, None),
+    }
+}
+
+pub fn test_registered_connection_guarded<F: Fn() -> bool>(
     registry: &Registry,
     tool_id: &str,
     connection: &Connection,
     credentials: &dyn CredentialStore,
     allow_model_request: bool,
-    cancelled:F,
+    cancelled: F,
 ) -> ConnectionCheck {
-    let skipped = || step("skipped", "未发送模型请求");
-    let Some(adapter) = registry.get(tool_id) else {
-        return ConnectionCheck {
-            format: step("failed", "CLI 适配器未注册"),
-            connectivity: skipped(),
-            model_request: skipped(),
-        };
-    };
-    if !adapter
-        .interface_formats()
-        .contains(&connection.interface_format.as_str())
-    {
-        return ConnectionCheck {
-            format: step("failed", "该 CLI 不支持所选接口格式"),
-            connectivity: step("skipped", "格式检查未通过"),
-            model_request: skipped(),
-        };
+    if cancelled() {
+        return skipped_check("请求已取消");
     }
-    let url = match endpoint(connection) {
-        Ok(url) => url,
-        Err(error) => {
-            return ConnectionCheck {
-                format: step("failed", error),
-                connectivity: step("skipped", "地址检查未通过"),
-                model_request: skipped(),
-            }
-        }
-    };
-    let format = step(
-        "passed",
-        "接口格式与地址有效；供应商是否支持此格式仍须实际请求验证",
-    );
-    if connection
-        .secret_ref
-        .as_deref()
-        .is_some_and(|id| !profile::valid_connection_secret_ref(id))
-    {
-        return ConnectionCheck {
-            format,
-            connectivity: step("failed", "连接密钥标识无效"),
-            model_request: skipped(),
+    let DirectoryProbe { adapter, url, headers, format } =
+        match prepare_directory_probe(registry, tool_id, connection, credentials) {
+            Ok(probe) => probe,
+            Err(check) => return *check,
         };
-    }
-    let secret = match &connection.secret_ref {
-        Some(id) => match credentials.get(id) {
-            Ok(value) if !value.is_empty() => Some(value),
-            _ => {
-                return ConnectionCheck {
-                    format,
-                    connectivity: step("failed", "系统凭据库中的密钥不可用"),
-                    model_request: skipped(),
-                }
-            }
-        },
-        None => None,
-    };
-    let client = match Client::builder()
-        .timeout(Duration::from_secs(8))
+    let Ok(client) = Client::builder()
+        .timeout(CHECK_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-    {
-        Ok(client) => client,
-        Err(_) => {
-            return ConnectionCheck {
-                format,
-                connectivity: step("failed", "无法建立 HTTP 客户端"),
-                model_request: skipped(),
-            }
-        }
+    else {
+        return ConnectionCheck {
+            format,
+            connectivity: step("failed", "无法建立 HTTP 客户端"),
+            model_request: no_model_request(),
+        };
     };
-    let authorize = |request: reqwest::blocking::RequestBuilder| match &secret {
-        Some(secret) if connection.interface_format == "anthropic_messages" => request
-            .header("x-api-key", secret)
-            .header("anthropic-version", "2023-06-01"),
-        Some(secret) => request.header(AUTHORIZATION, format!("Bearer {secret}")),
-        None => request,
-    };
-    if cancelled(){return ConnectionCheck {format,connectivity:step("skipped","请求已取消"),model_request:skipped()};}
-    let connectivity_started = Instant::now();
-    let connectivity = match authorize(client.get(url.clone())).send() {
-        Ok(response) => {
-            let elapsed = Some(connectivity_started.elapsed().as_millis() as u64);
-            let status = response.status().as_u16();
-            if response.status().is_success() {
-                step_with_metrics(
-                    "passed",
-                    format!("模型目录可访问（HTTP {status}）"),
-                    elapsed,
-                    Some(status),
-                )
-            } else if status == 404 {
-                step_with_metrics(
-                    "partial",
-                    "服务器可达，但没有模型目录；可直接填写模型 ID",
-                    elapsed,
-                    Some(status),
-                )
-            } else if matches!(status, 401 | 403) {
-                step_with_metrics(
-                    "failed",
-                    "服务器可达，但认证失败",
-                    elapsed,
-                    Some(status),
-                )
-            } else {
-                step_with_metrics(
-                    "partial",
-                    format!("服务器返回 HTTP {status}；无法确认模型目录"),
-                    elapsed,
-                    Some(status),
-                )
-            }
-        }
-        Err(error) => {
-            let elapsed = Some(connectivity_started.elapsed().as_millis() as u64);
-            if error.is_timeout() {
-                step_with_metrics("failed", "连接超时", elapsed, None)
-            } else {
-                step_with_metrics("failed", "无法连接服务器", elapsed, None)
-            }
-        }
-    };
+    if cancelled() {
+        return skipped_check("请求已取消");
+    }
+    let started = Instant::now();
+    let response = client.get(url.clone()).headers(headers.clone()).send();
+    let connectivity = connectivity_step(response.map(|r| r.status()), started);
     if !allow_model_request {
         return ConnectionCheck {
             format,
             connectivity,
-            model_request: skipped(),
+            model_request: no_model_request(),
         };
     }
     if connectivity.state == "failed" {
@@ -307,7 +303,7 @@ pub fn test_registered_connection_guarded<F:Fn()->bool>(
     };
     if cancelled(){return ConnectionCheck {format,connectivity,model_request:step("skipped","请求已取消，未发送模型请求")};}
     let model_started = Instant::now();
-    let model_request = match authorize(client.post(request_url).json(&body)).send() {
+    let model_request = match client.post(request_url).headers(headers).json(&body).send() {
         Ok(response) => {
             let status = response.status().as_u16();
             if response.status().is_success() {
@@ -351,10 +347,9 @@ pub fn test_registered_connection_guarded<F:Fn()->bool>(
     }
 }
 
-/// Batch non-billing connectivity check across multiple registered connections.
-/// Concurrency is strictly bounded to at most 3 simultaneous HTTP probes,
-/// cancellation is checked between and during items, and `allow_model_request`
-/// is hard-locked to `false` so batch checks can never trigger paid inference.
+/// One client per batch. Credential headers are scoped to a single GET and
+/// redirects are disabled. Dropping the stream aborts outstanding requests and
+/// never starts the remaining ones. The caller is a blocking command worker.
 pub fn batch_check_registered_connections<F>(
     registry: &Registry,
     items: &[BatchConnectionCheckItem],
@@ -364,84 +359,77 @@ pub fn batch_check_registered_connections<F>(
 where
     F: Fn() -> bool + Sync,
 {
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let next_index = AtomicUsize::new(0);
-    let results: Vec<Mutex<Option<BatchConnectionCheckResult>>> =
-        (0..items.len()).map(|_| Mutex::new(None)).collect();
-    let worker_count = items.len().min(BATCH_CHECK_MAX_CONCURRENCY);
+    use futures_util::{stream, StreamExt};
 
-    std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            let next_index = &next_index;
-            let results = &results;
-            let cancelled = &cancelled;
-            scope.spawn(move || loop {
-                let index = next_index.fetch_add(1, Ordering::Relaxed);
-                if index >= items.len() {
-                    break;
-                }
-                let item = &items[index];
-                let entry = if cancelled() {
-                    BatchConnectionCheckResult {
-                        id: item.id.clone(),
-                        tool_id: item.tool_id.clone(),
-                        check: ConnectionCheck {
-                            format: step("skipped", "批量测速已取消"),
-                            connectivity: step("skipped", "批量测速已取消"),
-                            model_request: step("skipped", "未发送模型请求"),
-                        },
-                        checked_at: now(),
-                        cancelled: true,
-                    }
-                } else {
-                    // Hard-locked allow_model_request = false: never trigger paid model calls.
-                    let check = test_registered_connection_guarded(
-                        registry,
-                        &item.tool_id,
-                        &item.connection,
-                        credentials,
-                        false,
-                        cancelled,
-                    );
-                    let was_cancelled =
-                        cancelled() && check.connectivity.state == "skipped";
-                    BatchConnectionCheckResult {
-                        id: item.id.clone(),
-                        tool_id: item.tool_id.clone(),
-                        check,
-                        checked_at: now(),
-                        cancelled: was_cancelled,
-                    }
-                };
-                if let Ok(mut slot) = results[index].lock() {
-                    *slot = Some(entry);
-                }
-            });
+    let mut results = vec![None; items.len()];
+    let mut run = || -> Result<(), ()> {
+        if items.is_empty() || cancelled() {
+            return Ok(());
         }
-    });
-
-    results
-        .into_iter()
-        .enumerate()
-        .map(|(index, slot)| {
-            slot.into_inner()
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| BatchConnectionCheckResult {
-                    id: items[index].id.clone(),
-                    tool_id: items[index].tool_id.clone(),
-                    check: ConnectionCheck {
-                        format: step("skipped", "测速未完成"),
-                        connectivity: step("skipped", "测速未完成"),
-                        model_request: step("skipped", "未发送模型请求"),
-                    },
-                    checked_at: now(),
-                    cancelled: true,
-                })
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all().build().map_err(|_| ())?;
+        runtime.block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(CHECK_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build().map_err(|_| ())?;
+            let probe = |(index, item): (usize, &BatchConnectionCheckItem)| {
+                let request = (!cancelled()).then(|| {
+                    prepare_directory_probe(registry, &item.tool_id, &item.connection, credentials)
+                });
+                let client = &client;
+                let cancelled = &cancelled;
+                async move {
+                    let check = match request? {
+                        Ok(probe) => {
+                            if cancelled() {
+                                return None;
+                            }
+                            let started = Instant::now();
+                            let response = client.get(probe.url).headers(probe.headers).send().await;
+                            ConnectionCheck {
+                                format: probe.format,
+                                connectivity: connectivity_step(response.map(|r| r.status()), started),
+                                model_request: no_model_request(),
+                            }
+                        }
+                        Err(check) => *check,
+                    };
+                    Some((index, check, now()))
+                }
+            };
+            let mut probes = stream::iter(items.iter().enumerate()).map(probe)
+                .buffer_unordered(BATCH_CHECK_MAX_CONCURRENCY);
+            // The same flag covers callers which cancel while validation or a
+            // network request is underway. No timer exists outside a live batch.
+            let mut cancellation = tokio::time::interval(Duration::from_millis(40));
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancellation.tick() => if cancelled() { break; },
+                    next = probes.next() => {
+                        let Some(Some((index, check, checked_at))) = next else { break; };
+                        results[index] = Some((check, checked_at));
+                    }
+                }
+            }
+            Ok(())
         })
-        .collect()
+    };
+    let unavailable = run().is_err();
+    items.iter().zip(results).map(|(item, result)| {
+        if result.is_none() && !unavailable {
+            return BatchConnectionCheckResult::cancelled(&item.id, &item.tool_id, now());
+        }
+        let (check, checked_at) = result.unwrap_or_else(|| {
+            let mut check = skipped_check("测速未执行");
+            check.connectivity = step("failed", "无法建立 HTTP 客户端");
+            (check, now())
+        });
+        BatchConnectionCheckResult {
+            id: item.id.clone(), tool_id: item.tool_id.clone(), check, checked_at, cancelled: false,
+        }
+    }).collect()
 }
 
 fn has_model_output(format: &str, value: &serde_json::Value) -> bool {
@@ -873,7 +861,7 @@ mod tests {
 
     #[test]
     fn batch_check_bounds_concurrency_never_bills_and_supports_cancellation() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -973,4 +961,54 @@ mod tests {
             .all(|item| item.cancelled && item.check.connectivity.state == "skipped"));
     }
 
+    #[test]
+    fn cancellation_drops_pending_gets_but_retains_already_finished_results() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        let (done, wait) = mpsc::channel();
+        let listener = thread::spawn(move || {
+            let mut open = Vec::new();
+            for n in 0..=BATCH_CHECK_MAX_CONCURRENCY {
+                let (mut socket, _) = server.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut request = String::new();
+                BufReader::new(&socket).read_line(&mut request).unwrap();
+                assert!(request.starts_with("GET "));
+                if n == 0 {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    open.push(socket);
+                }
+            }
+            // The fourth GET proves the first one settled and released a slot.
+            // Leave every other connection open until the batch itself returns.
+            stop.store(true, Ordering::Release);
+            wait.recv_timeout(Duration::from_secs(3)).expect("cancellation waited on slow responses");
+        });
+        let items: Vec<_> = (0..8).map(|n| BatchConnectionCheckItem {
+            id: format!("test-{n}"),
+            tool_id: "codex".into(),
+            connection: Connection {
+                provider_id: "fixture".into(), interface_format: "openai_responses".into(),
+                base_url: format!("http://{address}/v1"), model: "tiny".into(),
+                secret_ref: None, auth_env_var: None, model_records: Vec::new(),
+            },
+        }).collect();
+        let results = batch_check_registered_connections(&Registry::builtins(), &items, &NoCredential, || {
+            cancelled.load(Ordering::Acquire)
+        });
+        done.send(()).unwrap();
+        listener.join().unwrap();
+        assert_eq!(results.iter().filter(|r| r.cancelled).count(), 7);
+        assert_eq!(results.iter().filter(|r| r.check.connectivity.state == "passed").count(), 1);
+        for (result, item) in results.iter().zip(&items) {
+            assert_eq!(result.id, item.id);
+            assert_eq!(result.check.model_request.state, "skipped");
+        }
+    }
 }

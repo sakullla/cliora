@@ -195,3 +195,20 @@ test('exportCacheHitRate handles unknown tokens and zero prompt tokens without N
   assert.equal(suggestedUsageExportFilename('csv', Date.UTC(2026, 11, 31, 12, 0, 0)), 'cliora-usage-2026-12-31.csv');
   assert.equal(suggestedUsageExportFilename('json', Date.UTC(2026, 11, 31, 12, 0, 0)), 'cliora-usage-2026-12-31.json');
 });
+
+test('usage exports mask metadata and keep spreadsheet formulas inert even after whitespace', () => {
+  const report = sampleReport();
+  const secret = 'sk-proj-exportCanary1234567890123456789';
+  report.priceSources = [{ source: secret }];
+  report.byModel[0].key = '  =CMD()';
+  report.byModel[0].model = secret;
+  report.totals.nativeUsage.push({ unit: secret, value: 2 });
+  report.topSessions[0].id = secret;
+  const ctx = { filters: { model: secret, rangeLabel: secret }, toolNames: { codex: secret } };
+  const json = buildUsageJsonExport(report, ctx);
+  const csv = buildUsageCsvExport(report, ctx);
+  assert.ok(!json.includes(secret));
+  assert.ok(!csv.includes(secret));
+  assert.ok(csv.includes("by_model,'  =CMD(),"));
+  assert.equal(JSON.parse(json).totals.nativeUsage[0].value, 2);
+});

@@ -3,6 +3,14 @@ use std::path::{Path, PathBuf};
 fn main() {
     stage_conpty();
     generate_mobile_web_assets();
+    // The unoptimized desktop binary can exceed ld's 24-bit offsets into
+    // __eh_frame. Use DWARF directly for this binary in macOS debug builds.
+    // Keep compact unwind in release builds and keep linker diagnostics fatal.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("PROFILE").as_deref() == Ok("debug")
+    {
+        println!("cargo:rustc-link-arg-bin=cliora=-Wl,-no_compact_unwind");
+    }
     let attributes = tauri_build::Attributes::new();
     let attributes = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")

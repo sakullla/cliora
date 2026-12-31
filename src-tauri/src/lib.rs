@@ -131,6 +131,7 @@ pub(crate) use cliora_core::safe_fs;
 pub mod session_host;
 mod session_baseline;
 pub mod team;
+mod text_redaction;
 pub mod workbench_restore;
 pub use cliora_core::terminal_replay;
 mod terminal_program_resume;
@@ -230,9 +231,19 @@ pub fn run() {
             commands::start_secret_broker(app.handle());
             mobile_remote::install(app.handle().clone());
             let usage_handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                let _ = commands::usage_background_tick(&usage_handle);
-                std::thread::sleep(std::time::Duration::from_secs(5));
+            std::thread::spawn(move || {
+                // Poll the saved-query schedule every five seconds. History
+                // spending has no dependency on quota refreshes.
+                let mut next_budget = std::time::Instant::now();
+                loop {
+                    let now = std::time::Instant::now();
+                    let check_budget = now >= next_budget;
+                    if check_budget {
+                        next_budget = now + std::time::Duration::from_secs(60);
+                    }
+                    let _ = commands::usage_background_tick(&usage_handle, check_budget);
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                }
             });
             let sync_handle = app.handle().clone();
             std::thread::spawn(move || loop {
@@ -663,6 +674,7 @@ pub fn run() {
             commands::quit_app,
             commands::window_start_dragging,
             commands::set_registered_managed_tools,
+            commands::list_profile_choices,
             commands::get_registered_tool_workspace,
             commands::get_registered_tool_context,
             commands::set_registered_custom_cli_path,
@@ -789,11 +801,14 @@ pub fn run() {
             commands::set_onboarding_completed,
             commands::team_list,
             commands::team_get_detail,
+            commands::team_get_board,
+            commands::team_task_choices,
             commands::team_create,
             commands::team_add_member,
             commands::team_launch_member,
             commands::team_bind_member_session,
             commands::team_stop_member,
+            commands::team_update_limits,
             commands::team_pause,
             commands::team_resume,
             commands::team_disband,
@@ -814,6 +829,8 @@ pub fn run() {
             commands::list_workbench_compare_groups,
             commands::save_workbench_compare_group,
             commands::delete_workbench_compare_group,
+            commands::workbench_meta::read_workbench_meta,
+            commands::workbench_meta::apply_workbench_edits,
             commands::list_workbench_session_meta,
             commands::upsert_workbench_session_meta,
             commands::delete_workbench_session_meta,
@@ -825,6 +842,8 @@ pub fn run() {
             commands::scan_installed_tools_fast,
             commands::probe_mcp_server,
             commands::inspect_github_skills,
+            commands::preview_github_selection,
+            commands::import_github_selection,
             commands::preview_github_skill,
             commands::import_github_skill,
             commands::search_public_skill_index,

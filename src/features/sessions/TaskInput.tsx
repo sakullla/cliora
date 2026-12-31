@@ -63,6 +63,7 @@ export function TaskInput({
   const pendingCaret = useRef<number | null>(null);
   const host = useRemoteIdentity(context?.targetId);
   const scope = JSON.stringify([source, directory, host, context && promptContextKey(context)]);
+  useLayoutEffect(() => { setPendingTemplate(null); }, [scope, value, active]);
   const enabled = active && focused && !range && !composing && !dismissed;
   const mention = enabled && manual !== '/' && (directory || context)
     ? (manual === '@' ? { query: '', start: caret } : mentionQuery(value, caret)) : null;

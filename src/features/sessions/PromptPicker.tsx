@@ -86,7 +86,10 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
   const results = usePromptQuery(context ?? emptyContext, { search, tags: tag.trim() ? [tag.trim()] : [], favoritesOnly: mode === 'favorites', recentOnly: mode === 'recent', includeOtherScopes: includeOther, offset, limit: 30 }, active && open && !!context, key, { keepPrevious: true });
   useEffect(() => { setSelected(null); setReading(false); setError(''); setActionAgentError(null); setNotice(''); setSearch(''); setTag(''); setOffset(0); setIncludeOther(false); readSequence.current++; abortRead.current?.abort(); }, [key]);
   useEffect(() => () => { readSequence.current++; abortRead.current?.abort(); }, []);
-  useEffect(() => { if (disabled && open) close(); }, [disabled, open]);
+  useLayoutEffect(() => {
+    if (disabled || !active || pendingTemplate?.identity !== key) setPendingTemplate(null);
+    if (open && (disabled || !active)) close();
+  }, [active, disabled, key, open, pendingTemplate]);
   function openPicker() {
     if (!context || disabled) return;
     setRestoreFocus(true);

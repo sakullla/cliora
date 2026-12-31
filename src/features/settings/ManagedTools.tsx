@@ -5,8 +5,9 @@ import { matchesWords, MatchedText, searchWords } from '../../components/Matched
 import { ToolIcon } from '../../components/ToolIcon';
 import { Badge, Button, SearchField, Segmented, StatePanel, Switch } from '../../components/ui';
 import { formatFailure } from '../../lib/feedback';
-import { native, nativeAvailable } from '../../lib/native';
-import type { InstalledToolScanItem } from '../../types/native';
+import { nativeAvailable } from '../../lib/native';
+import { useInstalledTools } from '../tools/useInstalledTools';
+import { StatusBanner } from '../../components/StatusBanner';
 import { useToastContext } from '../../lib/toast';
 import { ToolIconActions } from './ToolIconSettings';
 import styles from './ManagedTools.module.css';
@@ -45,24 +46,8 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
   const [filter, setFilter] = useState<Filter>('all');
   const [writing, setWriting] = useState('');
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
-  const [scanMap, setScanMap] = useState<Record<string, InstalledToolScanItem>>({});
-  const [scanning, setScanning] = useState(false);
-
-  async function scanInstalled() {
-    if (!nativeAvailable || scanning) return;
-    setScanning(true);
-    try {
-      const items = await native.scanInstalledToolsFast(true);
-      if (Array.isArray(items)) {
-        setScanMap(Object.fromEntries(items.map(item => [item.toolId, item])));
-      }
-    } catch { /* Non-blocking capability/install scan. */ }
-    finally { setScanning(false); }
-  }
-
-  useEffect(() => {
-    if (nativeAvailable) void scanInstalled();
-  }, []);
+  const { items: scanItems, scanning, failed: scanFailed, rescan } = useInstalledTools();
+  const scanMap = Object.fromEntries(scanItems.map(item => [item.toolId, item]));
 
   const words = searchWords(query);
   const enabled = new Set(managed);
@@ -177,7 +162,7 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
         ]} />
         {nativeAvailable && (
           <div className={styles.toolbarRight}>
-            <Button size="sm" variant="ghost" loading={scanning} disabled={scanning} icon={<Icon name="refresh" size={13} />} onClick={() => void scanInstalled()}>
+            <Button size="sm" variant="ghost" loading={scanning} disabled={scanning} icon={<Icon name="refresh" size={13} />} onClick={() => void rescan()}>
               {scanning ? t('settings.managedScan.scanning') : t('settings.managedScan.rescan')}
             </Button>
             <Button size="sm" variant="ghost" onClick={focusAgents} aria-controls="acp-custom-agents-settings">
@@ -187,6 +172,7 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
         )}
       </div>}
     </div>
+    {scanFailed && <StatusBanner tone="error">{t('settings.managedScan.failed')}</StatusBanner>}
     <p className="managed-description">{t('settings.managed.description')}</p>
     {!!shown.length && <ul className="managed-tool-list" aria-label={t('settings.managed.title')}>
       {shown.map((item, index) => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
@@ -114,6 +114,7 @@ export function ToolHealth({
   const runDoctorCheck = useCallback(async (targetScope: DoctorScope) => {
     if (remote || !nativeAvailable) return;
     const seq = ++doctorRequest.current;
+    setDoctorReport(null);
     setDoctorLoading(true);
     setDoctorError('');
     try {
@@ -132,9 +133,10 @@ export function ToolHealth({
     }
   }, [remote, tool.id, projectPath, t]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || remote || !nativeAvailable) return;
     void runDoctorCheck(doctorScope);
+    return () => { doctorRequest.current++; };
   }, [open, remote, doctorScope, runDoctorCheck]);
 
   const filteredDoctorItems = useMemo(() => {

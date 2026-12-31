@@ -20,14 +20,18 @@ const USAGE: &str = "\
 用法：cliora --cliora-internal-team-cli-v1 [--socket <path>] [--token <token>] <命令> [参数]
 
 命令：
-  status                                          查看当前团队状态、成员与指标
-  list-ready                                      列出当前可认领（ready）的任务契约
+  status [--offset <偏移量>]                     查看团队状态，分页读取成员、任务与租约
+  list-ready [--offset <偏移量>]                 分页列出可认领的任务摘要
+  context --task <任务ID>                         查看任务契约、前置依赖及产物
   create-task --title <标题> [--goal <目标>] [--owned-path <路径>...] [--depends-on <任务ID>...] [--criteria <验收>...] [--assign <成员ID>]
   create-task --json <JSON数组>                   批量创建带依赖的 DAG 任务
+  update-task --task <任务ID> --json <JSON对象>   Lead 修改未开始任务，需提供 expectedUpdatedAt
   claim --task <任务ID>                           原子认领就绪任务并获取路径租约
   complete --task <任务ID> --summary <摘要> [--review-decision approve|reject] [--review-notes <说明>]
-  send [--to <成员ID>] [--task <任务ID>] [--subject <主题>] --body <正文>
-  inbox [--include-read]                          拉取当前成员的 Mailbox 收件箱";
+  send [--inbox-only] [--to <成员ID>] [--task <任务ID>] [--subject <主题>] --body <正文>
+  inbox [--include-read] [--id <消息ID> | --before <消息ID>]          拉取当前成员的收件箱或单条原文
+  知会消息可用 --inbox-only 仅入箱，不唤醒成员。
+  create-task 和 send 可带 --request-id <唯一ID>，仅在重试相同操作时复用。";
 
 #[derive(Clone, Debug)]
 pub struct CliInvocation {
@@ -71,19 +75,29 @@ pub fn parse(args: &[String]) -> Result<CliInvocation, String> {
     let sub_args = &args[idx + 1..];
 
     let operation = match subcommand {
-        "status" => {
-            if !sub_args.is_empty() {
-                return Err("status 不接受额外参数".into());
+        "status" | "list-ready" => {
+            let offset = match sub_args {
+                [] => 0,
+                [flag, value] if flag == "--offset" => value.parse().map_err(|_| "偏移量必须是非负整数")?,
+                _ => return Err(format!("{subcommand} 只接受 --offset <偏移量>")),
+            };
+            if subcommand == "status" {
+                TeamIpcOperation::TeamStatus { offset }
+            } else {
+                TeamIpcOperation::ListReadyTasks { offset }
             }
-            TeamIpcOperation::TeamStatus
         }
-        "list-ready" => {
-            if !sub_args.is_empty() {
-                return Err("list-ready 不接受额外参数".into());
+        "context" => {
+            let [flag, id] = sub_args else {
+                return Err("context 需要 --task <任务ID>".into());
+            };
+            if flag != "--task" || id.trim().is_empty() {
+                return Err("context 需要 --task <任务ID>".into());
             }
-            TeamIpcOperation::ListReadyTasks
+            TeamIpcOperation::TaskContext { task_id: id.clone() }
         }
         "create-task" => parse_create_task(sub_args)?,
+        "update-task" => parse_update_task(sub_args)?,
         "claim" => parse_claim(sub_args)?,
         "complete" => parse_complete(sub_args)?,
         "send" => parse_send(sub_args)?,
@@ -105,7 +119,26 @@ fn take<'a>(iter: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<Strin
         .ok_or_else(|| format!("{flag} 缺少取值"))
 }
 
+fn parse_update_task(args: &[String]) -> Result<TeamIpcOperation, String> {
+    let usage = "update-task 需要 --task <任务ID> --json <含 expectedUpdatedAt 的 JSON 对象>";
+    let [task_flag, id, json_flag, body] = args else {
+        return Err(usage.into());
+    };
+    if task_flag != "--task" || id.trim().is_empty() || json_flag != "--json" {
+        return Err(usage.into());
+    }
+    let mut patch: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(body).map_err(|_| usage)?;
+    if patch.insert("taskId".into(), id.clone().into()).is_some() {
+        return Err("请仅通过 --task 指定任务".into());
+    }
+    let patch = serde_json::from_value(patch.into())
+        .map_err(|_| "修改字段无效，请检查 expectedUpdatedAt、任务字段及权限")?;
+    Ok(TeamIpcOperation::UpdateTask { patch })
+}
+
 fn parse_create_task(args: &[String]) -> Result<TeamIpcOperation, String> {
+    let mut request_id = None;
     let mut json_raw: Option<String> = None;
     let mut title: Option<String> = None;
     let mut goal = String::new();
@@ -118,6 +151,7 @@ fn parse_create_task(args: &[String]) -> Result<TeamIpcOperation, String> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--request-id" => request_id = Some(take(&mut iter, "--request-id")?),
             "--json" => json_raw = Some(take(&mut iter, "--json")?),
             "--title" => title = Some(take(&mut iter, "--title")?),
             "--goal" => goal = take(&mut iter, "--goal")?,
@@ -136,10 +170,11 @@ fn parse_create_task(args: &[String]) -> Result<TeamIpcOperation, String> {
     if let Some(raw) = json_raw {
         let tasks: Vec<CreateTeamTaskInput> =
             serde_json::from_str(&raw).map_err(|e| format!("--json 解析失败：{e}"))?;
-        return Ok(TeamIpcOperation::CreateTasks { tasks });
+        return Ok(TeamIpcOperation::CreateTasks { tasks, request_id });
     }
     let title = title.ok_or("create-task 需要 --title 或 --json")?;
     Ok(TeamIpcOperation::CreateTasks {
+        request_id,
         tasks: vec![CreateTeamTaskInput {
             client_key: None,
             title,
@@ -193,6 +228,8 @@ fn parse_complete(args: &[String]) -> Result<TeamIpcOperation, String> {
 }
 
 fn parse_send(args: &[String]) -> Result<TeamIpcOperation, String> {
+    let mut request_id = None;
+    let mut inbox_only = false;
     let mut to_member_id: Option<String> = None;
     let mut task_id: Option<String> = None;
     let mut subject: Option<String> = None;
@@ -200,6 +237,8 @@ fn parse_send(args: &[String]) -> Result<TeamIpcOperation, String> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--inbox-only" => inbox_only = true,
+            "--request-id" => request_id = Some(take(&mut iter, "--request-id")?),
             "--to" => to_member_id = Some(take(&mut iter, "--to")?),
             "--task" => task_id = Some(take(&mut iter, "--task")?),
             "--subject" => subject = Some(take(&mut iter, "--subject")?),
@@ -208,6 +247,8 @@ fn parse_send(args: &[String]) -> Result<TeamIpcOperation, String> {
         }
     }
     Ok(TeamIpcOperation::SendMessage {
+        inbox_only,
+        request_id,
         to_member_id,
         task_id,
         subject,
@@ -217,13 +258,21 @@ fn parse_send(args: &[String]) -> Result<TeamIpcOperation, String> {
 
 fn parse_inbox(args: &[String]) -> Result<TeamIpcOperation, String> {
     let mut include_read = false;
-    for arg in args {
+    let mut message_id = None;
+    let mut before_message_id = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--include-read" => include_read = true,
+            "--before" => before_message_id = Some(take(&mut iter, "--before")?),
+            "--id" => message_id = Some(take(&mut iter, "--id")?),
             other => return Err(format!("inbox 未知参数：{other}")),
         }
     }
-    Ok(TeamIpcOperation::ReadInbox { include_read })
+    if message_id.is_some() && before_message_id.is_some() {
+        return Err("inbox 不能同时使用 --id 和 --before".into());
+    }
+    Ok(TeamIpcOperation::ReadInbox { include_read, message_id, before_message_id })
 }
 
 pub fn response_document(response: &TeamIpcResponse) -> Value {

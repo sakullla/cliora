@@ -150,6 +150,7 @@ export type WorkbenchLauncherProps = {
 
   // Tool selection (single selector — no duplicated capsule bar)
   terminalTools: AdapterDescriptor[];
+  compareTools: AdapterDescriptor[];
   cliSelectOptions: FilterSelectOption[];
   selectedToolId: string;
   selectedTool: AdapterDescriptor | null;
@@ -304,6 +305,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onClearDialogError,
     onLaunch,
     terminalTools,
+    compareTools,
     cliSelectOptions,
     selectedToolId,
     selectedTool,
@@ -608,12 +610,13 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       scheduleCaret(text, pos);
     },
   });
-  const attachmentBlock = launchAttachmentBlock(initialAttachments, attachmentScope, attachmentTarget);
+  const attachmentBlock = launchAttachmentBlock(initialAttachments, attachmentScope, comparing ? 'chat' : attachmentTarget);
   const canFallback = editable && !readingPrompt && !attachments.busy && !launchAttachmentBlock(initialAttachments, attachmentScope, 'terminal');
   const ready = editable && !readingPrompt && !attachments.busy;
   const composingTask = !!initialPrompt.trim() || initialAttachments.length > 0 || attachments.busy;
   const canSubmit = ready && !comparing && !attachmentBlock && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
   const canSubmitCompare = ready && comparing
+    && !attachmentBlock && !workspaceUnavailable
     && activeTargetId === 'local'
     && Boolean(prepareDirectory && basePreview?.available)
     && Boolean(initialPrompt.trim())
@@ -1207,7 +1210,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 </p>
               )}
 
-              {!comparing && attachmentBlock && (
+              {attachmentBlock && (
                 <div className={styles.alertBanner} data-tone="warning" role="alert" data-launcher-attachments-blocked="">
                   <Icon name="alert" size={14} />
                   <span className={styles.alertCopy}>
@@ -1409,7 +1412,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               {/* Multi-Agent Same-Prompt Parallel Worktree Compare configuration (R13) */}
               {comparing && onChangeCompareCandidates && onLaunchCompare && (
                 <CompareLauncherPanel
-                  tools={terminalTools}
+                  tools={compareTools}
                   toolOptions={cliSelectOptions}
                   isRemote={activeTargetId !== 'local'}
                   isGitRepo={Boolean(prepareDirectory && basePreview?.available)}
@@ -1421,8 +1424,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   onRefreshBase={() => onUpdateBase()}
                   prompt={initialPrompt}
                   candidates={compareCandidates}
-                  attachmentCount={initialAttachments.length}
-                  attachmentsBusy={attachments.busy}
+                  attachmentCount={initialAttachments.filter((attachment) => attachment.type !== 'context').length}
+                  attachmentsBusy={attachments.busy || !!attachmentBlock || workspaceUnavailable}
                   launching={compareLaunching || launching}
                   onChangeCandidates={onChangeCompareCandidates}
                   onLaunchCompare={() => { if (canSubmitCompare) onLaunchCompare(); }}

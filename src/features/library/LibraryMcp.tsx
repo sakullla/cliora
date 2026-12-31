@@ -84,7 +84,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   const [importSource, setImportSource] = useState('');
   const [removalConflict, setRemovalConflict] = useState<{ draft: McpDraft; target: McpDraftTargetRequest; result: McpTargetResult } | null>(null);
   const [writeConflict, setWriteConflict] = useState<{ definitionId: string; name: string; target: McpTargetRequest; result: McpTargetResult } | null>(null);
-  const [probeResults, setProbeResults] = useState<Record<string, McpProbeResult>>({});
+  const [probeResults, setProbeResults] = useState(() => new Map<string, { version: number; result: McpProbeResult }>());
   const [probingId, setProbingId] = useState<string | null>(null);
 
   async function readRemoteMcpStore(targetToolId: string) {
@@ -551,28 +551,20 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   async function probeDefinition(item: McpDefinition) {
     if (remoteTargetId || probingId) return;
     setProbingId(item.id);
+    let result: McpProbeResult;
     try {
-      const result = await native.probeMcpServer({ kind: 'definition', definitionId: item.id });
-      setProbeResults(current => ({ ...current, [item.id]: result }));
+      result = await native.probeMcpServer({ kind: 'definition', definitionId: item.id });
     } catch (err) {
-      setProbeResults(current => ({
-        ...current,
-        [item.id]: {
-          ok: false,
-          transport: item.transport,
-          latencyMs: 0,
-          tools: [],
-          estimatedContextTokens: 0,
-          estimatedContextIsApproximate: true,
-          errorCategory: 'probe_error',
-          error: failure(err),
-          stderrExcerpt: null,
-          checkedAt: Math.floor(Date.now() / 1000),
-        },
-      }));
+      result = {
+        ok: false, transport: item.transport, latencyMs: 0, tools: [],
+        estimatedContextTokens: 0, estimatedContextIsApproximate: true,
+        errorCategory: 'probe_error', error: failure(err), stderrExcerpt: null,
+        checkedAt: Math.floor(Date.now() / 1000),
+      };
     } finally {
       setProbingId(current => (current === item.id ? null : current));
     }
+    setProbeResults(current => new Map(current).set(item.id, { result, version: item.version }));
   }
 
   const menuOf = (item: McpDefinition, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>
@@ -588,6 +580,8 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     return names.length ? <><code>{marked(names.join('\n'))}</code><small className={styles.namesOnly}>{t('library.detail.namesOnly')}</small></> : null;
   };
   function detailOf(item: McpDefinition) {
+    const probe = probeResults.get(item.id);
+    const result = probe?.version === item.version ? probe.result : null;
     const remote = isRemoteMcp(item.transport);
     const env = namesOf(item.env);
     const headers = namesOf(item.headers);
@@ -618,13 +612,13 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
         !!env && { label: t('library.detail.env'), value: env },
         !!headers && { label: t('library.detail.headers'), value: headers },
       ]}>
-      {!remoteTargetId && (probingId === item.id || probeResults[item.id]) && (
+      {!remoteTargetId && (probingId === item.id || result) && (
         <McpProbeResultPanel
-          result={probeResults[item.id] ?? null}
+          result={result}
           loading={probingId === item.id}
           isGlobalScope={hasGlobalPlacement}
-          onReprobe={() => void probeDefinition(item)}
-          onDismiss={() => setProbeResults(current => { const next = { ...current }; delete next[item.id]; return next; })}
+          onReprobe={probingId || busy ? undefined : () => void probeDefinition(item)}
+          onDismiss={() => setProbeResults(current => { const next = new Map(current); next.delete(item.id); return next; })}
         />
       )}
     </LibraryDetail>;

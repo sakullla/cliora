@@ -18,6 +18,7 @@ import type { PromptSecret, PromptSecretStatus } from '../../../types/secrets';
 import type { BusinessWorkspace } from '../../../types/workspaces';
 import { PromptPicker, type PromptPickerHandle } from '../PromptPicker';
 import { hasPromptTemplateVariables } from '../../prompts/promptTemplate';
+import { promptContextKey } from '../../prompts/usePromptQuery';
 import { PromptTemplateDialog } from '../../prompts/PromptTemplateDialog';
 import { AcpSideQuestionOverlay } from './AcpSideQuestionOverlay';
 import { AcpContextRing } from './AcpContextRing';
@@ -332,6 +333,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Where the pointer stood when a hover last took the selection. */
   const hoverPointRef = useRef<{ x: number; y: number } | null>(null);
   const promptPickerRef = useRef<PromptPickerHandle | null>(null);
+  const templateSource = JSON.stringify([snapshot.id, promptContext && promptContextKey(promptContext), active, hidden]);
+  const templateRequest = useRef(0);
   const [sideQuestionState, setSideQuestionState] = useState<{ open: boolean; question: string | null }>({ open: false, question: null });
   const [pendingInlineTemplate, setPendingInlineTemplate] = useState<{
     promptId: string;
@@ -341,6 +344,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     context: PromptContext;
   } | null>(null);
   const ime = useImeGuard();
+  useLayoutEffect(() => {
+    setPendingInlineTemplate(null);
+    return () => { templateRequest.current++; };
+  }, [templateSource]);
   const [draft, setDraft] = useState(() => readAcpDraft(snapshot.id));
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -348,6 +355,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [caret, setCaret] = useState(() => draft.length);
   const caretRef = useRef(caret);
   caretRef.current = caret;
+  const pendingCaret = useRef<{ text: string; at: number; sessionId: string } | null>(null);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
@@ -1057,19 +1065,29 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const timelineEdgeKey = `${snapshot.timeline.length}:${lastTimelineItem?.id ?? ''}:${lastTimelineItem?.kind ?? ''}`;
   const userMessageCount = timelineUsers.length;
 
+  // Apply the selection in the same commit as the inserted text. A callback
+  // on the next frame could collapse a selection the user has just made.
+  useLayoutEffect(() => {
+    const move = pendingCaret.current;
+    if (!move) return;
+    pendingCaret.current = null;
+    const node = inputRef.current;
+    if (!node || move.sessionId !== sessionId || node.value !== move.text) return;
+    node.focus();
+    node.setSelectionRange(move.at, move.at);
+  }, [draft, caret, sessionId]);
+
   function setText(text: string, at = text.length) {
+    const node = inputRef.current;
+    if (node?.value === text && draft === text && caret === at) {
+      node.focus();
+      node.setSelectionRange(at, at);
+      pendingCaret.current = null;
+    } else pendingCaret.current = { text, at, sessionId };
     draftRef.current = text;
     caretRef.current = at;
     setDraft(text);
     setCaret(at);
-    requestAnimationFrame(() => {
-      const node = inputRef.current;
-      if (!node) return;
-      node.focus();
-      // Only a draft that still reads what this call put there takes the caret: someone
-      // who typed meanwhile keeps the caret their own keys moved.
-      if (node.value === text) node.setSelectionRange(at, at);
-    });
   }
 
   function resetImageSeqIfEmpty(list: readonly ComposerAttachment[]) {
@@ -2418,10 +2436,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         const targetContext = promptContext;
         const promptId = option.sourceId;
         const promptVersion = option.promptVersion ?? 1;
+        const request = ++templateRequest.current;
         void native.getPrompt(targetContext, promptId, promptVersion).then((document) => {
-          if (sessionIdRef.current !== capturedSessionId) return;
+          if (request !== templateRequest.current || sessionIdRef.current !== capturedSessionId) return;
           // Insert raw prompt body preserving `{{cliora-secret:<uuid>}}` verbatim (never resolve secrets).
-          if (document && typeof document.body === 'string' && document.body) {
+          if (document?.id === promptId && document.version === promptVersion && typeof document.body === 'string' && document.body) {
             const insertAt = draftRef.current === cleaned.text ? cleaned.caret : undefined;
             if (hasPromptTemplateVariables(document.body)) {
               setPendingInlineTemplate({
@@ -2435,9 +2454,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               insertPromptBody(document.body, insertAt);
               void native.recordPromptUsage(targetContext, document.id, null, true).catch(() => {});
             }
-          }
+          } else throw new Error(t('prompts.readFailed'));
         }).catch((value) => {
-          if (sessionIdRef.current !== capturedSessionId) return;
+          if (request !== templateRequest.current || sessionIdRef.current !== capturedSessionId) return;
           setNotices((current) => [...new Set([...current, errorText(value)])]);
         });
       }
@@ -3190,6 +3209,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         autoCorrect="off"
         autoCapitalize="off"
         onChange={(event) => {
+          pendingCaret.current = null;
           pickerInsertion.current = null;
           const nextValue = event.target.value;
           const nextPos = event.target.selectionStart ?? nextValue.length;

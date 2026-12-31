@@ -28,7 +28,7 @@ pub const WRITE_SLICE: Duration = Duration::from_millis(50);
 /// Background work goes on after this long even when requests keep arriving.
 const YIELD_LIMIT: Duration = Duration::from_millis(250);
 
-pub const LATEST_VERSION: u32 = 47;
+pub const LATEST_VERSION: u32 = 48;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -1326,6 +1326,111 @@ impl Database {
             tx.execute_batch("PRAGMA user_version = 47;")?;
             tx.commit()?;
         }
+        if version < 48 {
+            // A broadcast has one immutable payload but an independent delivery
+            // and read state for each recipient. Never queue these local rows for sync.
+            let tx = connection.transaction()?;
+            // Only the derived index changes. Rebuilding full transcripts here
+            // would block startup, so queue IDs in browse order and populate the
+            // sanitized columns in cancellable batches in the records service.
+            // A new ticket invalidates an older batch even if a rowid is reused.
+            tx.execute_batch(
+                "DROP TABLE IF EXISTS history_sessions_fts;
+                 CREATE VIRTUAL TABLE history_sessions_fts USING fts5(
+                   session_id UNINDEXED, title, body, tools, file_paths, native_id, cjk,
+                   tokenize = 'unicode61'
+                 );
+                 CREATE TABLE history_fts_pending (
+                   ticket INTEGER PRIMARY KEY AUTOINCREMENT,
+                   session_id TEXT NOT NULL UNIQUE REFERENCES history_sessions(id) ON DELETE CASCADE
+                 );
+                 INSERT INTO history_fts_pending(session_id)
+                   SELECT id FROM history_sessions INDEXED BY idx_history_list
+                   ORDER BY favorite DESC, updated_at DESC, id;
+                 CREATE TRIGGER history_fts_enqueue_insert AFTER INSERT ON history_sessions BEGIN
+                   INSERT INTO history_fts_pending(session_id) VALUES(NEW.id);
+                 END;
+                 CREATE TRIGGER history_fts_enqueue_update
+                   AFTER UPDATE OF messages_json, title, tool, cwd, native_id ON history_sessions BEGIN
+                   DELETE FROM history_fts_pending WHERE session_id = OLD.id;
+                   INSERT INTO history_fts_pending(session_id) VALUES(NEW.id);
+                 END;",
+            )?;
+            // Snapshot the actual worktree of an attempt. A later member
+            // relaunch must not move the product of a completed task.
+            tx.execute_batch(
+                "ALTER TABLE agent_team_members ADD COLUMN wake_prompt_bytes INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE agent_team_members ADD COLUMN mailbox_wakes INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE agent_team_members ADD COLUMN mailbox_deliveries INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE agent_team_members ADD COLUMN messages_sent INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE agent_team_members ADD COLUMN gate_failures INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE agent_team_members ADD COLUMN reported_input_tokens INTEGER;
+                 ALTER TABLE agent_team_members ADD COLUMN reported_output_tokens INTEGER;
+                 ALTER TABLE agent_team_members ADD COLUMN reported_turns INTEGER NOT NULL DEFAULT 0;
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_mailbox_sender
+                   ON agent_team_mailbox(from_member_id) WHERE from_member_id IS NOT NULL;
+                 UPDATE agent_team_members SET messages_sent = (
+                     SELECT count(*) FROM agent_team_mailbox WHERE from_member_id = agent_team_members.id
+                 );
+                 ALTER TABLE agent_team_tasks ADD COLUMN execution_root TEXT;
+                 UPDATE agent_team_tasks SET execution_root = (
+                     SELECT worktree_root FROM agent_team_leases
+                     WHERE task_id = agent_team_tasks.id ORDER BY acquired_at DESC LIMIT 1
+                 ) WHERE started_at IS NOT NULL;",
+            )?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS agent_team_requests (
+                   member_id TEXT NOT NULL REFERENCES agent_team_members(id) ON DELETE CASCADE,
+                   request_hash BLOB NOT NULL,
+                   payload_hash BLOB NOT NULL,
+                   result_ids TEXT NOT NULL,
+                   PRIMARY KEY(member_id, request_hash)
+                 ) WITHOUT ROWID;
+                 CREATE TABLE IF NOT EXISTS agent_team_mailbox_receipts (
+                   message_id TEXT NOT NULL REFERENCES agent_team_mailbox(id) ON DELETE CASCADE,
+                   member_id TEXT NOT NULL REFERENCES agent_team_members(id) ON DELETE CASCADE,
+                   state TEXT NOT NULL CHECK(state IN ('pending', 'waking', 'deferred', 'delivered', 'superseded', 'inbox_only')),
+                   read_at INTEGER,
+                   PRIMARY KEY(message_id, member_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_receipts_member
+                   ON agent_team_mailbox_receipts(member_id, read_at, state);
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_receipts_recent
+                   ON agent_team_mailbox_receipts(member_id) WHERE state != 'superseded';
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_receipts_unread
+                   ON agent_team_mailbox_receipts(member_id) WHERE read_at IS NULL AND state != 'superseded';
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_receipts_waking
+                   ON agent_team_mailbox_receipts(member_id, message_id) WHERE state = 'waking';
+                 CREATE TABLE IF NOT EXISTS agent_team_wake_reservations (
+                   member_id TEXT PRIMARY KEY NOT NULL REFERENCES agent_team_members(id) ON DELETE CASCADE,
+                   team_id TEXT NOT NULL REFERENCES agent_teams(id) ON DELETE CASCADE,
+                   task_id TEXT REFERENCES agent_team_tasks(id) ON DELETE CASCADE
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_reserved_wakes
+                   ON agent_team_wake_reservations(team_id, task_id);
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_live_leases
+                   ON agent_team_leases(team_id, acquired_at, id) WHERE active = 1;
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_mailbox_task
+                   ON agent_team_mailbox(task_id) WHERE task_id IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_kickoff
+                   ON agent_team_mailbox(team_id) WHERE kind = 'handoff' AND task_id IS NULL;
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_ready
+                   ON agent_team_tasks(team_id, priority DESC, created_at, id)
+                   WHERE status = 'ready' AND claimed_by_member_id IS NULL;
+                 INSERT OR IGNORE INTO agent_team_mailbox_receipts(message_id, member_id, state, read_at)
+                 SELECT b.id, m.id,
+                        CASE WHEN b.delivery_state IN ('delivered', 'read') THEN 'delivered' ELSE 'deferred' END,
+                        b.read_at
+                 FROM agent_team_mailbox b
+                 JOIN agent_team_members m ON b.team_id = m.team_id
+                 WHERE b.to_member_id = m.id
+                    OR (b.to_member_id IS NULL AND b.kind = 'broadcast'
+                        AND m.id IS NOT b.from_member_id AND m.created_at <= b.created_at)
+                 ORDER BY b.created_at, b.rowid;
+                 PRAGMA user_version = 48;",
+            )?;
+            tx.commit()?;
+        }
         let now = timestamp_secs();
         prune_secret_audit(&connection, now)?;
         prune_mobile_remote_audit(&connection, i64::try_from(now).unwrap_or(0))?;
@@ -1569,6 +1674,30 @@ pub fn prune_mobile_remote_audit(conn: &Connection, now: i64) -> rusqlite::Resul
 }
 
 pub fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version < 48 {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS history_fts_enqueue_insert;
+             DROP TRIGGER IF EXISTS history_fts_enqueue_update;
+             DROP TABLE IF EXISTS history_fts_pending;
+             DROP INDEX IF EXISTS idx_agent_team_live_leases;
+             DROP TABLE IF EXISTS agent_team_requests;
+             DROP TABLE IF EXISTS agent_team_wake_reservations;
+             DROP TABLE IF EXISTS agent_team_mailbox_receipts;",
+        )?;
+        if target_version == 47 {
+            conn.execute_batch(
+                "ALTER TABLE agent_team_tasks DROP COLUMN execution_root;
+                 ALTER TABLE agent_team_members DROP COLUMN wake_prompt_bytes;
+                 ALTER TABLE agent_team_members DROP COLUMN mailbox_wakes;
+                 ALTER TABLE agent_team_members DROP COLUMN mailbox_deliveries;
+                 ALTER TABLE agent_team_members DROP COLUMN messages_sent;
+                 ALTER TABLE agent_team_members DROP COLUMN gate_failures;
+                 ALTER TABLE agent_team_members DROP COLUMN reported_input_tokens;
+                 ALTER TABLE agent_team_members DROP COLUMN reported_output_tokens;
+                 ALTER TABLE agent_team_members DROP COLUMN reported_turns;",
+            )?;
+        }
+    }
     if target_version < 47 {
         for table in [
             "history_sessions_fts",
@@ -2300,6 +2429,44 @@ mod tests {
     }
 
     #[test]
+    fn v47_mailbox_migration_preserves_direct_reads_and_separates_broadcast_recipients() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mailbox.db");
+        drop(Database::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        remove_later_fixture_tables(&conn, 47).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 47;
+             INSERT INTO agent_teams (id, name, created_at, updated_at) VALUES ('t', 'Team', 1, 1);
+             INSERT INTO agent_team_members (id, team_id, name, tool_id, created_at, updated_at) VALUES
+               ('a', 't', 'A', 'cli', 1, 1), ('b', 't', 'B', 'cli', 1, 1),
+               ('c', 't', 'C', 'cli', 1, 1), ('d', 't', 'Later', 'cli', 5, 5);
+             INSERT INTO agent_team_mailbox
+               (id, team_id, from_member_id, to_member_id, kind, body, delivery_state, read_at, created_at) VALUES
+               ('1', 't', 'a', 'b', 'direct', 'Read', 'read', 4, 2),
+               ('2', 't', 'a', NULL, 'broadcast', 'All', 'delivered', NULL, 3);
+             DELETE FROM sync_outbox;",
+        ).unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            drop(Database::open(&path).unwrap());
+            let conn = Connection::open(&path).unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT message_id || member_id, state, read_at FROM agent_team_mailbox_receipts ORDER BY 1",
+            ).unwrap();
+            let rows: Vec<(String, String, Option<i64>)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap().collect::<Result<_, _>>().unwrap();
+            assert_eq!(rows, vec![
+                ("1b".into(), "delivered".into(), Some(4)),
+                ("2b".into(), "delivered".into(), None),
+                ("2c".into(), "delivered".into(), None),
+            ]);
+            assert_eq!(conn.query_row("SELECT count(*) FROM sync_outbox", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        }
+    }
+
+    #[test]
     fn v46_database_migrates_to_v47_with_local_only_tables_fts5_skill_columns_and_onboarding_compat() {
         let directory = tempfile::tempdir().unwrap();
         let fresh_path = directory.path().join("fresh-v47.db");
@@ -2373,13 +2540,15 @@ mod tests {
             assert_eq!(upstream_etag, None);
             assert_eq!(last_checked_at, None);
 
-            // All 9 new tables exist and have zero sync_outbox triggers (strictly local-only).
+            // All new tables exist and have zero sync_outbox triggers (strictly local-only).
             for table in [
                 "agent_teams",
                 "agent_team_members",
                 "agent_team_tasks",
                 "agent_team_task_deps",
                 "agent_team_mailbox",
+                "agent_team_mailbox_receipts",
+                "agent_team_wake_reservations",
                 "agent_team_leases",
                 "workbench_compare_groups",
                 "workbench_session_meta",

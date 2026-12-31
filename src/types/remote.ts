@@ -175,11 +175,13 @@ export type SshConfigImportCandidate = {
   unsupportedDirectives: string[];
   sourceFile: string;
   duplicate: boolean;
+  duplicateUsesPassword: boolean;
   duplicateTargetId?: string | null;
   duplicateReason?: string | null;
 };
 
 export type SshConfigImportPreview = {
+  revision: string;
   sourcePath: string;
   candidates: SshConfigImportCandidate[];
   skippedPatterns: string[];

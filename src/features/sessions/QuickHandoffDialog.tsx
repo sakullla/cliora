@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FilterSelect } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, Segmented } from '../../components/ui';
+import { redactContextText } from '../../lib/contextText';
+import { formatFailure } from '../../lib/feedback';
 import type { AdapterDescriptor } from '../../types/native';
 import styles from './QuickHandoffDialog.module.css';
 
@@ -19,6 +21,8 @@ export type QuickHandoffSource = {
   projectId: string | null;
   summary: string;
   changedFiles: string[];
+  changesUnavailable: boolean;
+  changesTruncated: boolean;
 };
 
 export type QuickHandoffLaunchPayload = {
@@ -42,14 +46,25 @@ function buildRolePrompt(
       ? translate('sessions.quickHandoffPromptFix', { source: source.toolName, title: source.title })
       : translate('sessions.quickHandoffPromptContinue', { source: source.toolName, title: source.title });
   const parts = [header];
-  if (source.changedFiles.length > 0) {
-    parts.push(
-      `${translate('sessions.quickHandoffFilesHeading')}\n${source.changedFiles.slice(0, 30).map((path) => `- ${path}`).join('\n')}`,
-    );
+  if (source.changedFiles.length || source.changesTruncated) {
+    const files: string[] = [];
+    let room = 1800;
+    for (const path of source.changedFiles) {
+      const line = '- ' + redactContextText(path).replace(/[\u0000-\u001f\u007f]/g, ' ');
+      if (line.length + 1 > room) continue;
+      files.push(line);
+      room -= line.length + 1;
+      if (files.length === 30) break;
+    }
+    if (files.length < source.changedFiles.length || source.changesTruncated) {
+      files.push(translate('sessions.quickHandoffFilesPartial'));
+    }
+    parts.push([translate('sessions.quickHandoffFilesHeading'), ...files].join('\n'));
   }
   if (source.summary.trim()) {
     parts.push(`${translate('sessions.quickHandoffSummaryHeading')}\n${source.summary.trim()}`);
   }
+  if (source.changesUnavailable) parts.push(translate('sessions.quickHandoffFilesUnavailable'));
   return parts.join('\n\n');
 }
 
@@ -73,16 +88,20 @@ export function QuickHandoffDialog({
 }) {
   const { t } = useTranslation();
   const launchableTools = useMemo(
-    () => tools.filter((tool) => tool.launchForm !== 'desktop'),
+    () => tools.filter((tool) => tool.launchForm !== 'desktop' && tool.launch?.state !== 'unsupported'),
     [tools],
   );
   const [role, setRole] = useState<QuickHandoffRole>('review');
   const [targetToolId, setTargetToolId] = useState('');
   const [interaction, setInteraction] = useState<'acp' | 'terminal'>('acp');
-  const [prompt, setPrompt] = useState('');
+  const [drafts, setDrafts] = useState<Partial<Record<QuickHandoffRole, string>>>({});
+  const previous = useRef<QuickHandoffSource | null>(null);
+  const submitting = useRef(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (previous.current === source) return;
+    previous.current = source;
     if (!source) return;
     const alternative = launchableTools.find((tool) => tool.id !== source.toolId) ?? launchableTools[0];
     const nextToolId = alternative?.id ?? '';
@@ -90,22 +109,20 @@ export function QuickHandoffDialog({
     setRole('review');
     setTargetToolId(nextToolId);
     setInteraction(nextInteraction);
-    setPrompt(buildRolePrompt('review', source, (key, opts) => (opts ? t(key, opts) : t(key))));
+    setDrafts({});
     setError('');
-  }, [source, launchableTools, t]);
+  }, [source, launchableTools]);
 
+  const prompt = useMemo(() => !source ? '' : drafts[role] ??
+    buildRolePrompt(role, source, (key, opts) => opts ? t(key, opts) : t(key)), [source, drafts, role, t]);
   if (!source) return null;
 
   const selectedTool = launchableTools.find((item) => item.id === targetToolId) ?? null;
   const acpSupported = selectedTool?.acp?.state === 'supported';
 
-  function handleRoleChange(nextRole: QuickHandoffRole) {
-    setRole(nextRole);
-    if (source) setPrompt(buildRolePrompt(nextRole, source, (key, opts) => (opts ? t(key, opts) : t(key))));
-  }
-
   async function submit() {
-    if (!source || !targetToolId || !prompt.trim() || launching) return;
+    if (!source || !selectedTool || !prompt.trim() || launching || submitting.current) return;
+    submitting.current = true;
     setError('');
     try {
       await onLaunch({
@@ -119,10 +136,9 @@ export function QuickHandoffDialog({
       });
       onClose();
     } catch (err) {
-      const message = err && typeof err === 'object' && 'message' in err
-        ? String((err as { message?: unknown }).message ?? '')
-        : String(err ?? '');
-      setError(message || t('sessions.quickHandoffFailed'));
+      setError(formatFailure(err, t('sessions.quickHandoffFailed'), ''));
+    } finally {
+      submitting.current = false;
     }
   }
 
@@ -132,14 +148,15 @@ export function QuickHandoffDialog({
       title={t('sessions.quickHandoffTitle')}
       hint={t('sessions.quickHandoffHint', { title: source.title })}
       onClose={onClose}
+      closeDisabled={launching}
       footer={
         <>
           <span className="dialog-footer-gap" />
-          <Button onClick={onClose}>{t('common.dialog.cancel')}</Button>
+          <Button disabled={launching} onClick={onClose}>{t('common.dialog.cancel')}</Button>
           <Button
             variant="primary"
             loading={launching}
-            disabled={launching || !targetToolId || !prompt.trim()}
+            disabled={launching || !selectedTool || !prompt.trim()}
             data-quick-handoff-launch=""
             onClick={() => void submit()}
           >
@@ -156,11 +173,11 @@ export function QuickHandoffDialog({
               size="sm"
               label={t('sessions.quickHandoffRoleLabel')}
               value={role}
-              onChange={handleRoleChange}
+              onChange={setRole}
               options={[
-                { value: 'review', label: t('sessions.quickHandoffRoleReview') },
-                { value: 'fix', label: t('sessions.quickHandoffRoleFix') },
-                { value: 'continue', label: t('sessions.quickHandoffRoleContinue') },
+                { disabled: launching, value: 'review', label: t('sessions.quickHandoffRoleReview') },
+                { disabled: launching, value: 'fix', label: t('sessions.quickHandoffRoleFix') },
+                { disabled: launching, value: 'continue', label: t('sessions.quickHandoffRoleContinue') },
               ]}
             />
           </div>
@@ -172,6 +189,7 @@ export function QuickHandoffDialog({
             <FilterSelect
               label={t('sessions.quickHandoffTargetCli')}
               value={targetToolId}
+              disabled={launching}
               options={launchableTools.map((tool) => ({
                 value: tool.id,
                 label: tool.name,
@@ -193,8 +211,8 @@ export function QuickHandoffDialog({
                 value={interaction}
                 onChange={setInteraction}
                 options={[
-                  { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={11} /> },
-                  { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={11} /> },
+                  { disabled: launching, value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={11} /> },
+                  { disabled: launching, value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={11} /> },
                 ]}
               />
             </div>
@@ -209,7 +227,7 @@ export function QuickHandoffDialog({
             </span>
             <div className={styles.filesList}>
               {source.changedFiles.slice(0, 8).map((file) => (
-                <span key={file} className={styles.fileChip}>{file}</span>
+                <span key={file} className={styles.fileChip} title={file}>{file}</span>
               ))}
               {source.changedFiles.length > 8 && (
                 <span className={styles.fileMore}>+{source.changedFiles.length - 8}</span>
@@ -219,16 +237,18 @@ export function QuickHandoffDialog({
         )}
 
         <label className={styles.field}>
-          <span>{t('sessions.quickHandoffPromptLabel')}</span>
+          <span>{t('sessions.quickHandoffPromptLabel')} · {t('sessions.quickHandoffCharCount', { count: prompt.length })}</span>
           <textarea
             className={styles.textarea}
             data-quick-handoff-prompt=""
             rows={8}
+            disabled={launching}
             value={prompt}
-            onChange={(event) => setPrompt(event.currentTarget.value)}
+            onChange={(event) => setDrafts({ ...drafts, [role]: event.currentTarget.value })}
           />
         </label>
 
+        {!selectedTool && <p className={styles.error} role="alert">{t('sessions.quickHandoffNoTool')}</p>}
         {error && <p className={styles.error} role="alert">{error}</p>}
       </div>
     </GuideDialog>

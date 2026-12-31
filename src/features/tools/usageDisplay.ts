@@ -1,16 +1,23 @@
-import type { UsageMetric } from '../../types/usage';
+import type { UsageCache, UsageMetric, UsageQuery } from '../../types/usage';
 import i18n from '../../i18n';
 
 function numberLocale(): string {
   return i18n.language === 'en' ? 'en-US' : 'zh-CN';
 }
 
+/** Keep the same expiry boundary as the native scheduler. */
+export function quotaReadingStale(query: UsageQuery, cache: UsageCache | undefined, now: number) {
+  if (!cache?.success) return false;
+  const measured = Date.parse(cache.success.measuredAt ?? '');
+  return !Number.isFinite(measured) || now - measured > Math.max(3600, (query.config.refreshIntervalSeconds ?? 0) * 3) * 1000;
+}
+
 export function usagePercent(metric: UsageMetric): number | null {
   if (metric.unlimited) return null;
-  if (metric.sourcePercent !== null) return metric.sourcePercent;
-  if (metric.total === null || metric.total <= 0) return null;
-  const used = metric.used ?? (metric.remaining === null ? null : metric.total - metric.remaining);
-  return used === null ? null : used / metric.total * 100;
+  if (metric.sourcePercent != null && Number.isFinite(metric.sourcePercent)) return metric.sourcePercent;
+  if (metric.total == null || !Number.isFinite(metric.total) || metric.total <= 0) return null;
+  const used = metric.used ?? (metric.remaining == null ? null : metric.total - metric.remaining);
+  return used === null || !Number.isFinite(used) ? null : used / metric.total * 100;
 }
 /** An entitlement can expire even when its last reading was unlimited or unused. */
 export type UsageLevel = 'expired' | 'over' | 'spent' | 'near' | 'normal';

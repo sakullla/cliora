@@ -1,3 +1,6 @@
+import { useMemo, useState } from 'react';
+import { matchesWords, searchWords } from '../../components/MatchedText';
+import { SearchField } from '../../components/SearchField';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Badge, Button, IconButton } from '../../components/ui';
@@ -90,24 +93,7 @@ export function McpProbeResultPanel({
           )}
 
           {result.tools.length > 0 ? (
-            <details className={styles.toolsDetails} open={result.tools.length <= 8}>
-              <summary>{t('tools.mcpProbe.toolsTitle')} ({result.tools.length})</summary>
-              <ul className={styles.toolList}>
-                {result.tools.map((tool) => (
-                  <li key={tool.name} className={styles.toolRow}>
-                    <div className={styles.toolHead}>
-                      <code className={styles.toolName}>{tool.name}</code>
-                      <span className={styles.toolParams}>
-                        {tool.parameters.length > 0
-                          ? t('tools.mcpProbe.params', { list: tool.parameters.join(', ') })
-                          : t('tools.mcpProbe.noParams')}
-                      </span>
-                    </div>
-                    {tool.description && <p className={styles.toolDesc}>{tool.description}</p>}
-                  </li>
-                ))}
-              </ul>
-            </details>
+            <ToolInventory key={result.checkedAt} tools={result.tools} />
           ) : (
             <p className={styles.empty}>{t('tools.mcpProbe.noTools')}</p>
           )}
@@ -125,5 +111,52 @@ export function McpProbeResultPanel({
         </div>
       )}
     </section>
+  );
+}
+
+const PAGE_SIZE = 24;
+
+function ToolInventory({ tools }: { tools: McpProbeResult['tools'] }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(tools.length <= 8);
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const matches = useMemo(() => {
+    const words = searchWords(query);
+    return words.length ? tools.filter(tool => matchesWords(words, tool.name, tool.description, ...tool.parameters)) : tools;
+  }, [tools, query]);
+  const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  const current = Math.min(pages - 1, page);
+  const start = current * PAGE_SIZE;
+  return (
+    <details className={styles.toolsDetails} open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{t('tools.mcpProbe.toolsTitle')} ({tools.length})</summary>
+      {expanded && <>
+        {tools.length > PAGE_SIZE && <div className={styles.inventoryActions}>
+          <SearchField size="sm" type="search" value={query} label={t('tools.mcpProbe.search')}
+            placeholder={t('tools.mcpProbe.search')} onChange={text => { setQuery(text); setPage(0); }} />
+          <div className={styles.headActions}>
+            <Button size="sm" variant="ghost" disabled={!current} onClick={() => setPage(current - 1)}>{t('tools.mcpProbe.previous')}</Button>
+            <span className={styles.meta} role="status">{matches.length ? (current + 1) + ' / ' + pages : t('tools.mcpProbe.noMatch')}</span>
+            <Button size="sm" variant="ghost" disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>{t('tools.mcpProbe.next')}</Button>
+          </div>
+        </div>}
+        <ul key={start} className={styles.toolList}>
+          {matches.slice(start, start + PAGE_SIZE).map((tool, index) => (
+            <li key={tool.name + index} className={styles.toolRow}>
+              <div className={styles.toolHead}>
+                <code className={styles.toolName}>{tool.name}</code>
+                <span className={styles.toolParams}>
+                  {tool.parameters.length > 0
+                    ? t('tools.mcpProbe.params', { list: tool.parameters.join(', ') })
+                    : t('tools.mcpProbe.noParams')}
+                </span>
+              </div>
+              {tool.description && <p className={styles.toolDesc}>{tool.description}</p>}
+            </li>
+          ))}
+        </ul>
+      </>}
+    </details>
   );
 }

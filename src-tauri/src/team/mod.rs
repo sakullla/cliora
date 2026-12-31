@@ -3,7 +3,7 @@
 //! Design principles:
 //! - Zero intrusion into user Git repositories or global CLI native configs.
 //! - All state (teams, members, DAG tasks, dependencies, path leases, Mailbox)
-//!   persists in Cliora's local-only SQLite v47 tables.
+//!   persists in Cliora's local-only SQLite tables.
 //! - Lazy per-user local IPC (`ipc.rs`, physically isolated from `secrets/ipc.rs`)
 //!   starts only when an active team needs it and stops cleanly when idle.
 //! - Dual-channel member integration:
@@ -14,10 +14,15 @@
 
 pub mod cli;
 pub mod dag;
+mod idle;
 pub mod ipc;
+pub(crate) mod launching;
 pub mod mcp;
 pub mod scheduler;
 pub mod store;
+mod turns;
+pub use turns::TurnPermit;
+pub(crate) use store::UsageDelta;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +43,6 @@ use crate::team::ipc::{
 };
 use crate::team::scheduler::{
     CompleteTaskResult, LiveWakeTransport, SendMessageResult, WakeTransport,
-    DEFAULT_PTY_IDLE_QUIET_MS,
 };
 use crate::team::store::{
     ClaimOutcome, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput,
@@ -52,6 +56,8 @@ pub const ENV_TEAM_TOKEN: &str = "CLIORA_TEAM_TOKEN";
 pub const ENV_TEAM_ID: &str = "CLIORA_TEAM_ID";
 pub const ENV_TEAM_MEMBER_ID: &str = "CLIORA_TEAM_MEMBER_ID";
 pub const ENV_TEAM_HELPER: &str = "CLIORA_TEAM_HELPER";
+const ENV_TEAM_LEAD: &str = "CLIORA_TEAM_LEAD";
+const ENV_LEAD_ONLY_PLANNING: &str = "CLIORA_TEAM_LEAD_ONLY_PLANNING";
 pub const TEAM_UPDATED_EVENT: &str = "cliora:team-updated";
 pub const TEAM_MAILBOX_EVENT: &str = "cliora:team-mailbox";
 
@@ -62,6 +68,8 @@ pub const TEAM_MAILBOX_EVENT: &str = "cliora:team-mailbox";
 pub struct MemberLaunchContext {
     pub team_id: String,
     pub member_id: String,
+    pub is_lead: bool,
+    pub lead_only_planning: bool,
     pub socket_address: String,
     pub token: String,
     pub helper_executable: String,
@@ -86,6 +94,9 @@ impl MemberLaunchContext {
         environment.insert(ENV_TEAM_TOKEN.to_owned(), self.token.clone());
         environment.insert(ENV_TEAM_ID.to_owned(), self.team_id.clone());
         environment.insert(ENV_TEAM_MEMBER_ID.to_owned(), self.member_id.clone());
+        // A discovery hint only. The broker checks the live role in SQLite.
+        environment.insert(ENV_TEAM_LEAD.to_owned(), u8::from(self.is_lead).to_string());
+        environment.insert(ENV_LEAD_ONLY_PLANNING.to_owned(), u8::from(self.lead_only_planning).to_string());
         crate::acp::McpServerSpec {
             name: TEAM_MCP_SERVER_NAME.to_owned(),
             transport: crate::acp::McpTransportKind::Stdio,
@@ -112,12 +123,15 @@ pub fn is_team_env_key(key: &str) -> bool {
         || key.eq_ignore_ascii_case(ENV_TEAM_ID)
         || key.eq_ignore_ascii_case(ENV_TEAM_MEMBER_ID)
         || key.eq_ignore_ascii_case(ENV_TEAM_HELPER)
+        || key.eq_ignore_ascii_case(ENV_TEAM_LEAD)
+        || key.eq_ignore_ascii_case(ENV_LEAD_ONLY_PLANNING)
 }
 
 struct RuntimeState {
     app: Mutex<Option<AppHandle>>,
     db: Mutex<Option<Arc<Database>>>,
     tokens: Arc<TokenRegistry>,
+    idle: idle::IdleQueue,
     server: Mutex<Option<TeamIpcServer>>,
     /// Active `session_id -> (team_id, member_id)` lookup table for O(1) runtime hooks
     /// (`on_session_idle`, `on_session_usage`, `on_session_ended`) without touching SQLite
@@ -133,6 +147,7 @@ impl RuntimeState {
             app: Mutex::new(None),
             db: Mutex::new(None),
             tokens: Arc::new(TokenRegistry::new()),
+            idle: idle::IdleQueue::default(),
             server: Mutex::new(None),
             bound_sessions: Mutex::new(HashMap::new()),
             has_active_runtime: AtomicBool::new(false),
@@ -147,6 +162,17 @@ pub(crate) static RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn runtime() -> &'static RuntimeState {
     RUNTIME.get_or_init(RuntimeState::new)
+}
+
+fn redact_team_text(text: &str) -> String {
+    mask_team_tokens(crate::text_redaction::sanitize_export_text(text))
+}
+
+pub(crate) fn mask_team_tokens(cleaned: String) -> String {
+    match RUNTIME.get() {
+        Some(runtime) => runtime.tokens.mask_tokens(cleaned),
+        None => cleaned,
+    }
 }
 
 fn refresh_active_flag() {
@@ -222,28 +248,6 @@ fn lookup_bound_session(session_id: &str) -> Option<(String, String)> {
         .map(|grant| (grant.team_id, grant.member_id))
 }
 
-fn spawn_team_dispatch(db: Arc<Database>, team_id: String, session_guard: Option<(String, String)>) {
-    std::thread::spawn(move || {
-        if let Some((session_id, member_id)) = session_guard {
-            let _ = store::refresh_member_idle_if_waiting_approval(&db, &team_id, &member_id);
-            // Abort if the session disconnected before this worker thread ran.
-            if lookup_bound_session(&session_id).is_none() {
-                return;
-            }
-        }
-        if let Ok(cycle) = scheduler::dispatch_ready_or_kickoff(
-            &db,
-            &LiveWakeTransport,
-            &team_id,
-            DEFAULT_PTY_IDLE_QUIET_MS,
-        ) {
-            if !cycle.dispatched_tasks.is_empty() || cycle.lead_kicked_off || cycle.budget_tripped {
-                emit_team_updated(&team_id);
-            }
-        }
-    });
-}
-
 /// Install the desktop `AppHandle` for UI event broadcasts. Does NOT open any
 /// socket or spawn any background thread.
 pub fn install(app: AppHandle) {
@@ -257,10 +261,20 @@ fn emit_team_updated(team_id: &str) {
     }
 }
 
+// Events go to every webview. Keep the text on the requested inbox page.
+fn mailbox_notice(msg: &TeamMailboxRecord) -> Value {
+    json!({
+        "id": msg.id, "teamId": msg.team_id,
+        "fromMemberId": msg.from_member_id, "toMemberId": msg.to_member_id,
+        "taskId": msg.task_id, "kind": msg.kind,
+        "deliveryState": msg.delivery_state, "createdAt": msg.created_at,
+    })
+}
+
 fn emit_mailbox_event(msg: &TeamMailboxRecord) {
     let app = runtime().app.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(app) = app {
-        let _ = app.emit(TEAM_MAILBOX_EVENT, msg);
+        let _ = app.emit(TEAM_MAILBOX_EVENT, mailbox_notice(msg));
     }
 }
 
@@ -284,7 +298,6 @@ pub fn ensure_ipc_running(db: &Arc<Database>) -> Result<String, String> {
     let handler = Arc::new(BrokerHandler {
         db: Arc::clone(db),
         transport: Arc::new(LiveWakeTransport),
-        pty_quiet_ms: DEFAULT_PTY_IDLE_QUIET_MS,
     });
     let server = TeamIpcServer::start(None, runtime().tokens.clone(), handler)?;
     let address = server.address().to_owned();
@@ -294,23 +307,17 @@ pub fn ensure_ipc_running(db: &Arc<Database>) -> Result<String, String> {
     Ok(address)
 }
 
-/// Stop the local Team IPC server when no live teams remain in SQLite.
-pub fn stop_ipc_if_idle(db: &Database) {
-    let live = store::has_live_teams(db).unwrap_or(false);
-    if !live {
-        let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
+/// Tokens cover both launches in progress and bound sessions. A team
+/// definition alone needs neither a socket nor a listening thread.
+fn stop_ipc_if_idle() {
+    let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
+    if runtime().tokens.is_empty() {
         if let Some(server) = guard.take() {
             server.stop();
         }
-        drop(guard);
-        runtime().tokens.clear();
-        runtime()
-            .bound_sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        refresh_active_flag();
     }
+    drop(guard);
+    refresh_active_flag();
 }
 
 /// Startup recovery: moves leftover `in_progress`/`verifying` tasks to `paused`,
@@ -347,7 +354,7 @@ pub fn on_session_ended(session_id: &str) {
     let unbound = unregister_bound_session(session_id);
     let revoked = runtime().tokens.revoke_session(session_id);
     refresh_active_flag();
-    if unbound.is_none() && revoked.is_none() && !is_ipc_running() {
+    if unbound.is_none() && revoked.is_none() {
         return;
     }
     let db = runtime()
@@ -362,6 +369,19 @@ pub fn on_session_ended(session_id: &str) {
             emit_team_updated(&grant.team_id);
         } else if let Some((team_id, _)) = unbound {
             emit_team_updated(&team_id);
+        }
+    }
+    stop_ipc_if_idle();
+}
+
+/// A human stop or a failed automatic prompt must not immediately start
+/// another turn. This hook runs outside the ACP turn lock.
+pub(crate) fn on_auto_turn_interrupted(session_id: &str) {
+    let Some((team, member)) = lookup_bound_session(session_id) else { return; };
+    let db = runtime().db.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(db) = db {
+        if let Ok(true) = store::interrupt::stop_turn(&db, &team, &member, session_id) {
+            emit_team_updated(&team);
         }
     }
 }
@@ -384,22 +404,12 @@ pub fn on_session_idle(session_id: &str) {
     let Some(db) = db else {
         return;
     };
-    spawn_team_dispatch(db, team_id, Some((session_id.to_owned(), member_id)));
+    idle::dispatch(db, team_id, member_id, session_id.to_owned());
 }
 
-/// Called by `acp` when a `usage_update` reports a positive token or cost delta.
-/// Instant O(1) lock-free no-op when no Agent Team runtime is active or the
-/// session does not belong to any bound team member.
-pub fn on_session_usage(session_id: &str, delta_tokens: u64, delta_cost_usd: f64) {
-    let valid_cost = if delta_cost_usd.is_finite() && delta_cost_usd > 0.0 {
-        delta_cost_usd
-    } else {
-        0.0
-    };
-    if delta_tokens == 0 && valid_cost == 0.0 {
-        return;
-    }
-    if !runtime().has_active_runtime.load(Ordering::Acquire) {
+/// Cost deltas arrive immediately. Token-only updates are coalesced per turn.
+pub(crate) fn on_session_usage(session_id: &str, delta: UsageDelta) {
+    if delta == UsageDelta::default() || !runtime().has_active_runtime.load(Ordering::Acquire) {
         return;
     }
     let Some((team_id, member_id)) = lookup_bound_session(session_id) else {
@@ -413,14 +423,17 @@ pub fn on_session_usage(session_id: &str, delta_tokens: u64, delta_cost_usd: f64
     let Some(db) = db else {
         return;
     };
-    if store::record_member_usage(&db, &team_id, &member_id, delta_tokens, valid_cost).is_ok() {
-        emit_team_updated(&team_id);
+    if let Ok((usage, tripped)) = store::record_usage(&db, &team_id, &member_id, delta) {
+        if tripped {
+            emit_team_updated(&team_id);
+        } else if let Some(app) = runtime().app.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let _ = app.emit(TEAM_UPDATED_EVENT, json!({ "teamId": team_id, "usage": usage }));
+        }
     }
 }
 
 pub fn create_team(db: &Arc<Database>, input: CreateTeamInput) -> Result<TeamDetail, String> {
     let detail = store::create_team(db, input)?;
-    let _ = ensure_ipc_running(db)?;
     emit_team_updated(&detail.team.id);
     Ok(detail)
 }
@@ -454,15 +467,30 @@ pub fn prepare_member_launch(
     if member.team_id != team_id {
         return Err("成员不属于指定团队".into());
     }
-    let socket_address = ensure_ipc_running(db)?;
-    let token = runtime().tokens.issue(team_id, member_id, None);
+    let team = store::get_team(db, team_id)?;
+    if !team.status.is_live() {
+        return Err("团队已结束，不能再启动成员".into());
+    }
+    if member.session_id.is_some() {
+        return Err("成员已有会话，请先停止原会话".into());
+    }
     let helper_executable = std::env::current_exe()
         .map_err(|e| format!("无法定位 Cliora 可执行文件路径：{e}"))?
         .to_string_lossy()
         .into_owned();
+    let token = runtime().tokens.issue(team_id, member_id, None)?;
+    let socket_address = match ensure_ipc_running(db) {
+        Ok(address) => address,
+        Err(error) => {
+            runtime().tokens.revoke_token(&token);
+            return Err(error);
+        }
+    };
     Ok(MemberLaunchContext {
         team_id: team_id.to_owned(),
         member_id: member_id.to_owned(),
+        is_lead: member.is_lead,
+        lead_only_planning: team.lead_only_planning(),
         socket_address,
         token,
         helper_executable,
@@ -471,28 +499,10 @@ pub fn prepare_member_launch(
 
 /// Roll back an uncommitted `prepare_member_launch` call when launching or
 /// binding the member session fails: revokes the issued single-session token
-/// and stops the local IPC listener if no live teams or active member sessions
-/// / tokens remain.
-pub fn abort_member_launch(db: &Database, token: &str) {
+/// and stops the local IPC listener if no other member needs it.
+pub fn abort_member_launch(token: &str) {
     runtime().tokens.revoke_token(token);
-    let has_live = store::has_live_teams(db).unwrap_or(false);
-    let has_active_sessions = store::has_active_member_sessions(db).unwrap_or(false);
-    if !has_live || (runtime().tokens.is_empty() && !has_active_sessions) {
-        let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(server) = guard.take() {
-            server.stop();
-        }
-        drop(guard);
-        if !has_live {
-            runtime().tokens.clear();
-            runtime()
-                .bound_sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-        }
-    }
-    refresh_active_flag();
+    stop_ipc_if_idle();
 }
 
 /// Bind a newly started ACP or PTY `session_id` to a team member, persist any
@@ -513,8 +523,18 @@ pub fn bind_member_session(
         return Err("成员不属于指定团队".into());
     }
     *runtime().db.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(db));
-    if let Some(tok) = token {
-        runtime().tokens.bind_session(tok, session_id);
+    let Some(token) = token else {
+        // Legacy desktop clients can only look up an existing binding. A
+        // regular workbench session has no team IPC or member credentials.
+        if member.session_id.as_deref() == Some(session_id)
+            && lookup_bound_session(session_id) == Some((team_id.into(), member_id.into()))
+        {
+            return Ok(member);
+        }
+        return Err("仅允许绑定通过团队启动的成员会话".into());
+    };
+    if !runtime().tokens.bind_session(token, team_id, member_id, session_id) {
+        return Err("成员启动凭据已失效或会话已绑定".into());
     }
     let transport_mode = match member.launch_mode {
         MemberLaunchMode::Terminal => TransportMode::CliFallback,
@@ -538,12 +558,15 @@ pub fn bind_member_session(
         worktree_path,
     )?;
     register_bound_session(session_id, team_id, member_id);
+    if runtime().tokens.verify(token).is_none() {
+        unregister_bound_session(session_id);
+        store::mark_session_disconnected(db, session_id)?;
+        return Err("会话在团队绑定期间已断开".into());
+    }
     emit_team_updated(team_id);
-    spawn_team_dispatch(
-        Arc::clone(db),
-        team_id.to_owned(),
-        Some((session_id.to_owned(), member_id.to_owned())),
-    );
+    if member.launch_mode == MemberLaunchMode::Acp {
+        idle::dispatch(Arc::clone(db), team_id.to_owned(), member_id.to_owned(), session_id.to_owned());
+    }
     Ok(updated)
 }
 
@@ -559,19 +582,19 @@ pub fn stop_member(
     runtime().tokens.revoke_member(team_id, member_id);
     unregister_member_sessions(team_id, member_id);
     if let Some(session_id) = member.session_id.as_deref() {
-        let _ = store::mark_session_disconnected(db, session_id);
-        match member.launch_mode {
-            MemberLaunchMode::Acp => {
-                let _ = crate::acp::close(session_id);
-            }
-            MemberLaunchMode::Terminal => {
-                let _ = crate::session_host::close(session_id);
-            }
-        }
+        store::mark_session_disconnected(db, session_id)?;
+        launching::close_member(db, &member);
     }
     let updated = store::set_member_status(db, team_id, member_id, MemberStatus::Stopped)?;
+    stop_ipc_if_idle();
     emit_team_updated(team_id);
     Ok(updated)
+}
+
+pub fn update_limits(db: &Database, team_id: &str, limits: store::TeamLimits) -> Result<TeamRecord, String> {
+    let team = store::update_limits(db, team_id, limits)?;
+    emit_team_updated(team_id);
+    Ok(team)
 }
 
 pub fn pause_team(db: &Database, team_id: &str, reason: Option<&str>) -> Result<TeamRecord, String> {
@@ -586,50 +609,33 @@ pub fn pause_team(db: &Database, team_id: &str, reason: Option<&str>) -> Result<
 }
 
 pub fn resume_team(db: &Arc<Database>, team_id: &str) -> Result<(TeamRecord, Vec<String>), String> {
-    let _ = ensure_ipc_running(db)?;
-    let updated = store::update_team_status(db, team_id, TeamStatus::Active, None)?;
+    store::update_team_status(db, team_id, TeamStatus::Active, None)?;
     let cycle = scheduler::dispatch_ready_or_kickoff(
         db,
         &LiveWakeTransport,
         team_id,
-        DEFAULT_PTY_IDLE_QUIET_MS,
     )?;
     emit_team_updated(team_id);
-    Ok((updated, cycle.dispatched_tasks))
+    Ok((store::get_team(db, team_id)?, cycle.dispatched_tasks))
 }
 
 pub fn disband_team(db: &Database, team_id: &str) -> Result<TeamRecord, String> {
-    runtime().tokens.revoke_team(team_id);
-    unregister_team_sessions(team_id);
-    let detail = store::get_team_detail(db, team_id)?;
-    for member in &detail.members {
-        if let Some(session_id) = member.session_id.as_deref() {
-            match member.launch_mode {
-                MemberLaunchMode::Acp => {
-                    let _ = crate::acp::close(session_id);
-                }
-                MemberLaunchMode::Terminal => {
-                    let _ = crate::session_host::close(session_id);
-                }
-            }
-        }
-    }
-    let updated = store::update_team_status(
-        db,
-        team_id,
-        TeamStatus::Disbanded,
-        Some("团队已解散"),
-    )?;
-    stop_ipc_if_idle(db);
-    emit_team_updated(team_id);
-    Ok(updated)
+    end_team(db, team_id, TeamStatus::Disbanded, Some("团队已解散"))
 }
 
 pub fn complete_team(db: &Database, team_id: &str) -> Result<TeamRecord, String> {
+    end_team(db, team_id, TeamStatus::Completed, None)
+}
+
+fn end_team(db: &Database, team_id: &str, status: TeamStatus, reason: Option<&str>) -> Result<TeamRecord, String> {
+    let members = store::list_members(db, team_id)?;
+    let updated = store::update_team_status(db, team_id, status, reason)?;
     runtime().tokens.revoke_team(team_id);
     unregister_team_sessions(team_id);
-    let updated = store::update_team_status(db, team_id, TeamStatus::Completed, None)?;
-    stop_ipc_if_idle(db);
+    for member in &members {
+        launching::close_member(db, member);
+    }
+    stop_ipc_if_idle();
     emit_team_updated(team_id);
     Ok(updated)
 }
@@ -644,7 +650,6 @@ pub fn create_tasks(
         db,
         &LiveWakeTransport,
         team_id,
-        DEFAULT_PTY_IDLE_QUIET_MS,
     )?;
     emit_team_updated(team_id);
     Ok((created, dispatched))
@@ -657,6 +662,9 @@ pub fn update_task(
     patch: UpdateTeamTaskInput,
 ) -> Result<TeamTaskRecord, String> {
     let updated = store::update_task(db, team_id, task_id, patch)?;
+    if updated.status == TaskStatus::Ready {
+        scheduler::try_auto_dispatch_ready_tasks(db, &LiveWakeTransport, team_id)?;
+    }
     emit_team_updated(team_id);
     Ok(updated)
 }
@@ -690,7 +698,6 @@ pub fn complete_task(
         result_summary,
         reviewer_decision,
         reviewer_notes,
-        DEFAULT_PTY_IDLE_QUIET_MS,
         &[],
     )?;
     emit_team_updated(team_id);
@@ -702,6 +709,7 @@ pub fn approve_task_gate(
     team_id: &str,
     task_id: &str,
     note: Option<&str>,
+    expected: scheduler::GateAttempt,
 ) -> Result<CompleteTaskResult, String> {
     let result = scheduler::approve_task_gate_human(
         db,
@@ -709,7 +717,7 @@ pub fn approve_task_gate(
         team_id,
         task_id,
         note,
-        DEFAULT_PTY_IDLE_QUIET_MS,
+        expected,
     )?;
     emit_team_updated(team_id);
     Ok(result)
@@ -734,7 +742,6 @@ pub fn retry_task(
             db,
             &LiveWakeTransport,
             team_id,
-            DEFAULT_PTY_IDLE_QUIET_MS,
         )?
     } else {
         Vec::new()
@@ -755,7 +762,6 @@ pub fn reassign_task(
             db,
             &LiveWakeTransport,
             team_id,
-            DEFAULT_PTY_IDLE_QUIET_MS,
         )?
     } else {
         Vec::new()
@@ -793,20 +799,20 @@ pub fn send_message(
     subject: &str,
     body: &str,
 ) -> Result<SendMessageResult, String> {
-    let result = scheduler::handle_send_message(
-        db,
-        &LiveWakeTransport,
-        team_id,
-        from_member_id,
-        to_member_id,
-        task_id,
-        kind,
-        subject,
-        body,
-        DEFAULT_PTY_IDLE_QUIET_MS,
-    )?;
+    post_message(db, store::InsertMailboxParams {
+        team_id, from_member_id, to_member_id, task_id, kind, subject, body,
+        delivery_state: DeliveryState::Deferred,
+    })
+}
+
+pub fn post_message(db: &Database, mut input: store::InsertMailboxParams<'_>) -> Result<SendMessageResult, String> {
+    if input.to_member_id.is_none() && input.kind == MailboxKind::Direct {
+        input.kind = MailboxKind::Broadcast;
+    }
+    let message = store::insert_mailbox(db, input)?;
+    let result = scheduler::deliver_message(db, &LiveWakeTransport, message)?;
     emit_mailbox_event(&result.message);
-    emit_team_updated(team_id);
+    emit_team_updated(&result.message.team_id);
     Ok(result)
 }
 
@@ -817,7 +823,11 @@ pub fn read_inbox(
     include_read: bool,
     mark_read: bool,
 ) -> Result<Vec<TeamMailboxRecord>, String> {
-    store::read_inbox(db, team_id, member_id, include_read, mark_read)
+    let messages = store::read_inbox(db, team_id, member_id, include_read, mark_read)?;
+    if mark_read && !messages.is_empty() {
+        emit_team_updated(team_id);
+    }
+    Ok(messages)
 }
 
 pub fn list_mailbox(
@@ -853,7 +863,6 @@ pub fn record_member_usage(
 pub struct BrokerHandler {
     pub db: Arc<Database>,
     pub transport: Arc<dyn WakeTransport>,
-    pub pty_quiet_ms: u64,
 }
 
 impl TeamIpcHandler for BrokerHandler {
@@ -873,34 +882,16 @@ impl BrokerHandler {
     ) -> Result<Value, String> {
         let team_id = &grant.team_id;
         let member_id = &grant.member_id;
+        let request = store::Request::from_operation(&grant, &operation)?;
         match operation {
-            TeamIpcOperation::TeamStatus => {
-                let detail = store::get_team_detail(&self.db, team_id)?;
-                Ok(json!({
-                    "team": detail.team,
-                    "selfMemberId": member_id,
-                    "members": detail.members,
-                    "metrics": detail.metrics,
-                    "activeLeases": detail.active_leases,
-                }))
+            TeamIpcOperation::TeamStatus { offset } => store::context::status(&self.db, team_id, member_id, offset),
+            TeamIpcOperation::ListReadyTasks { offset } => {
+                store::context::ready_page(&self.db, team_id, member_id, offset)
             }
-            TeamIpcOperation::ListReadyTasks => {
-                let tasks = store::list_ready_tasks(&self.db, team_id)?;
-                let contracts: Vec<Value> = tasks
-                    .iter()
-                    .map(|task| {
-                        json!({
-                            "taskId": task.id,
-                            "title": task.title,
-                            "priority": task.priority,
-                            "assignedMemberId": task.assigned_member_id,
-                            "contract": task.to_contract(),
-                        })
-                    })
-                    .collect();
-                Ok(json!({ "tasks": contracts }))
+            TeamIpcOperation::TaskContext { task_id } => {
+                store::context::task_context(&self.db, team_id, &task_id)
             }
-            TeamIpcOperation::CreateTasks { tasks } => {
+            TeamIpcOperation::CreateTasks { tasks, .. } => {
                 // Security guardrail (R1): untrusted agent members may never configure
                 // host-executed `VerificationGate::Command` via the coordination IPC.
                 // Command gates are strictly desktop/human-configured.
@@ -912,23 +903,55 @@ impl BrokerHandler {
                             .into(),
                     );
                 }
-                let created = store::create_tasks_batch(&self.db, team_id, &tasks)?;
-                let dispatched = scheduler::try_auto_dispatch_ready_tasks(
-                    &self.db,
-                    self.transport.as_ref(),
-                    team_id,
-                    self.pty_quiet_ms,
+                let (created, replayed) = store::create_tasks_once(
+                    &self.db, team_id, &tasks, Some(member_id), request.as_ref(),
                 )?;
+                let dispatched = if replayed {
+                    Vec::new()
+                } else {
+                    let result = scheduler::try_auto_dispatch_ready_tasks(
+                        &self.db, self.transport.as_ref(), team_id,
+                    );
+                    emit_team_updated(team_id);
+                    result?
+                };
+                Ok(json!({
+                    "replayed": replayed,
+                    "tasks": created.iter().zip(&tasks).map(|(task, input)| json!({
+                        "id": task.id, "clientKey": input.client_key, "title": task.title,
+                        "updatedAt": task.updated_at,
+                        "status": if dispatched.contains(&task.id) { TaskStatus::InProgress } else { task.status },
+                    })).collect::<Vec<_>>(),
+                    "autoDispatched": dispatched,
+                }))
+            }
+            TeamIpcOperation::UpdateTask { patch } => {
+                let task = store::update_task_as_lead(&self.db, team_id, member_id, patch)?;
+                let dispatched = task.status == TaskStatus::Ready
+                    && scheduler::try_auto_dispatch_ready_tasks(
+                        &self.db, self.transport.as_ref(), team_id,
+                    )?.contains(&task.id);
                 emit_team_updated(team_id);
                 Ok(json!({
-                    "tasks": created,
-                    "autoDispatched": dispatched,
+                    "taskId": task.id, "updatedAt": task.updated_at,
+                    "status": if dispatched { TaskStatus::InProgress } else { task.status },
                 }))
             }
             TeamIpcOperation::ClaimTask { task_id } => {
                 let outcome = store::claim_task_atomic(&self.db, team_id, &task_id, member_id)?;
                 emit_team_updated(team_id);
-                serde_json::to_value(outcome).map_err(|e| e.to_string())
+                match outcome {
+                    ClaimOutcome::Claimed { contract, leases, .. } => Ok(json!({
+                        "outcome": "claimed",
+                        "contract": store::context::member_contract(&contract),
+                        "leaseCount": leases.len(),
+                    })),
+                    ClaimOutcome::LeaseConflict { conflicts } => Ok(json!({
+                        "outcome": "lease_conflict", "conflictCount": conflicts.len(),
+                        "conflicts": &conflicts[..conflicts.len().min(4)],
+                    })),
+                    other => serde_json::to_value(other).map_err(|e| e.to_string()),
+                }
             }
             TeamIpcOperation::CompleteTask {
                 task_id,
@@ -945,43 +968,71 @@ impl BrokerHandler {
                     &result_summary,
                     reviewer_decision.as_deref(),
                     reviewer_notes.as_deref(),
-                    self.pty_quiet_ms,
                     &[],
                 )?;
                 emit_team_updated(team_id);
-                serde_json::to_value(result).map_err(|e| e.to_string())
+                Ok(json!({
+                    "task": { "id": result.task.id, "status": result.task.status,
+                        "gateRetries": result.task.gate_retries },
+                    "diagnostic": result.task.last_gate_diagnostic,
+                    "unlockedTaskCount": result.unlocked_tasks.len(),
+                    "unlockedTasks": result.unlocked_tasks.iter().take(8)
+                        .map(|task| json!({ "id": task.id, "title": task.title }))
+                        .collect::<Vec<_>>(),
+                    "autoDispatched": result.auto_dispatched,
+                    "escalatedToHuman": result.escalated_to_human,
+                }))
             }
-            TeamIpcOperation::SendMessage {
-                to_member_id,
-                task_id,
-                subject,
-                body,
-            } => {
+            TeamIpcOperation::SendMessage { to_member_id, task_id, subject, body, inbox_only, .. } => {
                 let kind = if to_member_id.is_some() {
                     MailboxKind::Direct
                 } else {
                     MailboxKind::Broadcast
                 };
-                let result = scheduler::handle_send_message(
+                let (message, replayed) = store::insert_mailbox_once(
                     &self.db,
-                    self.transport.as_ref(),
-                    team_id,
-                    Some(member_id),
-                    to_member_id.as_deref(),
-                    task_id.as_deref(),
-                    kind,
-                    subject.as_deref().unwrap_or(""),
-                    &body,
-                    self.pty_quiet_ms,
+                    store::InsertMailboxParams {
+                        team_id,
+                        from_member_id: Some(member_id),
+                        to_member_id: to_member_id.as_deref(),
+                        task_id: task_id.as_deref(),
+                        kind,
+                        subject: subject.as_deref().unwrap_or(""),
+                        body: &body,
+                        delivery_state: if inbox_only { DeliveryState::InboxOnly } else { DeliveryState::Deferred },
+                    },
+                    request.as_ref(),
                 )?;
-                emit_mailbox_event(&result.message);
-                emit_team_updated(team_id);
-                serde_json::to_value(result).map_err(|e| e.to_string())
+                let result = if replayed {
+                    SendMessageResult {
+                        message, deliveries: Vec::new(), circuit_breaker_tripped: false,
+                    }
+                } else {
+                    let result = scheduler::deliver_message(&self.db, self.transport.as_ref(), message);
+                    emit_team_updated(team_id);
+                    let result = result?;
+                    emit_mailbox_event(&result.message);
+                    result
+                };
+                Ok(json!({
+                    "replayed": replayed,
+                    "message": { "id": result.message.id, "deliveryState": result.message.delivery_state },
+                    "deliveries": result.deliveries,
+                    "circuitBreakerTripped": result.circuit_breaker_tripped,
+                }))
             }
-            TeamIpcOperation::ReadInbox { include_read } => {
-                let messages =
-                    store::read_inbox(&self.db, team_id, member_id, include_read, true)?;
-                Ok(json!({ "messages": messages }))
+            TeamIpcOperation::ReadInbox { include_read, message_id, before_message_id } => {
+                let page = store::read_inbox_page(
+                    &self.db, team_id, member_id, include_read,
+                    message_id.as_deref(), before_message_id.as_deref(),
+                )?;
+                if page.changed {
+                    emit_team_updated(team_id);
+                }
+                Ok(json!({
+                    "messages": page.messages, "mayHaveMore": page.has_more,
+                    "nextBeforeMessageId": page.next_before,
+                }))
             }
         }
     }
@@ -995,6 +1046,9 @@ pub fn delivery_state_label(state: DeliveryState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    mod coordination;
+    mod long_run;
+
     use super::*;
     use std::collections::HashMap;
     use std::sync::{Arc, Barrier, Mutex};
@@ -1006,6 +1060,7 @@ mod tests {
     #[derive(Default)]
     struct MockWakeTransport {
         wakes: Mutex<Vec<(String, String)>>,
+        active_turns: Mutex<Option<Vec<TurnPermit>>>,
         waiting_approval: Mutex<std::collections::HashSet<String>>,
         busy_ptys: Mutex<std::collections::HashSet<String>>,
         busy_acps: Mutex<std::collections::HashSet<String>>,
@@ -1050,7 +1105,7 @@ mod tests {
             &self,
             member: &TeamMemberRecord,
             wake_prompt: &str,
-            _pty_quiet_ms: u64,
+            permit: TurnPermit,
         ) -> WakeDelivery {
             if self.waiting_approval.lock().unwrap().contains(&member.id) {
                 return WakeDelivery::Deferred {
@@ -1063,6 +1118,9 @@ mod tests {
                 return WakeDelivery::Deferred {
                     reason: "pty_busy".into(),
                 };
+            }
+            if let Some(turns) = self.active_turns.lock().unwrap().as_mut() {
+                turns.push(permit);
             }
             self.wakes
                 .lock()
@@ -1083,7 +1141,6 @@ mod tests {
         fn is_member_idle_for_dispatch(
             &self,
             member: &TeamMemberRecord,
-            _pty_quiet_ms: u64,
         ) -> bool {
             if member.status != MemberStatus::Idle {
                 return false;
@@ -1395,7 +1452,6 @@ mod tests {
             "first try",
             None,
             None,
-            0,
             &[],
         )
         .unwrap();
@@ -1416,7 +1472,6 @@ mod tests {
             "fixed and verified",
             None,
             None,
-            0,
             &[],
         )
         .unwrap();
@@ -1459,7 +1514,6 @@ mod tests {
             "still failing",
             None,
             None,
-            0,
             &[],
         )
         .unwrap();
@@ -1488,7 +1542,6 @@ mod tests {
             MailboxKind::Direct,
             "too big",
             &oversized,
-            0,
         )
         .unwrap_err();
         assert!(err.contains("8192"));
@@ -1505,7 +1558,6 @@ mod tests {
             MailboxKind::Direct,
             "check",
             "please inspect output",
-            0,
         )
         .unwrap();
         assert_eq!(pty_deferred.message.delivery_state, DeliveryState::Deferred);
@@ -1523,7 +1575,6 @@ mod tests {
             MailboxKind::Direct,
             "ping",
             "status update",
-            0,
         )
         .unwrap();
         assert_eq!(approval_held.message.delivery_state, DeliveryState::Deferred);
@@ -1547,7 +1598,6 @@ mod tests {
             MailboxKind::Direct,
             "next",
             "handle edge case",
-            0,
         )
         .unwrap();
         assert_eq!(acp_queued.message.delivery_state, DeliveryState::Delivered);
@@ -1567,7 +1617,6 @@ mod tests {
                 MailboxKind::Direct,
                 "ping",
                 &format!("round {i}"),
-                0,
             )
             .unwrap();
             if res.circuit_breaker_tripped {
@@ -1610,7 +1659,7 @@ mod tests {
         store::bind_member_session(&db, team_id, "worker-a", Some("sess-a"), None, None, None).unwrap();
         store::claim_task_atomic(&db, team_id, &tasks[0].id, "worker-a").unwrap();
         store::claim_task_atomic(&db, team_id, &tasks[1].id, "worker-b").unwrap();
-        store::mark_task_verifying(&db, team_id, &tasks[1].id, "done").unwrap();
+        store::mark_task_verifying(&db, &store::get_task(&db, &tasks[1].id).unwrap(), "done").unwrap();
 
         let report = store::recover_on_startup(&db).unwrap();
         assert_eq!(report.paused_tasks, 2);
@@ -1629,14 +1678,13 @@ mod tests {
         let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
         let team_id = &detail.team.id;
         let tokens = Arc::new(TokenRegistry::new());
-        let lead_token = tokens.issue(team_id, "lead", Some("sess-lead"));
-        let worker_token = tokens.issue(team_id, "worker-a", Some("sess-worker"));
+        let lead_token = tokens.issue(team_id, "lead", Some("sess-lead")).unwrap();
+        let worker_token = tokens.issue(team_id, "worker-a", Some("sess-worker")).unwrap();
 
         let transport = Arc::new(MockWakeTransport::default());
         let handler = Arc::new(BrokerHandler {
             db: db.clone(),
             transport,
-            pty_quiet_ms: 0,
         });
 
         #[cfg(unix)]
@@ -1654,7 +1702,7 @@ mod tests {
         }
 
         // Unknown token is rejected.
-        let unauth = ipc::call(Some(&sock_addr), "invalid-token", TeamIpcOperation::TeamStatus).unwrap();
+        let unauth = ipc::call(Some(&sock_addr), "invalid-token", TeamIpcOperation::TeamStatus { offset: 0 }).unwrap();
         assert!(!unauth.ok);
         assert_eq!(unauth.code, ipc::CODE_UNAUTHORIZED);
 
@@ -1663,6 +1711,7 @@ mod tests {
             Some(&sock_addr),
             &lead_token,
             TeamIpcOperation::CreateTasks {
+                request_id: None,
                 tasks: vec![CreateTeamTaskInput {
                     title: "IPC task".into(),
                     goal: "Verify end-to-end".into(),
@@ -1678,10 +1727,27 @@ mod tests {
             .unwrap()
             .to_owned();
 
+        let version = &created.data.as_ref().unwrap()["tasks"][0]["updatedAt"];
+        let patch = json!({
+            "expectedUpdatedAt": version, "goal": "Edited goal", "assignedMemberId": "worker-a",
+        });
+        let edit = cli::parse(&[
+            "--token".into(), lead_token.clone(), "update-task".into(),
+            "--task".into(), task_id.clone(), "--json".into(), patch.to_string(),
+        ]).unwrap().operation;
+        assert!(!ipc::call(Some(&sock_addr), &worker_token, edit.clone()).unwrap().ok);
+        let saved = ipc::call(Some(&sock_addr), &lead_token, edit.clone()).unwrap();
+        assert!(saved.ok);
+        let saved_at = &saved.data.as_ref().unwrap()["updatedAt"];
+        assert_ne!(saved_at, version);
+        assert!(!ipc::call(Some(&sock_addr), &lead_token, edit).unwrap().ok);
+
         // Worker lists ready tasks, claims, sends mailbox, and completes via IPC.
-        let ready = ipc::call(Some(&sock_addr), &worker_token, TeamIpcOperation::ListReadyTasks).unwrap();
+        let ready = ipc::call(Some(&sock_addr), &worker_token, TeamIpcOperation::ListReadyTasks { offset: 0 }).unwrap();
         assert!(ready.ok);
         assert_eq!(ready.data.as_ref().unwrap()["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(&ready.data.as_ref().unwrap()["tasks"][0]["updatedAt"], saved_at);
+        assert_eq!(ready.data.as_ref().unwrap()["tasks"][0]["goal"], "Edited goal");
 
         let claimed = ipc::call(
             Some(&sock_addr),
@@ -1696,6 +1762,8 @@ mod tests {
             Some(&sock_addr),
             &worker_token,
             TeamIpcOperation::SendMessage {
+                inbox_only: false,
+                request_id: None,
                 to_member_id: Some("lead".into()),
                 task_id: Some(task_id.clone()),
                 subject: Some("done".into()),
@@ -1708,7 +1776,7 @@ mod tests {
         let inbox = ipc::call(
             Some(&sock_addr),
             &lead_token,
-            TeamIpcOperation::ReadInbox { include_read: false },
+            TeamIpcOperation::ReadInbox { include_read: false, message_id: None, before_message_id: None },
         )
         .unwrap();
         assert!(inbox.ok);
@@ -1716,7 +1784,7 @@ mod tests {
 
         // Revoking worker token immediately blocks subsequent calls.
         tokens.revoke_session("sess-worker");
-        let after_revoke = ipc::call(Some(&sock_addr), &worker_token, TeamIpcOperation::TeamStatus).unwrap();
+        let after_revoke = ipc::call(Some(&sock_addr), &worker_token, TeamIpcOperation::TeamStatus { offset: 0 }).unwrap();
         assert!(!after_revoke.ok);
         assert_eq!(after_revoke.code, ipc::CODE_UNAUTHORIZED);
 
@@ -1732,6 +1800,7 @@ mod tests {
         let names: Vec<String> = mcp.tools().into_iter().map(|t| t.name.into_owned()).collect();
         for expected in [
             "team_status",
+            "task_context",
             "list_ready_tasks",
             "create_tasks",
             "claim_task",
@@ -1767,6 +1836,8 @@ mod tests {
         let ctx = MemberLaunchContext {
             team_id: "t1".into(),
             member_id: "m1".into(),
+            is_lead: false,
+            lead_only_planning: true,
             socket_address: "/tmp/team.sock".into(),
             token: "secret-tok".into(),
             helper_executable: "/usr/local/bin/cliora".into(),
@@ -1774,6 +1845,8 @@ mod tests {
         let spec = ctx.mcp_server_spec();
         assert!(is_ephemeral_team_mcp(&spec));
         assert_eq!(spec.name, TEAM_MCP_SERVER_NAME);
+        assert_eq!(spec.environment[ENV_LEAD_ONLY_PLANNING], "1");
+        assert!(is_team_env_key("cliora_team_lead_only_planning"));
         assert_eq!(spec.args, vec![mcp::MCP_ARGUMENT.to_owned()]);
         let env_map: HashMap<String, String> = ctx.environment_pairs().into_iter().collect();
         assert_eq!(env_map.get(ENV_TEAM_TOKEN).map(String::as_str), Some("secret-tok"));
@@ -1828,7 +1901,6 @@ mod tests {
             "parser done",
             None,
             None,
-            0,
             &[],
         )
         .unwrap();
@@ -1846,7 +1918,6 @@ mod tests {
             "",
             Some("approve"),
             None,
-            0,
             &[],
         );
         assert!(wrong_actor.is_err());
@@ -1861,7 +1932,6 @@ mod tests {
             "",
             Some("reject"),
             Some("missing null check"),
-            0,
             &[],
         )
         .unwrap();
@@ -1879,7 +1949,6 @@ mod tests {
             "added null check",
             None,
             None,
-            0,
             &[],
         )
         .unwrap();
@@ -1894,7 +1963,6 @@ mod tests {
             "",
             Some("approve"),
             Some("LGTM"),
-            0,
             &[],
         )
         .unwrap();
@@ -1910,6 +1978,8 @@ mod tests {
         let ctx = MemberLaunchContext {
             team_id: "team-1".into(),
             member_id: "member-1".into(),
+            is_lead: true,
+            lead_only_planning: false,
             socket_address: "/tmp/cliora-team.sock".into(),
             token: "ephemeral-secret-session-token".into(),
             helper_executable: "/usr/local/bin/cliora".into(),
@@ -1987,29 +2057,29 @@ mod tests {
     }
 
     #[test]
-    fn pty_quiet_check_blocks_busy_input_or_output() {
-        let active = crate::session_host::SessionActivity {
-            running: true,
-            started_at_ms: 1_000,
-            last_input_ms: 5_000,
-            last_output_ms: 8_000,
-        };
-        // Output happened 500ms ago -> NOT quiet!
-        assert!(!scheduler::is_pty_quiet(&active, 8_500, 2_500));
-        // Input happened 1000ms ago -> NOT quiet!
-        let recent_input = crate::session_host::SessionActivity {
-            last_input_ms: 9_000,
-            ..active
-        };
-        assert!(!scheduler::is_pty_quiet(&recent_input, 10_000, 2_500));
-        // Both input and output silent >= 2500ms -> quiet!
-        assert!(scheduler::is_pty_quiet(&active, 11_000, 2_500));
-        // Stopped session -> never quiet/injectable.
-        let stopped = crate::session_host::SessionActivity {
-            running: false,
-            ..active
-        };
-        assert!(!scheduler::is_pty_quiet(&stopped, 20_000, 2_500));
+    fn live_terminal_uses_pull_even_when_idle_and_leaves_task_ready() {
+        let (_dir, db) = open_test_db();
+        let mut input = sample_team_input("/repo");
+        input.tasks = vec![CreateTeamTaskInput {
+            title: "Terminal job".into(),
+            assigned_member_id: Some("worker-b".into()),
+            ..Default::default()
+        }];
+        let detail = store::create_team(&db, input).unwrap();
+        let team = &detail.team.id;
+        let member = store::bind_member_session(
+            &db, team, "worker-b", Some("terminal"), None, None, None,
+        ).unwrap();
+        let transport = LiveWakeTransport;
+        assert!(!transport.is_member_idle_for_dispatch(&member));
+        assert!(matches!(transport.deliver_wake(&member, "hello", TurnPermit::acquire(team, &member.id, 1).unwrap()), WakeDelivery::Deferred { .. }));
+        let cycle = scheduler::dispatch_ready_or_kickoff(&db, &transport, team).unwrap();
+        assert!(cycle.dispatched_tasks.is_empty());
+        assert!(matches!(
+            store::claim_task_atomic(&db, team, &detail.tasks[0].id, &member.id).unwrap(),
+            ClaimOutcome::Claimed { .. }
+        ));
+        assert_eq!(store::get_team(&db, team).unwrap().auto_wake_count, 0);
     }
 
     #[cfg(unix)]
@@ -2040,9 +2110,10 @@ mod tests {
         assert_eq!(report.paused_tasks, 0);
         assert!(!is_ipc_running(), "recover_on_startup must keep IPC idle");
 
-        // Creating an active team starts IPC lazily.
         let detail = create_team(&db, sample_team_input("/repo")).unwrap();
-        assert!(is_ipc_running(), "active team must start IPC lazily");
+        assert!(!is_ipc_running(), "a saved team without sessions needs no listener");
+        let _ctx = prepare_member_launch(&db, &detail.team.id, "lead").unwrap();
+        assert!(is_ipc_running(), "first member launch must start IPC");
 
         // Disbanding the last live team stops IPC and revokes tokens.
         disband_team(&db, &detail.team.id).unwrap();
@@ -2066,12 +2137,11 @@ mod tests {
 
         // 1. Agent IPC CreateTasks MUST reject VerificationGate::Command (both MCP & CLI funnel here).
         let tokens = Arc::new(TokenRegistry::new());
-        let worker_token = tokens.issue(team_id, "worker-a", Some("sess-a"));
+        let worker_token = tokens.issue(team_id, "worker-a", Some("sess-a")).unwrap();
         let transport = Arc::new(MockWakeTransport::default());
         let handler = Arc::new(BrokerHandler {
             db: db.clone(),
             transport: transport.clone(),
-            pty_quiet_ms: 0,
         });
 
         #[cfg(unix)]
@@ -2084,6 +2154,7 @@ mod tests {
             Some(&sock_addr),
             &worker_token,
             TeamIpcOperation::CreateTasks {
+                request_id: None,
                 tasks: vec![CreateTeamTaskInput {
                     title: "Injected command gate".into(),
                     verification_gate: Some(VerificationGate::Command {
@@ -2108,6 +2179,7 @@ mod tests {
             Some(&sock_addr),
             &worker_token,
             TeamIpcOperation::CreateTasks {
+                request_id: None,
                 tasks: vec![CreateTeamTaskInput {
                     title: "Reviewer gated task".into(),
                     verification_gate: Some(VerificationGate::Reviewer {
@@ -2244,7 +2316,7 @@ mod tests {
             store::claim_task_atomic(&db, team_id, &valid_tasks[0].id, "worker-a").unwrap(),
             ClaimOutcome::Claimed { .. }
         ));
-        store::mark_task_verifying(&db, team_id, &valid_tasks[0].id, "claiming done").unwrap();
+        store::mark_task_verifying(&db, &store::get_task(&db, &valid_tasks[0].id).unwrap(), "claiming done").unwrap();
 
         for actor in ["worker-a", "worker-b", "lead"] {
             let self_approve = scheduler::handle_complete_task(
@@ -2256,7 +2328,6 @@ mod tests {
                 "",
                 Some("approve"),
                 Some("bypass"),
-                0,
                 &[],
             );
             assert!(
@@ -2277,7 +2348,6 @@ mod tests {
             "",
             Some("approve"),
             Some("manual override"),
-            0,
             &[],
         )
         .unwrap();
@@ -2326,7 +2396,7 @@ mod tests {
 
         // Once T1 completes, T2 unlocks to Ready and retains its reassigned member!
         store::claim_task_atomic(&db, team_id, &tasks[0].id, "worker-a").unwrap();
-        store::finalize_task_completed(&db, team_id, &tasks[0].id, Some("t1 done"), None).unwrap();
+        store::finalize_task_completed(&db, &store::get_task(&db, &tasks[0].id).unwrap(), Some("t1 done"), None).unwrap();
         let t2_after = store::get_task(&db, &tasks[1].id).unwrap();
         assert_eq!(t2_after.status, TaskStatus::Ready);
         assert_eq!(t2_after.assigned_member_id.as_deref(), Some("worker-b"));
@@ -2404,7 +2474,7 @@ mod tests {
         );
 
         // Auto-dispatch must NOT assign T2 to busy worker-a!
-        let dispatched = scheduler::try_auto_dispatch_ready_tasks(&db, &transport, team_id, 0).unwrap();
+        let dispatched = scheduler::try_auto_dispatch_ready_tasks(&db, &transport, team_id).unwrap();
         assert!(dispatched.is_empty(), "busy worker-a must not receive a second concurrent task");
 
         // Now test team-level auto-wake circuit breaker reset on resume!
@@ -2431,7 +2501,6 @@ mod tests {
                 MailboxKind::Direct,
                 "ping",
                 &format!("cycle1-{i}"),
-                0,
             )
             .unwrap();
             assert!(!res.circuit_breaker_tripped);
@@ -2447,7 +2516,6 @@ mod tests {
             MailboxKind::Direct,
             "ping",
             "cycle1-trip",
-            0,
         )
         .unwrap();
         assert!(tripped.circuit_breaker_tripped);
@@ -2471,7 +2539,6 @@ mod tests {
                 MailboxKind::Direct,
                 "ping",
                 &format!("cycle2-{i}"),
-                0,
             )
             .unwrap();
             assert!(!res.circuit_breaker_tripped, "resumed team must allow a fresh bounded wake cycle");
@@ -2489,7 +2556,6 @@ mod tests {
             MailboxKind::Direct,
             "ping",
             "cycle2-trip",
-            0,
         )
         .unwrap();
         assert!(tripped_again.circuit_breaker_tripped);
@@ -2505,11 +2571,10 @@ mod tests {
         let (dir, db) = open_test_db();
         let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
         let tokens = Arc::new(TokenRegistry::new());
-        let token = tokens.issue(&detail.team.id, "lead", Some("sess-lead"));
+        let token = tokens.issue(&detail.team.id, "lead", Some("sess-lead")).unwrap();
         let handler = Arc::new(BrokerHandler {
             db: db.clone(),
             transport: Arc::new(MockWakeTransport::default()),
-            pty_quiet_ms: 0,
         });
         let sock_addr = dir.path().join("timeout-test.sock").to_string_lossy().into_owned();
 
@@ -2539,7 +2604,7 @@ mod tests {
         );
 
         // Normal call still succeeds after hanging client slot is released.
-        let ok = ipc::call(Some(&sock_addr), &token, TeamIpcOperation::TeamStatus).unwrap();
+        let ok = ipc::call(Some(&sock_addr), &token, TeamIpcOperation::TeamStatus { offset: 0 }).unwrap();
         assert!(ok.ok);
 
         // Rapid stop and immediate rebind on the exact same address.
@@ -2554,7 +2619,7 @@ mod tests {
             Duration::from_millis(150),
         )
         .unwrap();
-        let ok2 = ipc::call(Some(&sock_addr), &token, TeamIpcOperation::TeamStatus).unwrap();
+        let ok2 = ipc::call(Some(&sock_addr), &token, TeamIpcOperation::TeamStatus { offset: 0 }).unwrap();
         assert!(ok2.ok);
         restarted.stop();
     }
@@ -2578,7 +2643,7 @@ mod tests {
             team_id,
             "worker-a",
             "sess-wt-a",
-            None,
+            Some(&prepare_member_launch(&db, team_id, "worker-a").unwrap().token),
             Some("/repo/.worktrees/member-a"),
         )
         .unwrap();
@@ -2587,7 +2652,7 @@ mod tests {
             team_id,
             "worker-b",
             "sess-wt-b",
-            None,
+            Some(&prepare_member_launch(&db, team_id, "worker-b").unwrap().token),
             Some("/repo/.worktrees/member-b"),
         )
         .unwrap();
@@ -2601,17 +2666,18 @@ mod tests {
             team_id,
             "lead",
             "sess-lead-1",
-            None,
+            Some(&prepare_member_launch(&db, team_id, "lead").unwrap().token),
             Some("/repo"),
         )
         .unwrap();
         assert_eq!(m_lead_same.worktree_path, None);
+        on_session_ended("sess-lead-1");
         let m_lead_wt = bind_member_session(
             &db,
             team_id,
             "lead",
             "sess-lead-2",
-            None,
+            Some(&prepare_member_launch(&db, team_id, "lead").unwrap().token),
             Some("/repo/.worktrees/lead"),
         )
         .unwrap();
@@ -2661,7 +2727,7 @@ mod tests {
         assert!(runtime().tokens.verify(&ctx1.token).is_some());
 
         // Simulating launch failure must revoke the token and shut down idle IPC.
-        abort_member_launch(&db, &ctx1.token);
+        abort_member_launch(&ctx1.token);
         assert!(
             runtime().tokens.verify(&ctx1.token).is_none(),
             "aborted launch token must be revoked"
@@ -2676,7 +2742,7 @@ mod tests {
         let ctx_a = prepare_member_launch(&db, team_id, "worker-a").unwrap();
         bind_member_session(&db, team_id, "worker-a", "sess-a", Some(&ctx_a.token), None).unwrap();
         let ctx_b = prepare_member_launch(&db, team_id, "worker-b").unwrap();
-        abort_member_launch(&db, &ctx_b.token);
+        abort_member_launch(&ctx_b.token);
 
         assert!(runtime().tokens.verify(&ctx_b.token).is_none());
         assert!(runtime().tokens.verify(&ctx_a.token).is_some());
@@ -2769,12 +2835,12 @@ mod tests {
 
         let transport = MockWakeTransport::default();
         transport.set_idle("lead");
-        let first = scheduler::dispatch_ready_or_kickoff(&db, &transport, team_id, 0).unwrap();
+        let first = scheduler::dispatch_ready_or_kickoff(&db, &transport, team_id).unwrap();
         assert!(first.lead_kicked_off);
         assert!(first.dispatched_tasks.is_empty());
 
         // Second call must be a no-op (leadKickoffSent already claimed).
-        let second = scheduler::dispatch_ready_or_kickoff(&db, &transport, team_id, 0).unwrap();
+        let second = scheduler::dispatch_ready_or_kickoff(&db, &transport, team_id).unwrap();
         assert!(!second.lead_kicked_off);
         assert!(second.dispatched_tasks.is_empty());
 
@@ -2804,7 +2870,9 @@ mod tests {
         // Inactive runtime hooks must be instant O(1) no-ops when no team runtime is active.
         shutdown();
         on_session_idle("sess-unrelated");
-        on_session_usage("sess-unrelated", 1234, 0.50);
+        on_session_usage("sess-unrelated", UsageDelta {
+            context_growth: 1234, cost_usd: 0.50, ..Default::default()
+        });
         assert!(!is_ipc_running());
     }
 }

@@ -5,13 +5,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { writeClipboard } from '../../lib/clipboard';
 import { useTranslation } from 'react-i18next';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import { useHistoryIndex } from './useHistoryIndex';
 import { nativeAvailable } from '../../lib/native';
 import { useLaunchSettings } from '../home/useLaunchSettings';
 import type { AdapterDescriptor } from '../../types/native';
 import type { Project } from '../../types/launch';
 import { useSessionEnvMenu } from '../../components/SessionEnvPicker';
 import { extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
-import type { BatchExportResult, FtsBackfillProgress, HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, RemoteHistorySnapshot, ScanStatus } from '../../types/history';
+import type { BatchExportResult, HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, RemoteHistorySnapshot, ScanStatus } from '../../types/history';
 import { displayPath } from '../../lib/paths';
 import { FilterSelect } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
@@ -158,8 +159,6 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const [sort, setSort] = useState('recent');
   const prevSearchNonEmpty = useRef(false);
   const [moreFilters, setMoreFilters] = useState(false);
-  const [ftsBackfill, setFtsBackfill] = useState<FtsBackfillProgress | null>(null);
-  const ftsBackfillAutoStarted = useRef(false);
   const [batchMode, setBatchMode] = useState(false);
   const [batchSelected, setBatchSelected] = useState<Record<string, true>>({});
   const [batchDialogOpen, setBatchDialogOpen] = useState(false);
@@ -302,7 +301,6 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       // after switching hosts.
       setSourceFailures([]); setSessions([]); setScans([]); setProjects([]); setPrices([]); setUnfilteredTotal(0); setSelectedId(null);
       setFavoriteOnly(false); setProjectId(''); setFilePath('');
-      setFtsBackfill(null);
       if (sort === 'relevance') setSort('recent');
       setScanMetadataReady(true);
     }
@@ -633,51 +631,15 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     return () => window.clearInterval(timer);
   }, [scanning, backgroundScanning, active]);
 
-  // Incremental FTS5 backfill (R11): keep session list readable while indexing in the background.
-  useEffect(() => {
-    if (!active || !nativeAvailable || remoteTargetId !== 'local' || !initialListSettled) return;
-    let live = true;
-    const check = async () => {
-      try {
-        const progress = await native.getHistoryFtsBackfillProgress();
-        if (!live) return;
-        setFtsBackfill(progress);
-        if (!progress.complete && !progress.running && !progress.cancelled && progress.sessionTotal > 0 && !ftsBackfillAutoStarted.current) {
-          ftsBackfillAutoStarted.current = true;
-          const started = await native.startHistoryFtsBackfill();
-          if (live) setFtsBackfill(started);
-        }
-      } catch {
-        // Non-blocking: backfill status never blocks reading existing records.
-      }
-    };
-    void check();
-    return () => { live = false; };
-  }, [active, remoteTargetId, initialListSettled, scanVersion]);
-
-  useEffect(() => {
-    if (!active || !nativeAvailable || remoteTargetId !== 'local' || !ftsBackfill?.running) return;
-    let live = true;
-    const timer = window.setInterval(() => {
-      void native.getHistoryFtsBackfillProgress().then((progress) => {
-        if (!live) return;
-        setFtsBackfill(progress);
-      }).catch(() => {});
-    }, 1000);
-    return () => { live = false; window.clearInterval(timer); };
-  }, [active, remoteTargetId, ftsBackfill?.running]);
-
-  async function cancelFtsBackfill() {
-    try {
-      await native.cancelHistoryFtsBackfill();
-      const latest = await native.getHistoryFtsBackfillProgress().catch(() => null);
-      if (latest) setFtsBackfill(latest);
-      else setFtsBackfill((prev) => prev ? { ...prev, running: false, cancelled: true } : null);
-      showNotice(t('records.page.ftsBackfillCancelled'));
-    } catch (value) {
-      showError(value);
-    }
-  }
+  const { progress: ftsBackfill, busy: changingIndex, toggle: toggleIndex } = useHistoryIndex(
+    active && nativeAvailable && remoteTargetId === 'local' && initialListSettled,
+    scanVersion,
+    () => {
+      const current = filterRef.current;
+      if (current.search || current.filePath) void load(current);
+    },
+    showError,
+  );
 
   useEffect(() => {
     if (!backgroundScanning || !active || sessionTotal.current) return;
@@ -1509,7 +1471,15 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   return (
     <section className={styles.page} aria-label={t('records.page.label')} data-host-target={remoteTargetId} data-mobile-detail={mobileDetail || undefined}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void refresh()} />{sourceFailures.length > 0 && <StatusBanner tone="warning">{sourceFailures.map(item => `${tools.find(tool => tool.id === item.toolId)?.name ?? item.toolId}: ${item.message}`).join("；")}</StatusBanner>}
     {scanning && scanMode === 'manual' && <p className={styles.caveat} role="status">{t('records.page.scanning', { tool: tools.find(item => item.id === scanProgress?.toolId)?.name ?? scanProgress?.toolId ?? '', progress: scanProgress?.totalSources ? `${scanProgress.completedSources} / ${scanProgress.totalSources}` : t('records.page.discovering') })}<span className={styles.progress} aria-hidden="true"><span style={scanProgress?.totalSources ? { width: `${Math.min(100, (scanProgress.completedSources / scanProgress.totalSources) * 100)}%` } : undefined} data-indeterminate={!scanProgress?.totalSources || undefined} /></span><Button size="sm" onClick={() => void cancelScan()}>{t('records.page.stopScan')}</Button></p>}
-    {remoteTargetId === 'local' && ftsBackfill?.running && <p className={styles.caveat} role="status" data-fts-backfill-bar="">{t('records.page.ftsBackfillProgress', { indexed: ftsBackfill.indexedTotal.toLocaleString(), total: ftsBackfill.sessionTotal.toLocaleString() })}<span className={styles.progress} aria-hidden="true"><span style={ftsBackfill.sessionTotal > 0 ? { width: `${Math.min(100, (ftsBackfill.indexedTotal / ftsBackfill.sessionTotal) * 100)}%` } : undefined} data-indeterminate={!ftsBackfill.sessionTotal || undefined} /></span><Button size="sm" onClick={() => void cancelFtsBackfill()}>{t('records.page.ftsBackfillCancel')}</Button></p>}
+    {ftsBackfill && !ftsBackfill.complete && ftsBackfill.sessionTotal > 0 && <p className={styles.caveat} role="status" data-fts-backfill-bar="">
+      {t(ftsBackfill.running ? 'records.page.ftsBackfillProgress' : ftsBackfill.error ? 'records.page.ftsBackfillError' : 'records.page.ftsBackfillCancelled', {
+        indexed: ftsBackfill.indexedTotal.toLocaleString(), total: ftsBackfill.sessionTotal.toLocaleString(),
+      })}
+      <span className={styles.progress} aria-hidden="true"><span style={{ width: Math.min(100, (ftsBackfill.indexedTotal / ftsBackfill.sessionTotal) * 100) + '%' }} /></span>
+      <Button size="sm" disabled={changingIndex || (ftsBackfill.running && ftsBackfill.cancelled)} onClick={() => void toggleIndex()}>
+        {t(ftsBackfill.running ? 'records.page.ftsBackfillCancel' : 'records.page.ftsBackfillResume')}
+      </Button>
+    </p>}
     {remoteTargetId !== 'local' && (filterLoading || remoteCancelled) && <div className={styles.remoteProgress} role="status"><span>{filterLoading ? t(remoteSlow ? 'records.page.remoteSlowHint' : 'records.page.remoteLoadingHint') : t('records.page.remoteCancelled')}</span><Button size="sm" variant="ghost" onClick={filterLoading ? cancelRemoteRead : () => void refresh()}>{t(filterLoading ? 'records.page.cancelRemoteRead' : 'records.page.retryList')}</Button></div>}
     {!sharedToasts && <ToastStack status={toasts.notice} alert={toasts.error} onDismiss={toasts.dismiss} />}
     <div className={styles.board} data-view={tab}>

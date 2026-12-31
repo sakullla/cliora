@@ -19,7 +19,7 @@ export type TaskStatus =
   | 'failed'
   | 'cancelled';
 export type MailboxKind = 'direct' | 'broadcast' | 'system' | 'gate_feedback' | 'handoff';
-export type DeliveryState = 'pending' | 'delivered' | 'deferred' | 'read';
+export type DeliveryState = 'pending' | 'delivered' | 'deferred' | 'inbox_only' | 'read' | 'superseded';
 export type LeaseAccessMode = 'read' | 'write';
 
 export type VerificationGate =
@@ -65,6 +65,19 @@ export type LeaseConflict = {
   suggestion: string;
 };
 
+export type TeamLimits = {
+  maxConcurrency: number;
+  maxAutoRounds: number;
+  maxTotalWakes: number | null;
+  costBudgetUsd: number | null;
+};
+
+export type TeamConfig = Record<string, unknown> & {
+  maxTotalWakes?: number | null;
+  leadOnlyPlanning?: boolean;
+  wakeCycleBase?: number;
+};
+
 export type TeamRecord = {
   id: string;
   name: string;
@@ -81,12 +94,21 @@ export type TeamRecord = {
   retryCount: number;
   estimatedCostUsd: number;
   pauseReason: string | null;
-  config: Record<string, unknown>;
+  config: TeamConfig;
   createdAt: number;
   updatedAt: number;
 };
 
-export type TeamMemberRecord = {
+/** Turn-level reports are optional. A missing side differs from reporting zero. */
+export type TeamTokenUsage = {
+  /** Positive changes in context occupancy, including after compaction. */
+  tokensUsed: number;
+  reportedInputTokens?: number | null;
+  reportedOutputTokens?: number | null;
+  reportedTurns?: number;
+};
+
+export type TeamMemberRecord = TeamTokenUsage & {
   id: string;
   teamId: string;
   name: string;
@@ -103,7 +125,11 @@ export type TeamMemberRecord = {
   status: MemberStatus;
   transportMode: TransportMode;
   autoWakeCount: number;
-  tokensUsed: number;
+  wakePromptBytes?: number;
+  mailboxWakes?: number;
+  mailboxDeliveries?: number;
+  messagesSent?: number;
+  gateFailures?: number;
   estimatedCostUsd: number;
   lastActiveAt: number | null;
   createdAt: number;
@@ -119,6 +145,7 @@ export type TeamTaskRecord = {
   priority: number;
   assignedMemberId: string | null;
   claimedByMemberId: string | null;
+  executionRoot?: string | null;
   dependsOn: string[];
   ownedPaths: string[];
   acceptanceCriteria: string[];
@@ -149,6 +176,10 @@ export type TeamMailboxRecord = {
   readAt: number | null;
   createdAt: number;
 };
+
+export type TeamMailboxNotice = Pick<TeamMailboxRecord,
+  'id' | 'teamId' | 'fromMemberId' | 'toMemberId' | 'taskId' | 'kind' | 'deliveryState' | 'createdAt'
+>;
 
 export type TeamLeaseRecord = {
   id: string;
@@ -188,6 +219,34 @@ export type TeamDetail = {
   metrics: TeamMetrics;
 };
 
+export type TeamUpdate = {
+  teamId: string;
+  usage?: TeamTokenUsage & {
+    memberId: string;
+    estimatedCostUsd: number;
+    teamCostUsd: number | null;
+  };
+};
+
+export type TeamBoardQuery = {
+  view: 'tasks' | 'members' | 'mailbox' | 'approvals';
+  page: number;
+  status?: TaskStatus;
+  memberId?: string;
+  dependsOn?: string;
+  search?: string;
+};
+
+export type TaskReference = Pick<TeamTaskRecord, 'id' | 'title' | 'status'>;
+export type TeamBoard = TeamDetail & {
+  leaseWarnings: Record<string, { conflictingTaskId: string; existingPattern: string; requestedPattern: string }>;
+  page: number;
+  pageSize: number;
+  matching: number;
+  references: TaskReference[];
+};
+export type TeamTaskChoices = { tasks: TaskReference[]; hasMore: boolean };
+
 export type CreateTeamMemberInput = {
   id?: string | null;
   name: string;
@@ -224,12 +283,13 @@ export type CreateTeamInput = {
   maxAutoRounds?: number | null;
   maxGateRetries?: number | null;
   costBudgetUsd?: number | null;
-  config?: Record<string, unknown> | null;
+  config?: TeamConfig | null;
   members?: CreateTeamMemberInput[];
   tasks?: CreateTeamTaskInput[];
 };
 
 export type UpdateTeamTaskInput = {
+  expectedUpdatedAt?: number;
   title?: string;
   goal?: string;
   priority?: number;

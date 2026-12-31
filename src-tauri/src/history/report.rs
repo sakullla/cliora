@@ -418,55 +418,38 @@ fn conditions(filter: &HistoryFilter, from: Option<i64>, to: Option<i64>, untime
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    if let Some(fts) = super::search::build_combined_fts_query(raw_search, raw_file_path) {
-        values.push(SqlValue::Text(fts));
-        let fts_p = values.len();
-        let mut fallback_parts = Vec::new();
-        if let Some(search_like) = super::search_pattern(raw_search) {
-            values.push(SqlValue::Text(search_like));
-            let s_p = values.len();
-            fallback_parts.push(format!(
-                "(s.title LIKE ?{s_p} ESCAPE '\\' OR s.messages_json LIKE ?{s_p} ESCAPE '\\')"
-            ));
-        }
-        if let Some(fp_like) = raw_file_path
+    if raw_search.is_some() || raw_file_path.is_some() {
+        let file_pattern = raw_file_path
             .map(super::search::normalize_path_for_search)
-            .and_then(|normalized| super::search_pattern(Some(&normalized)))
-        {
-            values.push(SqlValue::Text(fp_like));
-            let fp_p = values.len();
-            fallback_parts.push(format!(
-                "(LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{fp_p} ESCAPE '\\'
-                  OR LOWER(REPLACE(s.messages_json, '\\\\', '/')) LIKE ?{fp_p} ESCAPE '\\')"
-            ));
+            .and_then(|path| super::search_pattern(Some(&path)));
+        let fallback = super::search::fallback_predicate(raw_search, file_pattern.as_deref(), &mut values);
+        if let Some(fts) = super::search::build_combined_fts_query(raw_search, raw_file_path) {
+            values.push(SqlValue::Text(fts));
+            let key = values.len();
+            let paths = if let Some(pattern) = file_pattern {
+                values.push(SqlValue::Text(pattern));
+                let p = values.len();
+                format!(
+                    " AND (LOWER(REPLACE(f.file_paths, '\\', '/')) LIKE ?{p} ESCAPE '\\'
+                       OR LOWER(REPLACE(COALESCE(h.cwd, ''), '\\', '/')) LIKE ?{p} ESCAPE '\\')"
+                )
+            } else { String::new() };
+            // Materialize matching session IDs once, not one correlated
+            // transcript search per usage event.
             clauses.push(format!(
-                "(s.rowid IN (SELECT rowid FROM history_sessions_fts WHERE history_sessions_fts MATCH ?{fts_p}
-                              AND (LOWER(REPLACE(file_paths, '\\', '/')) LIKE ?{fp_p} ESCAPE '\\'
-                                   OR LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{fp_p} ESCAPE '\\'))
-                  OR (NOT EXISTS (SELECT 1 FROM history_sessions_fts WHERE history_sessions_fts.rowid = s.rowid)
-                      AND {}))",
-                fallback_parts.join(" AND ")
+                "s.id IN (
+                     SELECT f.session_id FROM history_sessions_fts f
+                     JOIN history_sessions h ON h.rowid=f.rowid AND h.id=f.session_id
+                     WHERE history_sessions_fts MATCH ?{key} {paths}
+                     AND NOT EXISTS (SELECT 1 FROM history_fts_pending p WHERE p.session_id = f.session_id)
+                     UNION ALL
+                     SELECT s.id FROM history_fts_pending p JOIN history_sessions s ON s.id=p.session_id
+                     WHERE {fallback}
+                 )"
             ));
         } else {
-            clauses.push(format!(
-                "(s.rowid IN (SELECT rowid FROM history_sessions_fts WHERE history_sessions_fts MATCH ?{fts_p})
-                  OR (NOT EXISTS (SELECT 1 FROM history_sessions_fts WHERE history_sessions_fts.rowid = s.rowid)
-                      AND {}))",
-                fallback_parts.join(" AND ")
-            ));
+            clauses.push(fallback);
         }
-    } else if let Some(search) = super::search_pattern(raw_search) {
-        bind("(s.title LIKE ? ESCAPE '\\' OR s.messages_json LIKE ? ESCAPE '\\')", SqlValue::Text(search), &mut clauses, &mut values);
-    } else if let Some(fp_like) = raw_file_path
-        .map(super::search::normalize_path_for_search)
-        .and_then(|normalized| super::search_pattern(Some(&normalized)))
-    {
-        bind(
-            "(LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ? ESCAPE '\\' OR LOWER(REPLACE(s.messages_json, '\\\\', '/')) LIKE ? ESCAPE '\\')",
-            SqlValue::Text(fp_like),
-            &mut clauses,
-            &mut values,
-        );
     }
     if with_model {
         if let Some(model) = filter.model.as_deref().filter(|model| !model.is_empty()) {
@@ -520,6 +503,111 @@ struct Loaded {
     price_sources: Vec<String>,
 }
 
+// The dashboard and the budget scan use the same column order and disjoint
+// token buckets. Budget scans project NULL instead of native-usage JSON.
+fn read_call(row: &rusqlite::Row<'_>, session: usize, tool: usize, model: usize) -> Result<Call, String> {
+    let count = |value: Option<i64>| value.unwrap_or(0).max(0) as u64;
+    let token_counts: [Option<i64>; 4] = [
+        row.get(5).map_err(|error| error.to_string())?,
+        row.get(6).map_err(|error| error.to_string())?,
+        row.get(7).map_err(|error| error.to_string())?,
+        row.get(8).map_err(|error| error.to_string())?,
+    ];
+    let tokens_known = token_counts.iter().any(Option::is_some);
+    let input = count(token_counts[0]);
+    let output = count(token_counts[1]);
+    let mut cache_read = count(token_counts[2]);
+    let mut cache_write = count(token_counts[3]);
+    let includes_cache = row.get::<_, i64>(9).map_err(|error| error.to_string())? != 0;
+    // OpenAI-style logs fold cache into input; others report it beside input.
+    let fresh = if includes_cache {
+        cache_read = cache_read.min(input);
+        cache_write = cache_write.min(input - cache_read);
+        input - cache_read - cache_write
+    } else {
+        input
+    };
+    let call = Call {
+        native_cost_usd: row.get(12).map_err(|error| error.to_string())?,
+        native_usage: row.get_ref(11).map_err(|error| error.to_string())?.as_str_or_null().map_err(|error| error.to_string())?
+            .map(serde_json::from_str::<super::NativeUsage>).transpose().map_err(|error| error.to_string())?
+            .filter(super::NativeUsage::valid),
+        tokens_known,
+        request_count: row.get::<_, Option<i64>>(10).map_err(|error| error.to_string())?.map(|value| value.max(0) as u64),
+        session,
+        tool,
+        model,
+        timestamp: row.get(4).map_err(|error| error.to_string())?,
+        input: fresh,
+        cache_read,
+        cache_write,
+        output,
+        cost: None,
+    };
+    Ok(call)
+}
+
+fn event_key(tool: &str, event: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (tool, event).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// One ordered range scan for both periods. A repeated event from yesterday
+/// still counts once today, exactly as in separate date-filtered reports.
+pub(crate) fn budget_costs_usd(
+    db: &Database,
+    day: Option<i64>,
+    month: Option<i64>,
+    end: i64,
+) -> Result<(Option<f64>, Option<f64>), String> {
+    let Some(start) = day.into_iter().chain(month).min() else {
+        return Ok((None, None));
+    };
+    let mut book = PriceBook::load(db)?;
+    book.currency = "USD".to_owned();
+    db.with_read_connection(|conn| {
+        let mut statement = conn.prepare(
+            "SELECT NULL, event_id, tool, model, timestamp, input, output, cache_read, cache_write,
+                    input_includes_cache, request_count, NULL, native_cost_usd
+             FROM history_usage WHERE timestamp >= ?1 AND timestamp < ?2 ORDER BY timestamp"
+        ).map_err(|error| error.to_string())?;
+        let mut rows = statement.query([start, end]).map_err(|error| error.to_string())?;
+        let mut daily = None;
+        let mut monthly = None;
+        let mut daily_seen = HashSet::new();
+        let mut monthly_seen = HashSet::new();
+        let mut rates = HashMap::<String, HashMap<String, Option<PricedModel>>>::new();
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            let text = |index| row.get_ref(index).map_err(|e| e.to_string())?
+                .as_str().map_err(|e| e.to_string());
+            let tool = text(2)?;
+            let key = event_key(tool, text(1)?);
+            let timestamp: i64 = row.get(4).map_err(|e| e.to_string())?;
+            let in_day = day.is_some_and(|t| timestamp >= t) && daily_seen.insert(key);
+            let in_month = month.is_some_and(|t| timestamp >= t) && monthly_seen.insert(key);
+            if !in_day && !in_month { continue; }
+            let cost = if let Some(usd) = row.get::<_, Option<f64>>(12).map_err(|e| e.to_string())? {
+                usd
+            } else {
+                let Some(model) = row.get_ref(3).map_err(|e| e.to_string())?
+                    .as_str_or_null().map_err(|e| e.to_string())? else { continue };
+                if !rates.get(tool).is_some_and(|map| map.contains_key(model)) {
+                    rates.entry(tool.to_owned()).or_default().insert(model.to_owned(), book.resolve(tool, model));
+                }
+                let Some(price) = &rates[tool][model] else { continue };
+                let call = read_call(row, 0, 0, 0)?;
+                if !call.tokens_known { continue; }
+                price.cost(&call)
+            };
+            if !cost.is_finite() { continue; }
+            if in_day { *daily.get_or_insert(0.0) += cost; }
+            if in_month { *monthly.get_or_insert(0.0) += cost; }
+        }
+        Ok((daily, monthly))
+    })
+}
+
 fn load_calls(conn: &Connection, filter: &HistoryFilter, from: Option<i64>, to: Option<i64>, book: &PriceBook, session_id: Option<&str>) -> Result<Loaded, String> {
     let (mut clause, mut values) = conditions(filter, from, to, false, true);
     if let Some(id) = session_id {
@@ -563,7 +651,6 @@ fn load_calls(conn: &Connection, filter: &HistoryFilter, from: Option<i64>, to: 
     let mut last_model: Option<usize> = None;
     let mut rates = HashMap::new();
     let mut tool_index = HashMap::<String, usize>::new();
-    let count = |value: Option<i64>| value.unwrap_or(0).max(0) as u64;
     while let Some(row) = rows.next().map_err(|error| error.to_string())? {
         // Borrow labels from SQLite's row; allocate only when interning a new
         // session/tool/model, rather than four strings for every usage event.
@@ -572,9 +659,7 @@ fn load_calls(conn: &Connection, filter: &HistoryFilter, from: Option<i64>, to: 
         let session_id = text(0)?;
         let event_id = text(1)?;
         let tool_name = text(2)?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (tool_name, event_id).hash(&mut hasher);
-        if !seen.insert(hasher.finish()) {
+        if !seen.insert(event_key(tool_name, event_id)) {
             loaded.duplicates += 1;
             continue;
         }
@@ -613,43 +698,7 @@ fn load_calls(conn: &Connection, filter: &HistoryFilter, from: Option<i64>, to: 
             last_model = Some(index);
             index
         };
-        let token_counts: [Option<i64>; 4] = [
-            row.get(5).map_err(|error| error.to_string())?,
-            row.get(6).map_err(|error| error.to_string())?,
-            row.get(7).map_err(|error| error.to_string())?,
-            row.get(8).map_err(|error| error.to_string())?,
-        ];
-        let tokens_known = token_counts.iter().any(Option::is_some);
-        let input = count(token_counts[0]);
-        let output = count(token_counts[1]);
-        let mut cache_read = count(token_counts[2]);
-        let mut cache_write = count(token_counts[3]);
-        let includes_cache = row.get::<_, i64>(9).map_err(|error| error.to_string())? != 0;
-        // OpenAI-style logs fold cache into input; others report it beside input.
-        let fresh = if includes_cache {
-            cache_read = cache_read.min(input);
-            cache_write = cache_write.min(input - cache_read);
-            input - cache_read - cache_write
-        } else {
-            input
-        };
-        let mut call = Call {
-            native_cost_usd: row.get(12).map_err(|error| error.to_string())?,
-            native_usage: row.get_ref(11).map_err(|error| error.to_string())?.as_str_or_null().map_err(|error| error.to_string())?
-                .map(serde_json::from_str::<super::NativeUsage>).transpose().map_err(|error| error.to_string())?
-                .filter(super::NativeUsage::valid),
-            tokens_known,
-            request_count: row.get::<_, Option<i64>>(10).map_err(|error| error.to_string())?.map(|value| value.max(0) as u64),
-            session,
-            tool,
-            model,
-            timestamp: row.get(4).map_err(|error| error.to_string())?,
-            input: fresh,
-            cache_read,
-            cache_write,
-            output,
-            cost: None,
-        };
+        let mut call = read_call(row, session, tool, model)?;
         if let Some(cost) = call.native_cost_usd {
             if book.currency == "USD" {
                 call.cost = Some(cost);
@@ -927,6 +976,67 @@ pub fn session_totals(db: &Database, id: &str) -> Result<UsageTotals, String> {
 mod tests {
     use super::*;
     use rusqlite::params;
+
+    fn budget_history(count: u32) -> Database {
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "INSERT INTO history_sessions
+                    (id, tool, source_key, source_path, source_fingerprint, title,
+                     started_at, updated_at, messages_json, usage_json, message_count, usage_count, partial)
+                 VALUES ('a','test','a','/tmp/a','a','A',1,1,'[]','[]',0,2,0),
+                        ('b','test','b','/tmp/b','b','B',1,1,'[]','[]',0,1,0);
+                 INSERT INTO history_prices VALUES ('test','local','USD',10,20,1,5,'test',0);
+                 INSERT INTO history_usage
+                    (session_id,event_id,tool,timestamp,input_includes_cache,native_cost_usd)
+                 VALUES ('a','repeat','test',1000,0,3.0),('b','repeat','test',2000,0,4.0),
+                        ('a','other','test',1200,0,1.5),('b','end','test',3000,0,1000.0);"
+            ).map_err(|e| e.to_string())?;
+            conn.execute(
+                "WITH RECURSIVE events(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM events WHERE n<?1)
+                 INSERT INTO history_usage
+                    (session_id,event_id,tool,model,timestamp,input,output,cache_read,cache_write,input_includes_cache)
+                 SELECT 'a', 'event-'||n, 'test', 'local', 2200, 90000, 5000, 30000, 10000, 1 FROM events",
+                [count],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        }).unwrap();
+        db
+    }
+
+    #[test]
+    fn usd_budget_uses_dashboard_buckets_and_deduplicates_each_period_independently() {
+        let db = budget_history(1);
+        let (day, month) = budget_costs_usd(&db, Some(2000), Some(1000), 3000).unwrap();
+        assert_eq!(day, Some(4.68));
+        assert_eq!(month, Some(5.18));
+        assert_eq!(budget_costs_usd(&db, None, Some(1000), 3000).unwrap(), (None, month));
+        assert_eq!(budget_costs_usd(&db, Some(2999), None, 3000).unwrap(), (None, None));
+        for (from, spend) in [(1000, month), (2000, day)] {
+            let report = usage_report(&db, &HistoryFilter {
+                from_ms: Some(from), to_ms: Some(3000), ..Default::default()
+            }).unwrap();
+            assert_eq!(report.totals.cost, spend);
+        }
+    }
+
+    #[test]
+    #[ignore = "local timing comparison over synthetic records"]
+    fn measure_budget_scan() {
+        let db = budget_history(20_000);
+        let start = std::time::Instant::now();
+        let reports = [2000, 1000].map(|from| {
+            usage_report(&db, &HistoryFilter {
+                from_ms: Some(from), to_ms: Some(3000), ..Default::default()
+            }).unwrap().totals.cost
+        });
+        let full = start.elapsed();
+        let start = std::time::Instant::now();
+        let (day, month) = budget_costs_usd(&db, Some(2000), Some(1000), 3000).unwrap();
+        let scan = start.elapsed();
+        assert_eq!(reports, [day, month]);
+        eprintln!("20k synthetic events: two dashboard reports {full:?}, USD budget scan {scan:?}");
+    }
 
     #[test]
     fn usage_report_supports_fts_search_and_file_path_compound_filter() {

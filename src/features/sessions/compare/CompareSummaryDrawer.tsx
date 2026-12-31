@@ -14,6 +14,7 @@ import {
   type CompareGroup,
 } from './compareGroupModel';
 import { taskChanges } from '../taskCenterModel';
+import type { BroadcastOutcome } from './compareBroadcast';
 import styles from './Compare.module.css';
 
 export type CompareSummaryDrawerProps = {
@@ -38,7 +39,7 @@ export type CompareSummaryDrawerProps = {
   onBroadcastFollowup?: (
     candidateIds: string[],
     message: string,
-  ) => Promise<{ sent: number; failed: Array<{ label: string; reason: string }> }>;
+  ) => Promise<BroadcastOutcome>;
   /** Launches Twiglane review for the adopted candidate's worktree (R2 / R13). */
   onReviewAdoptedTwiglane?: (sessionId: string) => void;
   onCandidatesCleaned: (groupId: string, candidateIds: ReadonlySet<string>) => void;
@@ -99,6 +100,7 @@ export function CompareSummaryDrawer({
   const [broadcasting, setBroadcasting] = useState(false);
   const [broadcastStatus, setBroadcastStatus] = useState('');
   const [broadcastError, setBroadcastError] = useState('');
+  const broadcastAttempt = useRef<symbol | null>(null);
   const cleanupSectionRef = useRef<HTMLElement>(null);
   // Candidate A vs B file diff comparison state (R3).
   const [abOpen, setAbOpen] = useState(false);
@@ -163,6 +165,8 @@ export function CompareSummaryDrawer({
   useEffect(() => {
     setCleaning(false);
     setRetryingCandidateId(null);
+    broadcastAttempt.current = null;
+    setBroadcasting(false);
     if (!open || !groupId) return undefined;
     setCleanupFeedback('');
     setCleanupError('');
@@ -498,31 +502,41 @@ export function CompareSummaryDrawer({
   );
 
   async function handleBroadcastSubmit() {
-    if (!onBroadcastFollowup || broadcasting || !broadcastText.trim()) return;
+    if (!onBroadcastFollowup || broadcastAttempt.current || !broadcastText.trim()) return;
     const targets = broadcastCandidates
       .filter((item) => broadcastSelectedIds.has(item.id))
       .map((item) => item.id);
     if (!targets.length) return;
+    const attempt = Symbol();
+    broadcastAttempt.current = attempt;
     setBroadcasting(true);
     setBroadcastStatus('');
     setBroadcastError('');
     try {
       const outcome = await onBroadcastFollowup(targets, broadcastText.trim());
-      if (outcome.sent > 0) {
-        setBroadcastText('');
-        setBroadcastStatus(t('sessions.compareBroadcastSent', { count: outcome.sent }));
-      }
+      if (broadcastAttempt.current !== attempt) return;
+      setBroadcastStatus([
+        outcome.sent && t('sessions.compareBroadcastSent', { count: outcome.sent }),
+        outcome.queued && t('sessions.compareBroadcastQueued', { count: outcome.queued }),
+      ].filter(Boolean).join(' · '));
       if (outcome.failed.length > 0) {
+        // Explicit retry keeps the text and only the definitely failed recipients.
+        setBroadcastSelectedIds(new Set(outcome.failed.filter((item) => !item.uncertain).map((item) => item.id)));
         setBroadcastError(
           t('sessions.compareBroadcastPartialFail', {
             items: outcome.failed.map((f) => `${f.label}: ${f.reason}`).join(' · '),
           }),
         );
-      }
+      } else if (outcome.sent + outcome.queued > 0) setBroadcastText('');
+      else setBroadcastError(t('sessions.compareBroadcastSessionEnded'));
     } catch (err) {
+      if (broadcastAttempt.current !== attempt) return;
       setBroadcastError(err instanceof Error ? err.message : String(err ?? t('sessions.compareBroadcastFailed')));
     } finally {
-      setBroadcasting(false);
+      if (broadcastAttempt.current === attempt) {
+        broadcastAttempt.current = null;
+        setBroadcasting(false);
+      }
     }
   }
 

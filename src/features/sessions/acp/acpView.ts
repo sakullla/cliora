@@ -1,3 +1,5 @@
+import { pendingCards } from './pendingCards.ts';
+export { pendingRequest } from './pendingCards.ts';
 import type { IconName } from '../../../components/Icon';
 import type { AcpAccess, AcpAccessDecision, AcpAccessKind, AcpCompaction, AcpElicitation, AcpElicitationDecision, AcpMessage, AcpPlanEntry, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolKind } from '../../../types/acp';
 
@@ -979,57 +981,22 @@ export function isAskUserItem(item: AcpTimelineItem): boolean {
 
 /** The timeline item that carries each pending request, in timeline order. */
 export function pendingItems(snapshot: AcpSessionSnapshot): string[] {
-  if (snapshot.state === 'closed' || snapshot.state === 'failed') return [];
-  const pending = new Set(snapshot.pending);
-  if (!pending.size) return [];
-  const ids: string[] = [];
-  for (const item of snapshot.timeline) {
-    const request = pendingRequest(item);
-    if (request && pending.has(request)) ids.push(item.id);
-  }
-  return ids;
+  return pendingCards(snapshot).map((item) => item.id);
 }
 
 /** Live pending AskUser items (elicitations and userQuestion permissions), in timeline order (R7). */
 export function pendingAskUserItems(
   snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>,
 ): Array<Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>> {
-  if (snapshot.state === 'closed' || snapshot.state === 'failed') return [];
-  const pending = new Set(snapshot.pending);
-  if (!pending.size) return [];
-  const items: Array<Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>> = [];
-  for (const item of snapshot.timeline) {
-    if (!isAskUserItem(item)) continue;
-    const request = pendingRequest(item);
-    if (request && pending.has(request)) items.push(item as Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>);
-  }
-  return items;
+  return pendingCards(snapshot).filter((item): item is Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }> =>
+    isAskUserItem(item));
 }
 
 /** Live pending non-question approval items (permissions and out-of-directory access), in timeline order (R7). */
 export function pendingApprovalItems(
   snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>,
 ): string[] {
-  if (snapshot.state === 'closed' || snapshot.state === 'failed') return [];
-  const pending = new Set(snapshot.pending);
-  if (!pending.size) return [];
-  const ids: string[] = [];
-  for (const item of snapshot.timeline) {
-    if (isAskUserItem(item)) continue;
-    const request = pendingRequest(item);
-    if (request && pending.has(request)) ids.push(item.id);
-  }
-  return ids;
-}
-
-/** The request id an item waits on, if it is a card or a form. */
-export function pendingRequest(item: AcpTimelineItem): string | null {
-  switch (item.kind) {
-    case 'tool': return item.permission?.requestId ?? null;
-    case 'access': return item.decision === 'pending' ? item.requestId : null;
-    case 'elicitation': return item.decision === 'pending' ? item.requestId : null;
-    default: return null;
-  }
+  return pendingCards(snapshot).filter((item) => !isAskUserItem(item)).map((item) => item.id);
 }
 
 /** The five states the workbench must never disagree about (R21): the stage bar, the
@@ -1096,12 +1063,8 @@ export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pendin
       ? { phase: 'idle', labelKey: 'sessions.acpCompactionRunning', action: 'send', waitingFor: null, asksQuestion: false, compaction }
       : { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send', waitingFor: null, asksQuestion: false };
   }
-  const pending = new Set(snapshot.pending);
-  const requests = pending.size ? snapshot.timeline.flatMap((item) => {
-    const request = pendingRequest(item);
-    return request && pending.has(request) ? [{ kind: item.kind, request, item }] : [];
-  }) : [];
-  const asksQuestion = requests.length > 0 && requests.every((entry) => isAskUserItem(entry.item));
+  const requests = pendingCards(snapshot);
+  const asksQuestion = requests.length > 0 && requests.every(isAskUserItem);
   if (state === 'waiting_permission') {
     if (!requests.length) {
       return compaction

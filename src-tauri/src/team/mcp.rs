@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use crate::team::dag::VerificationGate;
 use crate::team::ipc::{self, TeamIpcOperation};
-use crate::team::store::CreateTeamTaskInput;
+use crate::team::store::{CreateTeamTaskInput, LeadTaskPatch};
 use crate::team::{ENV_TEAM_SOCKET, ENV_TEAM_TOKEN};
 
 pub const MCP_ARGUMENT: &str = "--cliora-internal-team-mcp-v1";
@@ -82,7 +82,9 @@ pub fn helper_entry() -> bool {
 }
 
 fn serve_stdio(args: McpLaunchArgs) -> i32 {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    // Each member owns a tiny stdio forwarder. Do not allocate a worker
+    // per CPU for every member. Blocking stdio and IPC use Tokio's pool.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
@@ -93,7 +95,9 @@ fn serve_stdio(args: McpLaunchArgs) -> i32 {
         }
     };
     runtime.block_on(async move {
-        let server = TeamMcp::new(args.socket, args.token);
+        let lead = std::env::var(super::ENV_TEAM_LEAD).as_deref() == Ok("1");
+        let lead_only = std::env::var(super::ENV_LEAD_ONLY_PLANNING).as_deref() == Ok("1");
+        let server = TeamMcp::for_role(args.socket, args.token, lead, lead_only);
         let service = match server.serve(rmcp::transport::stdio()).await {
             Ok(service) => service,
             Err(error) => {
@@ -108,13 +112,13 @@ fn serve_stdio(args: McpLaunchArgs) -> i32 {
     })
 }
 
-const TEAM_STATUS_DESC: &str = "Inspect the current Agent Team status, members, DAG task counts, active write leases, and coordination metrics.";
-const LIST_READY_DESC: &str = "List all currently ready (unblocked, unclaimed) tasks in the team DAG with their compact structured contracts (goal, ownedPaths, acceptanceCriteria, upstreamSummary).";
-const CREATE_TASKS_DESC: &str = "Create one or more tasks in the team DAG with optional dependencies (dependsOn), ownedPaths, acceptanceCriteria, and optional verificationGate. Cyclic dependencies are rejected.";
-const CLAIM_TASK_DESC: &str = "Atomically claim a ready task by taskId. Enforces concurrency limits and same-directory ownedPaths write-lease conflict checks.";
-const COMPLETE_TASK_DESC: &str = "Submit task completion with a concise structured resultSummary (or submit a Reviewer gate decision approve/reject for a verifying task). Triggers verification gates and automatically unlocks downstream tasks on pass.";
-const SEND_MESSAGE_DESC: &str = "Send a concise structured Mailbox message (max 8 KiB) to a specific team member (toMemberId) or broadcast to the team (omit toMemberId).";
-const READ_INBOX_DESC: &str = "Read unread (or all) Mailbox messages addressed to this team member and mark direct messages as read.";
+const TEAM_STATUS_DESC: &str = "Goal, budget, unread count. Page roster, my tasks and leases via nextOffset. Do not poll.";
+const LIST_READY_DESC: &str = "Page through ready task summaries using nextOffset. Lead sees all, workers see eligible tasks.";
+const CREATE_TASKS_DESC: &str = "Batch DAG tasks. Use clientKey in dependsOn. Reuse requestId only for retries.";
+const CLAIM_TASK_DESC: &str = "Claim a ready task atomically and return its contract and path leases.";
+const COMPLETE_TASK_DESC: &str = "Report concise results, files, checks and caveats. Reviewers use reviewerDecision approve or reject.";
+const SEND_MESSAGE_DESC: &str = "Send ≤8 KiB. Omit toMemberId to broadcast. Use inboxOnly for FYIs without waking anyone. Reuse requestId only for retries.";
+const READ_INBOX_DESC: &str = "Read messageId or up to 8 unread messages (12 KiB). Only returned items are marked read. For history use includeRead then pass nextBeforeMessageId as beforeMessageId.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -141,6 +145,7 @@ pub struct CreateTaskItemArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateTasksArgs {
+    pub request_id: Option<String>,
     pub tasks: Vec<CreateTaskItemArgs>,
 }
 
@@ -148,6 +153,13 @@ pub struct CreateTasksArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaimTaskArgs {
     pub task_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageArgs {
+    #[serde(default)]
+    pub offset: u32,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -164,6 +176,9 @@ pub struct CompleteTaskArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SendMessageArgs {
+    #[serde(default)]
+    pub inbox_only: bool,
+    pub request_id: Option<String>,
     /// Omit to broadcast to the team.
     pub to_member_id: Option<String>,
     pub task_id: Option<String>,
@@ -176,6 +191,8 @@ pub struct SendMessageArgs {
 pub struct ReadInboxArgs {
     #[serde(default)]
     pub include_read: bool,
+    pub message_id: Option<String>,
+    pub before_message_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -185,12 +202,44 @@ pub struct TeamMcp {
     tool_router: ToolRouter<Self>,
 }
 
+// JSON Schema 2020-12 is the default MCP dialect. The generated schema for
+// Json<Value> declares only that dialect and puts no constraints on output.
+// Preserve actual output contracts and any other explicit schema dialect.
+fn compact_schema(tool: &mut rmcp::model::Tool) {
+    const DEFAULT_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
+    if tool.input_schema.get("$schema").and_then(Value::as_str) == Some(DEFAULT_DIALECT) {
+        Arc::make_mut(&mut tool.input_schema).remove("$schema");
+    }
+    if tool.output_schema.as_ref().is_some_and(|schema| {
+        schema.len() == 1 && schema.get("$schema").and_then(Value::as_str) == Some(DEFAULT_DIALECT)
+    }) {
+        tool.output_schema = None;
+    }
+}
+
 impl TeamMcp {
+    #[cfg(test)]
     pub fn new(socket: Option<String>, token: impl Into<String>) -> Self {
+        Self::for_role(socket, token, false, false)
+    }
+
+    pub(super) fn for_role(
+        socket: Option<String>, token: impl Into<String>, is_lead: bool, lead_only: bool,
+    ) -> Self {
+        let mut tool_router = Self::tool_router();
+        if !is_lead {
+            tool_router.remove_route("update_task");
+            if lead_only {
+                tool_router.remove_route("create_tasks");
+            }
+        }
+        for route in tool_router.map.values_mut() {
+            compact_schema(&mut route.attr);
+        }
         Self {
             socket: Arc::new(socket),
             token: Arc::new(token.into()),
-            tool_router: Self::tool_router(),
+            tool_router,
         }
     }
 
@@ -222,13 +271,18 @@ fn failure_document(code: &str, message: &str) -> String {
 #[tool_router(router = tool_router)]
 impl TeamMcp {
     #[tool(name = "team_status", description = TEAM_STATUS_DESC)]
-    async fn team_status(&self) -> Result<Json<Value>, String> {
-        self.forward(TeamIpcOperation::TeamStatus).await
+    async fn team_status(&self, args: Parameters<PageArgs>) -> Result<Json<Value>, String> {
+        self.forward(TeamIpcOperation::TeamStatus { offset: args.0.offset }).await
     }
 
     #[tool(name = "list_ready_tasks", description = LIST_READY_DESC)]
-    async fn list_ready_tasks(&self) -> Result<Json<Value>, String> {
-        self.forward(TeamIpcOperation::ListReadyTasks).await
+    async fn list_ready_tasks(&self, args: Parameters<PageArgs>) -> Result<Json<Value>, String> {
+        self.forward(TeamIpcOperation::ListReadyTasks { offset: args.0.offset }).await
+    }
+
+    #[tool(name = "task_context", description = "Fetch one task's full contract, dependency IDs, worktree, result and gate feedback.")]
+    async fn task_context(&self, args: Parameters<ClaimTaskArgs>) -> Result<Json<Value>, String> {
+        self.forward(TeamIpcOperation::TaskContext { task_id: args.0.task_id }).await
     }
 
     #[tool(name = "create_tasks", description = CREATE_TASKS_DESC)]
@@ -256,8 +310,13 @@ impl TeamMcp {
                 max_retries: item.max_retries,
             });
         }
-        self.forward(TeamIpcOperation::CreateTasks { tasks: inputs })
+        self.forward(TeamIpcOperation::CreateTasks { tasks: inputs, request_id: args.0.request_id })
             .await
+    }
+
+    #[tool(name = "update_task", description = "Edit an unstarted task without a command gate. Use updatedAt as expectedUpdatedAt. Empty assignedMemberId clears assignment.")]
+    async fn update_task(&self, args: Parameters<LeadTaskPatch>) -> Result<Json<Value>, String> {
+        self.forward(TeamIpcOperation::UpdateTask { patch: args.0 }).await
     }
 
     #[tool(name = "claim_task", description = CLAIM_TASK_DESC)]
@@ -285,6 +344,8 @@ impl TeamMcp {
     #[tool(name = "send_message", description = SEND_MESSAGE_DESC)]
     async fn send_message(&self, args: Parameters<SendMessageArgs>) -> Result<Json<Value>, String> {
         self.forward(TeamIpcOperation::SendMessage {
+            inbox_only: args.0.inbox_only,
+            request_id: args.0.request_id,
             to_member_id: args.0.to_member_id,
             task_id: args.0.task_id,
             subject: args.0.subject,
@@ -300,6 +361,8 @@ impl TeamMcp {
     ) -> Result<Json<Value>, String> {
         self.forward(TeamIpcOperation::ReadInbox {
             include_read: args.0.include_read,
+            message_id: args.0.message_id,
+            before_message_id: args.0.before_message_id,
         })
         .await
     }
@@ -307,3 +370,22 @@ impl TeamMcp {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for TeamMcp {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_compaction_preserves_other_dialects_and_real_output_constraints() {
+        let mut tool = TeamMcp::new(None, "synthetic").tools().remove(0);
+        let input = Arc::make_mut(&mut tool.input_schema);
+        input.insert("$schema".into(), json!("https://json-schema.org/draft/2019-09/schema"));
+        tool.output_schema = Some(Arc::new(serde_json::from_value(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object", "required": ["id"]
+        })).unwrap()));
+        let before = tool.clone();
+        compact_schema(&mut tool);
+        assert_eq!(tool, before);
+    }
+}

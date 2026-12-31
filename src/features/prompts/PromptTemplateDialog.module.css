@@ -36,7 +36,10 @@
 }
 
 .fieldMeta {
-  flex: none;
+  max-width: 58%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--text-3);
   font-size: var(--fs-caption);
   font-variant-numeric: tabular-nums;

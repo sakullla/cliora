@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
@@ -24,6 +24,7 @@ pub(crate) mod usage;
 pub(crate) mod source_cache;
 pub(crate) mod remote_native;
 
+pub(crate) use report::budget_costs_usd;
 pub use report::{usage_report, UsageReport};
 pub use search::{
     backfill_fts, backfill_fts_controlled, cancel_fts_backfill, fts_backfill_progress,
@@ -1735,36 +1736,26 @@ pub fn list(db: &Database, filter: &HistoryFilter) -> Result<Vec<HistorySession>
             }
         }
 
-        // Preserve readability during incremental backfill (unindexed rows) and fall back to
-        // exact LIKE matching when FTS5 yields no hits (e.g. punctuation-heavy queries, mid-word
-        // CJK substrings, native IDs, or rows modified outside standard ingestion).
-        let need_full_fallback = results.is_empty();
-        let need_unindexed_fallback = !need_full_fallback
-            && limit.is_none_or(|cap| (results.len() as i64) < cap)
-            && search::has_unindexed_sessions(conn)?;
-
-        if need_full_fallback || need_unindexed_fallback {
-            let remaining_limit = limit.map(|cap| cap.saturating_sub(results.len() as i64).max(1));
-            let fallback_hits = list_like_fallback(
-                conn,
-                raw_search,
-                file_path_like.as_deref(),
-                tool_id,
-                project_id,
-                filter,
-                model,
-                &tools,
-                need_unindexed_fallback && !need_full_fallback,
-                remaining_limit,
+        // Never rescan all raw transcripts on a zero-hit indexed query.
+        // A short list sorted by time must still admit newer pending rows.
+        let pending_only = fts_query.is_some();
+        let by_time = !use_relevance;
+        if !pending_only || ((by_time || limit.is_none_or(|cap| (results.len() as i64) < cap))
+            && search::has_unindexed_sessions(conn)?)
+        {
+            let remaining = if by_time { limit } else {
+                limit.map(|cap| cap.saturating_sub(results.len() as i64).max(1))
+            };
+            let hits = list_like_fallback(
+                conn, raw_search, file_path_like.as_deref(), tool_id, project_id,
+                filter, model, &tools, pending_only, remaining,
             )?;
-            for session in fallback_hits {
-                if limit.is_some_and(|cap| (results.len() as i64) >= cap) {
-                    break;
-                }
-                if seen_ids.insert(session.id.clone()) {
-                    results.push(session);
-                }
+            results.extend(hits.into_iter().filter(|session| seen_ids.insert(session.id.clone())));
+            if by_time {
+                results.sort_by(|a, b| b.favorite.cmp(&a.favorite)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| a.id.cmp(&b.id)));
             }
+            if let Some(cap) = limit { results.truncate(cap as usize); }
         }
 
         Ok(results)
@@ -1895,8 +1886,9 @@ fn list_fts(
         "SELECT s.id,s.tool,s.native_id,s.title,s.cwd,s.model,s.project_id,s.started_at,s.updated_at,
                 s.favorite,s.partial,s.stale,s.message_count,s.usage_count
          FROM history_sessions_fts
-         JOIN history_sessions s ON s.rowid = history_sessions_fts.rowid
-         WHERE history_sessions_fts MATCH ?1",
+         JOIN history_sessions s ON s.rowid = history_sessions_fts.rowid AND s.id = history_sessions_fts.session_id
+         WHERE history_sessions_fts MATCH ?1
+           AND NOT EXISTS (SELECT 1 FROM history_fts_pending WHERE session_id = s.id)",
     );
     if let Some(fp) = file_path_like {
         values.push(rusqlite::types::Value::Text(fp.to_owned()));
@@ -1909,7 +1901,7 @@ fn list_fts(
     append_common_session_filters(&mut sql, &mut values, tool_id, project_id, filter, model, tools);
     if use_relevance {
         sql.push_str(
-            " ORDER BY bm25(history_sessions_fts, 0.0, 5.0, 1.0, 2.0, 2.0) ASC, s.updated_at DESC, s.id",
+            " ORDER BY bm25(history_sessions_fts, 0.0, 5.0, 1.0, 2.0, 2.0, 1.0, 1.0) ASC, s.updated_at DESC, s.id",
         );
     } else {
         sql.push_str(" ORDER BY s.favorite DESC, s.updated_at DESC, s.id");
@@ -1939,40 +1931,18 @@ fn list_like_fallback(
     unindexed_only: bool,
     limit: Option<i64>,
 ) -> Result<Vec<HistorySession>, String> {
-    let mut sql = String::from(
+    let source = if unindexed_only {
+        "history_fts_pending p JOIN history_sessions s ON s.id = p.session_id"
+    } else {
+        "history_sessions s"
+    };
+    let mut values = Vec::new();
+    let predicate = search::fallback_predicate(raw_search, file_path_like, &mut values);
+    let mut sql = format!(
         "SELECT s.id,s.tool,s.native_id,s.title,s.cwd,s.model,s.project_id,s.started_at,s.updated_at,
                 s.favorite,s.partial,s.stale,s.message_count,s.usage_count
-         FROM history_sessions s WHERE 1 = 1",
+         FROM {source} WHERE {predicate}"
     );
-    let mut values: Vec<rusqlite::types::Value> = Vec::new();
-    if unindexed_only {
-        sql.push_str(
-            " AND NOT EXISTS (SELECT 1 FROM history_sessions_fts WHERE history_sessions_fts.rowid = s.rowid)",
-        );
-    }
-    if let Some(term) = raw_search {
-        if let Some(plain) = search_pattern(Some(term)) {
-            let body = serde_json::to_string(term)
-                .ok()
-                .and_then(|json| search_pattern(Some(&json[1..json.len() - 1])))
-                .unwrap_or_else(|| plain.clone());
-            values.push(rusqlite::types::Value::Text(plain));
-            let p_plain = values.len();
-            values.push(rusqlite::types::Value::Text(body));
-            let p_body = values.len();
-            sql.push_str(&format!(
-                " AND (s.title LIKE ?{p_plain} ESCAPE '\\' OR s.native_id LIKE ?{p_plain} ESCAPE '\\' OR s.messages_json LIKE ?{p_body} ESCAPE '\\')"
-            ));
-        }
-    }
-    if let Some(fp) = file_path_like {
-        values.push(rusqlite::types::Value::Text(fp.to_owned()));
-        let p = values.len();
-        sql.push_str(&format!(
-            " AND (LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{p} ESCAPE '\\'
-                   OR LOWER(REPLACE(s.messages_json, '\\\\', '/')) LIKE ?{p} ESCAPE '\\')"
-        ));
-    }
     append_common_session_filters(&mut sql, &mut values, tool_id, project_id, filter, model, tools);
     sql.push_str(" ORDER BY s.favorite DESC, s.updated_at DESC, s.id");
     if let Some(cap) = limit {
@@ -2479,354 +2449,8 @@ fn attribution_label(attribution: &UsageAttribution) -> String {
     }
 }
 
-const MAX_BATCH_EXPORT_SESSIONS: usize = 1_000;
-
-fn ensure_not_in_native_session_dir(db: &Database, target: &Path) -> Result<(), String> {
-    let native_sources: Vec<String> = db.with_read_connection(|conn| {
-        let mut statement = conn
-            .prepare("SELECT DISTINCT source_path FROM history_sessions")
-            .map_err(|error| error.to_string())?;
-        let paths = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        Ok(paths)
-    })?;
-    let blocked = native_sources.iter().any(|path| {
-        let raw = Path::new(path);
-        let resolved = raw.canonicalize().unwrap_or_else(|_| PathBuf::from(path));
-        if resolved.is_dir() {
-            target.starts_with(&resolved)
-        } else {
-            resolved
-                .parent()
-                .map(|parent| parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf()))
-                .is_some_and(|parent| target.starts_with(&parent))
-        }
-    });
-    if blocked {
-        return Err("不能导出到原生会话目录".into());
-    }
-    Ok(())
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExportedHistory {
-    session: HistorySession,
-    messages: Vec<HistoryMessage>,
-    usage: Vec<UsageEvent>,
-    resume_reason: Option<String>,
-    totals: report::UsageTotals,
-}
-
-fn sanitize_detail_for_export(mut detail: HistoryDetail) -> ExportedHistory {
-    detail.session.title = search::sanitize_export_text(&detail.session.title);
-    detail.session.cwd = detail.session.cwd.map(|cwd| search::sanitize_export_text(&cwd));
-    detail.resume_reason = detail
-        .resume_reason
-        .map(|reason| search::sanitize_export_text(&reason));
-    for message in &mut detail.messages {
-        message.text = search::sanitize_export_text(&message.text);
-    }
-    ExportedHistory {
-        session: detail.session,
-        messages: detail.messages,
-        usage: detail.usage,
-        resume_reason: detail.resume_reason,
-        totals: detail.totals,
-    }
-}
-
-fn render_exported_markdown(exported: &ExportedHistory) -> String {
-    let mut text = format!(
-        "# {}\n\n工具：{}\n\n原生会话 ID：{}\n\n项目目录：{}\n\n",
-        exported.session.title,
-        exported.session.tool_id,
-        exported.session.native_id.as_deref().unwrap_or("未知"),
-        exported.session.cwd.as_deref().unwrap_or("未知")
-    );
-    if exported.session.partial || exported.session.stale {
-        text.push_str("> 本地记录不完整或最近读取失败，以下内容仅为已索引部分。\n\n");
-    }
-    if exported.totals.usage_records > 0 {
-        let token_note = if exported.totals.unknown_token_records == exported.totals.usage_records {
-            "未知".into()
-        } else {
-            format!(
-                "{}（另有 {} 条记录 token 未知）",
-                exported.totals.total, exported.totals.unknown_token_records
-            )
-        };
-        text.push_str(&format!("## 用量\n\nToken：{token_note}\n\n"));
-        if let Some(cost) = exported.totals.native_cost_usd {
-            text.push_str(&format!("CLI 原生费用：USD {cost}\n\n"));
-        }
-        for usage in &exported.totals.native_usage {
-            let status = match usage.billable {
-                Some(true) => "原生标记可计费",
-                Some(false) => "原生标记未计费",
-                None => "计费状态未知",
-            };
-            text.push_str(&format!(
-                "- {}：{}；原始值：{}；{}；原始值未知记录：{}\n",
-                usage.unit,
-                usage.value,
-                usage
-                    .original_value
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "未知".into()),
-                status,
-                usage.unknown_original_records
-            ));
-        }
-        if !exported.totals.native_usage.is_empty() {
-            text.push_str("\n原生单位用量不表示余额或金额。\n\n");
-        }
-    }
-    if exported
-        .usage
-        .iter()
-        .any(|event| !event.attributions.is_empty())
-    {
-        text.push_str("## 归属\n\n");
-        for event in &exported.usage {
-            for attribution in &event.attributions {
-                text.push_str(&format!("- 归属：{}\n", attribution_label(attribution)));
-            }
-        }
-        text.push('\n');
-    }
-    for message in &exported.messages {
-        text.push_str(&format!("## {}\n\n{}\n\n", message.role, message.text));
-    }
-    text
-}
-
-fn safe_export_filename(index: usize, title: &str, session_id: &str, ext: &str) -> String {
-    let mut slug: String = title
-        .chars()
-        .map(|ch| {
-            if ch.is_alphanumeric() || matches!(ch, '-' | '_') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    while slug.contains("--") {
-        slug = slug.replace("--", "-");
-    }
-    let slug = slug.trim_matches('-');
-    let slug: String = slug.chars().take(40).collect();
-    let short_id: String = session_id
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .take(8)
-        .collect();
-    let base = if slug.is_empty() { "session" } else { slug.as_str() };
-    let id_suffix = if short_id.is_empty() { "item" } else { short_id.as_str() };
-    format!("{:03}-{}-{}.{}", index + 1, base, id_suffix, ext)
-}
-
-pub fn export(db: &Database, id: &str, format: &str, destination: &Path) -> Result<String, String> {
-    if !matches!(format, "markdown" | "json") {
-        return Err("请选择 Markdown 或 JSON 格式".into());
-    }
-    if destination.file_name().is_none() || destination.is_dir() {
-        return Err("请选择导出文件".into());
-    }
-    // A new file is required even when the chosen destination is an unindexed native source.
-    // create_new also closes the check-then-write race and refuses symlinks and hard links.
-    let target = destination
-        .parent()
-        .ok_or("请选择导出目录")?
-        .canonicalize()
-        .map_err(|error| format!("导出目录不可用：{error}"))?
-        .join(destination.file_name().ok_or("请选择导出文件")?);
-    ensure_not_in_native_session_dir(db, &target)?;
-    let exported = sanitize_detail_for_export(detail(db, id)?);
-    let contents = if format == "json" {
-        serde_json::to_string_pretty(&exported).map_err(|error| error.to_string())?
-    } else {
-        render_exported_markdown(&exported)
-    };
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-        .map_err(|error| format!("导出只能创建新文件，不能覆盖现有文件：{error}"))?;
-    file.write_all(contents.as_bytes())
-        .map_err(|error| format!("无法导出会话：{error}"))?;
-    Ok(destination.display().to_string())
-}
-
-/// Batch export multiple selected history sessions to either:
-/// - a new merged Markdown/JSON file (when `destination` does not exist yet), or
-/// - an existing directory as individual Markdown/JSON files (when `destination` is a directory).
-///
-/// Corrupted or missing sessions are skipped and summarized in `BatchExportResult::skipped`.
-/// Native session directories are strictly blocked, and plaintext credentials are redacted.
-pub fn export_history_sessions_batch(
-    db: &Database,
-    ids: &[String],
-    format: &str,
-    destination: &Path,
-) -> Result<BatchExportResult, String> {
-    if !matches!(format, "markdown" | "json") {
-        return Err("请选择 Markdown 或 JSON 格式".into());
-    }
-    let mut unique_ids = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in ids {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
-            unique_ids.push(trimmed.to_owned());
-        }
-    }
-    if unique_ids.is_empty() {
-        return Err("请至少选择一条会话记录".into());
-    }
-    if unique_ids.len() > MAX_BATCH_EXPORT_SESSIONS {
-        return Err(format!("单次批量导出最多支持 {MAX_BATCH_EXPORT_SESSIONS} 条会话"));
-    }
-
-    let is_dir_mode = match fs::symlink_metadata(destination) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("导出目标不能为符号链接".into());
-            }
-            if meta.is_dir() {
-                true
-            } else {
-                return Err("导出只能创建新文件，不能覆盖现有文件".into());
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(format!("导出路径不可用：{error}")),
-    };
-
-    let canonical_target = if is_dir_mode {
-        destination
-            .canonicalize()
-            .map_err(|error| format!("导出目录不可用：{error}"))?
-    } else {
-        let file_name = destination.file_name().ok_or("请选择导出文件")?;
-        let parent = destination
-            .parent()
-            .ok_or("请选择导出目录")?
-            .canonicalize()
-            .map_err(|error| format!("导出目录不可用：{error}"))?;
-        parent.join(file_name)
-    };
-    ensure_not_in_native_session_dir(db, &canonical_target)?;
-
-    let mut exported_items: Vec<ExportedHistory> = Vec::new();
-    let mut skipped: Vec<BatchExportSkippedItem> = Vec::new();
-    for id in &unique_ids {
-        match detail(db, id) {
-            Ok(item) => exported_items.push(sanitize_detail_for_export(item)),
-            Err(reason) => skipped.push(BatchExportSkippedItem {
-                session_id: id.clone(),
-                reason: search::sanitize_export_text(&reason),
-            }),
-        }
-    }
-
-    let requested_count = unique_ids.len();
-    let exported_count = exported_items.len();
-    if exported_count == 0 {
-        return Err(format!(
-            "所选 {requested_count} 条会话均损坏或不存在，未生成导出文件"
-        ));
-    }
-
-    let mut files = Vec::new();
-    if is_dir_mode {
-        let ext = if format == "json" { "json" } else { "md" };
-        for (idx, item) in exported_items.iter().enumerate() {
-            let base_name = safe_export_filename(idx, &item.session.title, &item.session.id, ext);
-            let mut candidate = canonical_target.join(&base_name);
-            let mut suffix = 1usize;
-            while candidate.exists() {
-                let stem = base_name.trim_end_matches(&format!(".{ext}"));
-                candidate = canonical_target.join(format!("{stem}-{suffix}.{ext}"));
-                suffix += 1;
-            }
-            let content = if format == "json" {
-                serde_json::to_string_pretty(item).map_err(|error| error.to_string())?
-            } else {
-                render_exported_markdown(item)
-            };
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-                .map_err(|error| format!("无法写入导出文件 {}：{error}", candidate.display()))?;
-            file.write_all(content.as_bytes())
-                .map_err(|error| format!("无法导出会话：{error}"))?;
-            files.push(candidate.display().to_string());
-        }
-    } else {
-        let content = if format == "json" {
-            #[derive(Serialize)]
-            #[serde(rename_all = "camelCase")]
-            struct BatchExportDocument<'a> {
-                exported_at: i64,
-                format: &'a str,
-                requested_count: usize,
-                exported_count: usize,
-                skipped: &'a [BatchExportSkippedItem],
-                sessions: &'a [ExportedHistory],
-            }
-            serde_json::to_string_pretty(&BatchExportDocument {
-                exported_at: now_ms(),
-                format,
-                requested_count,
-                exported_count,
-                skipped: &skipped,
-                sessions: &exported_items,
-            })
-            .map_err(|error| error.to_string())?
-        } else {
-            let mut text = format!(
-                "# 批量会话导出\n\n已导出：{exported_count} / {requested_count} 条会话\n\n"
-            );
-            if !skipped.is_empty() {
-                text.push_str("## 已跳过条目\n\n");
-                for item in &skipped {
-                    text.push_str(&format!("- `{}`：{}\n", item.session_id, item.reason));
-                }
-                text.push('\n');
-            }
-            for (idx, item) in exported_items.iter().enumerate() {
-                if idx > 0 {
-                    text.push_str("---\n\n");
-                }
-                text.push_str(&render_exported_markdown(item));
-            }
-            text
-        };
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination)
-            .map_err(|error| format!("导出只能创建新文件，不能覆盖现有文件：{error}"))?;
-        file.write_all(content.as_bytes())
-            .map_err(|error| format!("无法批量导出会话：{error}"))?;
-        files.push(destination.display().to_string());
-    }
-
-    Ok(BatchExportResult {
-        destination: destination.display().to_string(),
-        format: format.to_owned(),
-        requested_count,
-        exported_count,
-        skipped,
-        files,
-    })
-}
+mod exports;
+pub use exports::{export, export_history_sessions_batch};
 
 #[cfg(test)]
 #[path = "../../../tests/history/history.rs"]
@@ -3126,6 +2750,32 @@ mod fts_and_export_tests {
     }
 
     #[test]
+    fn fts_han_terms_match_inside_words_without_exposing_secrets_in_previews_or_fallbacks() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        for (id, text) in [
+            ("prefix", "缓存需要检查，调度还在执行"),
+            ("embedded", "检查缓存结果，同步调度器 API_KEY=hidden-canary"),
+            ("partial", "缓存已经清空"),
+        ] {
+            insert_raw_session(
+                &db, id, "codex", "/tmp/input", id, None, None, 1000, false,
+                &serde_json::json!([{"id":"message","role":"assistant","text":text}]).to_string(), true,
+            );
+        }
+        let search = |term: &str| list(&db, &HistoryFilter {
+            search: Some(term.into()), ..HistoryFilter::default()
+        }).unwrap();
+        assert_eq!(search("缓存 调度").len(), 2);
+        assert_eq!(search("缓存").len(), 3);
+        assert_eq!(search("调度器").len(), 1);
+        assert!(search("hidden-canary").is_empty());
+        let result = search_previews(&db, &["embedded".into()], "调度").unwrap();
+        assert_eq!(result[0].hit, "调度");
+        assert!(!result[0].after.contains("hidden-canary"));
+        assert!(search_previews(&db, &["embedded".into()], "hidden-canary").unwrap().is_empty());
+    }
+
+    #[test]
     fn fts_backfill_is_incremental_cancelable_and_reports_progress() {
         let temp = tempfile::tempdir().unwrap();
         let db = Database::open(&temp.path().join("backfill.db")).unwrap();
@@ -3202,7 +2852,8 @@ mod fts_and_export_tests {
             false,
             &serde_json::json!([
                 {
-                    "id":"1",
+                    "id":"sk-proj-testexportmessage1122334455",
+                    "skillName":"sk-proj-testexportskill1122334455",
                     "role":"user",
                     "text":"OPENAI_API_KEY=sk-proj-secret1234567890abcdef1234567890 and {{cliora-secret:22222222-2222-4222-8222-222222222222}}"
                 }
@@ -3210,6 +2861,11 @@ mod fts_and_export_tests {
             .to_string(),
             true,
         );
+        db.with_connection(|conn| {
+            conn.execute("UPDATE history_sessions SET native_id='sk-proj-testexportnative1122334455',
+                model='sk-proj-testexportmodel1122334455' WHERE id='good-1'", []).unwrap();
+            Ok(())
+        }).unwrap();
         // Corrupted messages_json row.
         insert_raw_session(
             &db,
@@ -3268,7 +2924,17 @@ mod fts_and_export_tests {
         let json_text = fs::read_to_string(&json_dest).unwrap();
         assert!(!json_text.contains("sk-proj-secret1234567890"));
         let parsed: Value = serde_json::from_str(&json_text).unwrap();
+        assert!(!json_text.contains("testexport"));
+        assert!(!md_text.contains("testexport"));
         assert_eq!(parsed["exportedCount"], 1);
+        assert_eq!(parsed["requestedCount"], 2);
+        assert_eq!(parsed["sessions"].as_array().unwrap().len(), 1);
+        assert!(md_text.contains("已导出：1 / 3 条会话"));
+        assert!(export_history_sessions_batch(&db, &["good-1".into()], "json", &json_dest).is_err());
+        assert_eq!(fs::read_to_string(&json_dest).unwrap(), json_text);
+        let missing = temp.path().join("no-content.md");
+        assert!(export_history_sessions_batch(&db, &["bad-1".into()], "markdown", &missing).is_err());
+        assert!(!missing.exists());
         assert_eq!(parsed["skipped"].as_array().unwrap().len(), 1);
 
         // Directory mode creates per-session files inside the target folder and skips corrupted items.

@@ -56,6 +56,12 @@ pub struct MemorySave {
     pub id: String,
     pub text: String,
     pub baseline: String,
+    /// Existence is independent of contents. An empty note still needs a
+    /// preview, and a deleted file must not be silently re-created.
+    #[serde(default)]
+    pub expected_exists: Option<bool>,
+    #[serde(default)]
+    pub copy_source: Option<MemoryReadRequest>,
     #[serde(default)]
     pub confirm_external: bool,
 }
@@ -293,6 +299,24 @@ pub fn read_memory(
     read_prepared(&prepared, id, None)
 }
 
+/// For a new note, only a genuinely absent destination can bypass the diff.
+/// Propagate permission, path, invalid UTF-8 and adapter errors to the caller.
+pub(crate) fn read_memory_if_present(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    target: &MemoryTarget,
+    id: &str,
+) -> Result<Option<MemoryDocument>, String> {
+    let prepared = prepare(db, registry, home, target)?;
+    let path = entry_path(&prepared, id)?;
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法检查记忆文件，请重试：{error}")),
+        Ok(_) => read_prepared(&prepared, id, None).map(Some),
+    }
+}
+
 fn read_prepared(
     prepared: &Prepared,
     id: &str,
@@ -493,19 +517,19 @@ pub fn save_memory(
             MemoryOperation::Create
         },
     )?;
-    let current = transaction::read_native(&path)
-        .map_err(|error| format!("无法读取记忆，请重试：{error}"))?;
-    let baseline = if current != request.baseline {
-        if !request.confirm_external {
-            return Err("记忆已被外部修改，确认后才会写入，请重试".into());
-        }
-        current
-    } else {
-        request.baseline.clone()
-    };
+    let expected_exists = request.expected_exists
+        .unwrap_or(request.confirm_external || !request.baseline.is_empty());
+    // Confirming a diff only approves that exact baseline. Never replace it
+    // with a later revision read after the confirmation.
+    if exists != expected_exists
+        || (exists && read_entry_bytes(&path)? != request.baseline.as_bytes())
+        || (!exists && !request.baseline.is_empty())
+    {
+        return Err("记忆已被外部修改，请重新核对差异后重试".into());
+    }
     let mut changes = vec![FileMutation {
         path: path.clone(),
-        baseline: if path.is_file() { Some(baseline) } else { None },
+        baseline: exists.then(|| request.baseline.clone()),
         contents: Some(request.text.clone()),
     }];
     if let Some(layout) = prepared.layout {
@@ -516,6 +540,20 @@ pub fn save_memory(
                 .map_err(|error| format!("无法更新记忆索引，请重试：{error}"))?,
         )? {
             changes.push(change);
+        }
+    }
+    if let Some(source) = &request.copy_source {
+        let original = prepare(db, registry, home, &source.target)?;
+        require(&original, MemoryOperation::Open)?;
+        let source_path = entry_path(&original, &source.id)?;
+        reject_reparse_ancestors(&source_path)?;
+        let canonical = fs::canonicalize(&source_path)
+            .map_err(|_| "源记忆不可用，请重新打开后复制".to_owned())?;
+        if source.target.tool_id == request.target.tool_id
+            || changes.iter().any(|change| change.path == source_path
+                || fs::canonicalize(&change.path).is_ok_and(|path| path == canonical))
+        {
+            return Err("复制目标与源记忆相同，请选择其他位置".into());
         }
     }
     transaction::apply_files(db, credentials, &changes, commit_without_records)

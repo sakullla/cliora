@@ -23,6 +23,7 @@ export default {
     emptyDefault: 'empty',
     requiredOptional: 'Optional parameter',
     inputPlaceholder: 'Enter value for {{name}}',
+    expansionTooLarge: 'The result exceeds {{limit}} bytes. Shorten a parameter or use fewer repetitions.',
     plainSecretsWarning: 'Detected {{count}} potential plaintext password or API key. Use a secret reference ({{cliora-secret:...}}) instead.',
     secretsPreservedNote: 'Secret references ({{cliora-secret:...}}) are preserved verbatim and are never treated as ordinary template parameters.',
     previewTitle: 'Live preview',

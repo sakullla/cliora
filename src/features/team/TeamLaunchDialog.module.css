@@ -2,7 +2,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  min-width: min(640px, calc(100vw - var(--space-10)));
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .grid {
@@ -23,8 +24,10 @@
   gap: var(--space-1);
   font-size: var(--fs-caption);
   color: var(--text-2);
+  min-width: 0;
 }
 
+.paths,
 .field > input,
 .textarea,
 .memberName,
@@ -34,6 +37,7 @@
 .taskTitle,
 .taskCard input {
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   min-height: var(--control-h);
   padding: var(--space-1_5) var(--space-2_5);
@@ -44,6 +48,11 @@
   font-size: var(--fs-control);
 }
 
+.paths {
+  flex: 1 1 300px;
+}
+
+.paths,
 .memberRolePrompt {
   resize: vertical;
   font-family: var(--font-sans);
@@ -164,7 +173,7 @@
 }
 
 .taskTitle {
-  flex: 1 1 auto;
+  flex: 1 1 220px;
 }
 
 .depRow {
@@ -177,6 +186,9 @@
 }
 
 .depChip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
   padding: var(--space-0_5) var(--space-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
@@ -215,4 +227,22 @@
   background: var(--danger-soft);
   color: var(--danger);
   font-size: var(--fs-caption);
+}
+
+.memberRow > .select,
+.memberControls > .select,
+.gateRow > .select {
+  width: auto;
+  flex: 1 1 144px;
+  max-width: 240px;
+}
+
+.taskTop .taskTitle {
+  width: auto;
+}
+
+.gateRow > input,
+.gateRow > .paths {
+  min-width: 0;
+  width: auto;
 }

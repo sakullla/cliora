@@ -1,14 +1,15 @@
-import { useEffect, useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useId, useLayoutEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../components/ui';
+import { useImeGuard } from '../../lib/useImeGuard';
 import { maskPlainSecrets } from './plainSecrets';
 import {
   hasSecretReferences,
   initialTemplateValues,
-  parsePromptTemplateVariables,
-  renderPromptTemplate,
+  preparePromptTemplate,
+  TEMPLATE_BODY_BYTES,
 } from './promptTemplate';
 import styles from './PromptTemplateDialog.module.css';
 
@@ -42,28 +43,34 @@ export function PromptTemplateDialog({
 }: PromptTemplateDialogProps) {
   const { t } = useTranslation();
   const idBase = useId();
-  const variables = useMemo(() => parsePromptTemplateVariables(template), [template]);
+  const ime = useImeGuard();
+  const prepared = useMemo(() => preparePromptTemplate(template), [template]);
+  const { variables } = prepared;
   const [values, setValues] = useState<Record<string, string>>(() => initialTemplateValues(variables));
 
-  useEffect(() => {
-    if (open) setValues(initialTemplateValues(variables));
-  }, [open, template, variables]);
+  useLayoutEffect(() => {
+    setValues(open ? initialTemplateValues(variables) : {});
+  }, [open, variables]);
 
-  const rendered = useMemo(() => renderPromptTemplate(template, values), [template, values]);
+  const rendered = useMemo(() => prepared.preview(values), [prepared, values]);
   const containsSecrets = useMemo(() => hasSecretReferences(template), [template]);
 
-  // Run the existing plainSecrets heuristic on user-provided values and rendered text.
-  const plainSecretCount = useMemo(() => {
-    const joinedValues = Object.entries(values)
-      .map(([name, val]) => `${name}: ${val}`)
-      .join('\n');
-    const inValues = maskPlainSecrets(joinedValues).count;
-    const inRendered = maskPlainSecrets(rendered).count;
-    return Math.max(inValues, inRendered);
-  }, [values, rendered]);
+  const preview = useMemo(() => {
+    if (rendered == null) return { text: '', count: 0 };
+    const masked = { ...values };
+    let count = 0;
+    for (const [name, value] of Object.entries(values)) {
+      if (!maskPlainSecrets(name + ': ' + value).count) continue;
+      masked[name] = '••••••';
+      count++;
+    }
+    const checked = maskPlainSecrets(rendered);
+    const text = count ? maskPlainSecrets(prepared.preview(masked) ?? '').text : checked.text;
+    return { text, count: Math.max(count, checked.count) };
+  }, [values, rendered, prepared]);
 
   function submit() {
-    onConfirm(rendered, { ...values });
+    if (rendered !== null) onConfirm(rendered, { ...values });
   }
 
   function handleSubmit(event: FormEvent) {
@@ -72,7 +79,10 @@ export function PromptTemplateDialog({
   }
 
   function handleInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (ime.isImeEvent(event)) {
+      if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       if (!event.repeat) submit();
@@ -94,7 +104,7 @@ export function PromptTemplateDialog({
           <span className={styles.hint}>{t('prompts.template.enterHint')}</span>
           <span className="dialog-footer-gap" />
           <Button onClick={onCancel}>{t('prompts.cancel')}</Button>
-          <Button variant="primary" data-prompt-template-confirm="" onClick={submit}>
+          <Button variant="primary" data-prompt-template-confirm="" disabled={rendered === null} onClick={submit}>
             {confirmLabel ?? t('prompts.template.confirmInsert')}
           </Button>
         </>
@@ -108,7 +118,7 @@ export function PromptTemplateDialog({
               <label key={variable.name} htmlFor={inputId} className={styles.field}>
                 <span className={styles.fieldHead}>
                   <span className={styles.fieldLabel}>{variable.name}</span>
-                  <span className={styles.fieldMeta}>
+                  <span className={styles.fieldMeta} title={variable.defaultValue}>
                     {variable.hasDefault
                       ? t('prompts.template.defaultTag', { value: variable.defaultValue || t('prompts.template.emptyDefault') })
                       : t('prompts.template.requiredOptional')}
@@ -122,6 +132,9 @@ export function PromptTemplateDialog({
                   data-template-var={variable.name}
                   value={values[variable.name] ?? ''}
                   placeholder={variable.hasDefault ? variable.defaultValue : t('prompts.template.inputPlaceholder', { name: variable.name })}
+                  onCompositionStart={ime.onCompositionStart}
+                  onCompositionEnd={ime.onCompositionEnd}
+                  onBlur={ime.reset}
                   onKeyDown={handleInputKeyDown}
                   onChange={(event) => {
                     const next = event.currentTarget.value;
@@ -133,10 +146,10 @@ export function PromptTemplateDialog({
           })}
         </div>
 
-        {plainSecretCount > 0 && (
+        {preview.count > 0 && (
           <p className={styles.warning} role="alert" data-template-plain-secret-warning="">
             <Icon name="alert" size={14} />
-            <span>{t('prompts.template.plainSecretsWarning', { count: plainSecretCount })}</span>
+            <span>{t('prompts.template.plainSecretsWarning', { count: preview.count })}</span>
           </p>
         )}
 
@@ -147,15 +160,19 @@ export function PromptTemplateDialog({
           </p>
         )}
 
-        <div className={styles.previewBlock}>
+        {rendered === null ? (
+          <p className={styles.warning} role="alert" data-template-too-large="">
+            {t('prompts.template.expansionTooLarge', { limit: TEMPLATE_BODY_BYTES })}
+          </p>
+        ) : <div className={styles.previewBlock}>
           <div className={styles.previewHead}>
             <span>{t('prompts.template.previewTitle')}</span>
             <span>{t('prompts.chars', { count: rendered.length })}</span>
           </div>
           <pre className={styles.previewBody} data-template-preview="">
-            {rendered}
+            {preview.text}
           </pre>
-        </div>
+        </div>}
       </form>
     </GuideDialog>
   );

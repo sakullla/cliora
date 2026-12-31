@@ -30,11 +30,19 @@ globalThis.__clioraUsageI18n = {
 };
 const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts', root), 'utf8')
   .replace("import i18n from '../../i18n';", 'const i18n = globalThis.__clioraUsageI18n;');
-const { quotaPreview, quotaShortLabels, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } = await moduleFrom(displaySource, 'usageDisplay.ts');
+const { quotaReadingStale, quotaPreview, quotaShortLabels, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } = await moduleFrom(displaySource, 'usageDisplay.ts');
 const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
 
 test('quota summaries retain small balances and surface expired or unavailable limits', () => {
   const now = Date.parse('2026-03-01T12:00:00Z');
+  const query = { config: { refreshIntervalSeconds: 300 } };
+  const cache = { success: { measuredAt: '2026-03-01T11:00:00Z' } };
+  assert.equal(quotaReadingStale(query, cache, now), false);
+  assert.equal(quotaReadingStale(query, cache, now + 1000), true);
+  assert.equal(quotaReadingStale(query, { success: {} }, now), true);
+  assert.equal(quotaReadingStale({ config: { refreshIntervalSeconds: 3600 } }, cache, now + 1000), false);
+  assert.equal(usagePercent({}), null);
+  assert.equal(usagePercent({ sourcePercent: Number.NaN, remaining: 15, total: 100 }), 85);
   const expired = { ...metric, unlimited: true, expiresAt: new Date(now).toISOString() };
   assert.equal(usageLevel(expired, now), 'expired');
   assert.equal(usageLevel(expired, now - 1), 'normal');

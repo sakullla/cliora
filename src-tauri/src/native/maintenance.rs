@@ -534,6 +534,10 @@ mod tests {
         std::fs::create_dir_all(package.join("bin")).unwrap();
         std::fs::create_dir_all(&optional).unwrap();
         std::fs::create_dir_all(&prefix).unwrap();
+        // npm 12 checks the Unix global library directory before the first
+        // install. The isolated fixture starts with an otherwise empty prefix.
+        #[cfg(unix)]
+        std::fs::create_dir_all(prefix.join("lib")).unwrap();
         std::fs::write(optional.join("package.json"), r#"{"name":"cliora-fixture-native","version":"1.0.0"}"#).unwrap();
         std::fs::write(package.join("package.json"), serde_json::json!({
             "name": "cliora-install-fixture", "version": "1.0.0",
@@ -576,6 +580,9 @@ mod tests {
         let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', if cfg!(windows) { "''" } else { "'\\''" }));
         let script = crate::adapters::CODEX.npm_install_command().unwrap().replace("@openai/codex@latest", &target).replace("--allow-scripts=@openai/codex", &format!("--allow-scripts={target}"));
         let mut command = shell(&format!("{script} --prefix {}", quote(&prefix)), temp.path());
+        // npm 12 rejects URL roots by default. Only this test process
+        // installs the synthetic root package from its loopback server.
+        command.env("npm_config_allow_remote", "root");
         command.env("npm_config_ignore_scripts", "true").env("npm_config_omit", "optional").env("npm_config_strict_allow_scripts", "true");
         run(command, &cancelled, Duration::from_secs(60), &|log| eprintln!("{log}")).unwrap();
         let bin = prefix.join(if cfg!(windows) { "cliora-fixture.cmd" } else { "bin/cliora-fixture" });

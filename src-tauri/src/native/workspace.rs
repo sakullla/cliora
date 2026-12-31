@@ -2185,19 +2185,26 @@ pub fn resolve_saved_profile_connection(
     db: &Database,
     profile: &RegisteredProfile,
 ) -> Option<Connection> {
-    registry.get(&profile.tool)?;
-    if matches!(
-        profile.authentication,
-        profile::ProfileAuthentication::OAuth { .. }
-            | profile::ProfileAuthentication::RebindRequired
-    ) {
-        return None;
-    }
     let common = if profile.inherit_common {
-        profile::get_registered_common(db, &profile.tool).ok().flatten()
+        profile::get_registered_common(db, &profile.tool).ok()?
     } else {
         None
     };
+    saved_profile_connection(registry, profile, common.as_ref())
+}
+
+fn saved_profile_connection(
+    registry: &Registry,
+    profile: &RegisteredProfile,
+    common: Option<&RegisteredCommon>,
+) -> Option<Connection> {
+    registry.get(&profile.tool)?;
+    if matches!(profile.authentication,
+        profile::ProfileAuthentication::OAuth { .. } | profile::ProfileAuthentication::RebindRequired)
+    {
+        return None;
+    }
+    let common = if profile.inherit_common { common.cloned() } else { None };
     let original_connection = profile.connection.clone();
     let mut source = profile.clone();
     let _ = configuration::normalize_legacy(registry, &mut source, Scope::Global, None);
@@ -2266,8 +2273,14 @@ where
     }
     let mut profiles = profile::list_registered_profiles(db, tool_id)?;
     if let Some(filter_ids) = profile_ids {
-        profiles.retain(|item| filter_ids.iter().any(|id| id == &item.id));
+        let wanted = filter_ids.iter().collect::<std::collections::HashSet<_>>();
+        profiles.retain(|item| wanted.contains(&item.id));
     }
+    let common = if !cancelled() && profiles.iter().any(|item| item.inherit_common) {
+        profile::get_registered_common(db, tool_id)?
+    } else {
+        None
+    };
     let mut items = Vec::new();
     let mut results_by_id = BTreeMap::new();
     let checked_at = std::time::SystemTime::now()
@@ -2275,7 +2288,13 @@ where
         .unwrap_or_default()
         .as_secs();
     for item in &profiles {
-        match resolve_saved_profile_connection(registry, db, item) {
+        if cancelled() {
+            results_by_id.insert(item.id.clone(), super::models::BatchConnectionCheckResult::cancelled(
+                &item.id, &item.tool, checked_at,
+            ));
+            continue;
+        }
+        match saved_profile_connection(registry, item, common.as_ref()) {
             Some(connection) => {
                 items.push(super::models::BatchConnectionCheckItem {
                     id: item.id.clone(),

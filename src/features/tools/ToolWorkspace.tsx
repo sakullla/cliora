@@ -1,3 +1,4 @@
+import { useProfileChecks } from './useProfileChecks';
 import { ToolHealth, toolNeedsAttention } from './ToolHealth';
 import { useRemoteReads, RemoteReadStatus, RemoteReadVisibility } from '../../lib/remoteReads';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
@@ -9,7 +10,7 @@ import { BoundedCache } from '../../lib/boundedCache';
 import { configurationApplicationState, configurationLiveState, configurationRowState, type ConfigurationLiveState, type ConfigurationNativeFileState } from '../../lib/configurationDraft';
 import { confirmAction } from '../../lib/confirm';
 import { searchShortcutHint } from '../../lib/shortcut';
-import { preferredYoloAvailable, type AdapterDescriptor, type BatchConnectionCheckResult, type RegisteredProfile, type RegisteredToolWorkspace, type RegisteredToolContext, type Scope, type ApplyComparison, type MaintenanceProgress, type ToolProbe } from '../../types/native';
+import { preferredYoloAvailable, type AdapterDescriptor, type RegisteredProfile, type RegisteredToolWorkspace, type RegisteredToolContext, type Scope, type ApplyComparison, type MaintenanceProgress, type ToolProbe } from '../../types/native';
 import type { ConfigurationDraft, ConfigurationSaveResult, ConfigurationSubject } from '../../types/configuration';
 import type { AccountImpactScope } from '../../types/accounts';
 import type { Project, TrayRepairTarget } from '../../types/launch';
@@ -210,16 +211,6 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   // Quota settings live in the row menu: which query of which configuration, or a new one.
   const [quotaEdit, setQuotaEdit] = useState<{ profileId: string; query: string } | null>(null);
   const [accountUsageQuery, setAccountUsageQuery] = useState<UsageQuery | null>(null);
-  type ProfileSpeedState = {
-    state: 'running' | 'passed' | 'partial' | 'failed' | 'cancelled';
-    latencyMs?: number | null;
-    httpStatus?: number | null;
-    message?: string;
-    checkedAt?: number;
-  };
-  const [speedChecks, setSpeedChecks] = useState<Record<string, ProfileSpeedState>>({});
-  const [batchSpeedId, setBatchSpeedId] = useState<string | null>(null);
-  const batchSpeedRef = useRef<string | null>(null);
   const [launching, setLaunching] = useState(false);
   const launchEnv = useSessionEnvMenu(JSON.stringify([remoteTargetId, remoteReads.identity, toolId, scope, projectPath]));
   const quota = useUsageQuota(active && remoteTargetId === 'local' && (resource === 'config' || resource === 'accounts'));
@@ -273,14 +264,9 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       memory: !!management?.memory || !!management?.memoryReason }
     : { config: true, accounts: management?.accounts ?? true, mcp: management?.mcp ?? true, skills: management?.skills ?? true, agents: management?.agents ?? true, plugins: (management?.plugins ?? true) && (scope === 'global' || (management?.projectPlugins ?? true)), memory: !!management?.memory || !!management?.memoryReason };
   useEffect(() => { alive.current = true; return () => { alive.current = false; loadSequence.current++; }; }, []);
-  useEffect(() => {
-    if (batchSpeedRef.current) {
-      void native.cancelBatchConnectionCheck(batchSpeedRef.current).catch(() => {});
-      batchSpeedRef.current = null;
-      setBatchSpeedId(null);
-    }
-    setSpeedChecks({});
-  }, [toolId, remoteTargetId]);
+  const { speedChecks, batchSpeedId, runSpeedChecks, cancelSpeedChecks } = useProfileChecks(
+    toolId, context, !isRemote && active ? workspace : null,
+  );
   useEffect(() => {
     const onSwitched = (event: Event) => {
       const detail = (event as CustomEvent<{ toolId?: string }>).detail;
@@ -291,69 +277,6 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     return () => window.removeEventListener('cliora:profile-switched', onSwitched);
   }, [toolId, scope, projectPath, isRemote]);
 
-  async function runSpeedChecks(profileIds: string[] | null) {
-    if (isRemote || !nativeAvailable || !workspace) return;
-    if (batchSpeedRef.current) {
-      void native.cancelBatchConnectionCheck(batchSpeedRef.current).catch(() => {});
-    }
-    const ids = profileIds ?? workspace.profiles.map(item => item.id);
-    if (!ids.length) return;
-    const id = `speed-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    batchSpeedRef.current = id;
-    setBatchSpeedId(id);
-    setSpeedChecks(current => {
-      const next = { ...current };
-      for (const profileId of ids) next[profileId] = { state: 'running' };
-      return next;
-    });
-    try {
-      const results: BatchConnectionCheckResult[] = await native.batchCheckRegisteredConnections(toolId, profileIds, id);
-      if (!alive.current || batchSpeedRef.current !== id) return;
-      setSpeedChecks(current => {
-        const next = { ...current };
-        for (const item of results) {
-          if (item.cancelled) {
-            next[item.id] = { state: 'cancelled', checkedAt: item.checkedAt, message: t('tools.speed.cancelled') };
-          } else {
-            const step = item.check.connectivity;
-            next[item.id] = {
-              state: step.state === 'passed' ? 'passed' : step.state === 'partial' ? 'partial' : 'failed',
-              latencyMs: step.latencyMs ?? null,
-              httpStatus: step.httpStatus ?? null,
-              message: step.message,
-              checkedAt: item.checkedAt,
-            };
-          }
-        }
-        return next;
-      });
-      if (profileIds === null) {
-        const cancelledAny = results.some(item => item.cancelled);
-        setNotice(cancelledAny ? t('tools.speed.batchCancelled') : t('tools.speed.batchDone', { count: results.length }));
-      }
-    } catch (failure) {
-      if (!alive.current || batchSpeedRef.current !== id) return;
-      setSpeedChecks(current => {
-        const next = { ...current };
-        for (const profileId of ids) {
-          if (next[profileId]?.state === 'running') next[profileId] = { state: 'failed', message: errorText(failure) };
-        }
-        return next;
-      });
-      setError(t('tools.speed.batchFailed', { detail: errorText(failure) }));
-    } finally {
-      if (batchSpeedRef.current === id) {
-        batchSpeedRef.current = null;
-        if (alive.current) setBatchSpeedId(null);
-      }
-    }
-  }
-
-  function cancelSpeedChecks() {
-    const id = batchSpeedRef.current;
-    if (!id) return;
-    void native.cancelBatchConnectionCheck(id).catch(() => {});
-  }
   useLayoutEffect(() => { onDirtyChange?.(allDirty); }, [allDirty, onDirtyChange]);
   // Report the CLI actually shown (first mount, open sequence, tray repair) so the sidebar follows it.
   useLayoutEffect(() => {
@@ -1193,17 +1116,18 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
                       : speed.state === 'passed'
                         ? 'success'
                         : 'neutral';
-                const text = speed.state === 'running'
-                  ? t('tools.speed.testing')
-                  : speed.state === 'cancelled'
-                    ? t('tools.speed.cancelled')
-                    : speed.state === 'failed'
-                      ? t('tools.speed.failed')
-                      : latency !== null
-                        ? t('tools.speed.ms', { ms: latency })
-                        : speed.state === 'partial'
-                          ? t('tools.speed.partial')
-                          : t('tools.speed.ok');
+                const text = (() => {
+                  switch (speed.state) {
+                    case 'running': return t('tools.speed.testing');
+                    case 'cancelled': return t('tools.speed.cancelled');
+                    case 'skipped': return t('tools.speed.skipped');
+                    case 'missing': return t('tools.speed.missing');
+                    case 'failed': return t('tools.speed.failed');
+                    default: return latency !== null
+                      ? t('tools.speed.ms', { ms: latency })
+                      : speed.state === 'partial' ? t('tools.speed.partial') : t('tools.speed.ok');
+                  }
+                })();
                 const checkedTime = speed.checkedAt
                   ? t('tools.speed.checkedAt', { time: new Date(speed.checkedAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) })
                   : '';
@@ -1227,7 +1151,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
           {/* The room of every wording is kept, so neither the quota nor a second click in the same spot depends on the state. */}
           {[t('tools.workspace.use'), t('tools.workspace.useNew'), t('tools.workspace.liveReapply'), t('tools.workspace.applying')].map((label, index) => <span key={index} className={styles.rowUseSpace} data-label={label} aria-hidden="true" />)}
           {state !== 'active' && <Button size="sm" variant={reapply ? 'secondary' : 'ghost'} className={styles.rowUse} data-needed={reapply || applying === profile.id || undefined} aria-disabled={blocked || undefined} title={applyBlocks || undefined} aria-describedby={applyBlocks ? 'tools-apply-blocked' : undefined} onClick={() => requestApply(profile)}>{applying === profile.id ? t('tools.workspace.applying') : reapply ? t('tools.workspace.liveReapply') : same ? t('tools.workspace.useNew') : t('tools.workspace.use')}</Button>}
-        </span><RowMenu label={t('tools.workspace.rowMenu', { name: profile.name })}>{state !== 'active' && <button role="menuitem" aria-disabled={blocked || undefined} title={applyBlocks || undefined} onClick={() => requestApply(profile)}><Icon name="check" size={14} /><span>{reapply ? t('tools.workspace.liveReapply') : same ? t('tools.workspace.useNew') : t('tools.workspace.use')}</span></button>}<button role="menuitem" onClick={open}><Icon name="pencil" size={14} /><span>{t('tools.workspace.editConfig')}</span></button>{!isRemote && <button role="menuitem" disabled={speedChecks[profile.id]?.state === 'running'} onClick={() => void runSpeedChecks([profile.id])}><Icon name="plug" size={14} /><span>{t('tools.speed.testSingle')}</span></button>}<button role="menuitem" onClick={() => void duplicate(profile)}><Icon name="copy" size={14} /><span>{t('tools.workspace.duplicateConfig')}</span></button>{!isRemote && <>
+        </span><RowMenu label={t('tools.workspace.rowMenu', { name: profile.name })}>{state !== 'active' && <button role="menuitem" aria-disabled={blocked || undefined} title={applyBlocks || undefined} onClick={() => requestApply(profile)}><Icon name="check" size={14} /><span>{reapply ? t('tools.workspace.liveReapply') : same ? t('tools.workspace.useNew') : t('tools.workspace.use')}</span></button>}<button role="menuitem" onClick={open}><Icon name="pencil" size={14} /><span>{t('tools.workspace.editConfig')}</span></button>{!isRemote && <button role="menuitem" disabled={!!batchSpeedId} onClick={() => void runSpeedChecks([profile.id])}><Icon name="plug" size={14} /><span>{t('tools.speed.testSingle')}</span></button>}<button role="menuitem" onClick={() => void duplicate(profile)}><Icon name="copy" size={14} /><span>{t('tools.workspace.duplicateConfig')}</span></button>{!isRemote && <>
           {queries.filter(query => query.config.enabled).map(query => <QuotaRefreshAction key={`refresh:${query.id}`} state={quota} query={query} menu={queries.length > 1 ? 'named' : 'single'} />)}
           {queries.map(query => <button key={query.id} role="menuitem" onClick={() => setQuotaEdit({ profileId: profile.id, query: query.id })}><Icon name="settings" size={14} /><span>{queries.length > 1 ? t('tools.quota.settingsOf', { label: queryLabel(query) }) : t('tools.quota.settings')}</span></button>)}<button role="menuitem" onClick={() => setQuotaEdit({ profileId: profile.id, query: 'new' })}><Icon name="plus" size={14} /><span>{t('tools.workspace.addQuota')}</span></button></>}<button role="menuitem" data-danger="true" disabled={busy || !!applying} onClick={() => void remove(profile)}><Icon name="trash" size={14} /><span>{t('tools.workspace.deleteConfig')}</span></button></RowMenu></span>
       </div>
@@ -1403,7 +1327,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
                 : <Button variant="ghost" size="sm" icon={<Icon name="plug" size={14} />} onClick={() => void runSpeedChecks(null)}>{t('tools.speed.testAll')}</Button>}
             </div>
           )}
-          <QuotaOverview quota={quota} tools={managedTools} collapsible expandSignal={quotaFocusSignal} onSelectTool={pick} />
+          <QuotaOverview active={quota.active} quota={quota} tools={managedTools} collapsible expandSignal={quotaFocusSignal} onSelectTool={pick} />
         </div>
       )}
       <GuideDialog wide suspended={!active} open={!!frame} title={frame?.title ?? t('tools.workspace.frameFallback')} hint={t(frame?.subject === 'current' ? 'tools.workspace.frameCurrentHint' : 'tools.workspace.frameHint', { tool: descriptor.name, scope: scope === 'global' ? t('tools.apply.global') : projectPath })} onClose={() => void closeFrame()}>{frame && updateBlocks && <div id="tools-editor-waits" className={styles.feedback}><StatusBanner tone="warning">{t(frame.subject === 'current' ? 'tools.workspace.updateBlocksCurrent' : 'tools.workspace.updateBlocksEditor', { headline })}</StatusBanner></div>}{frame && !workspace && <p role="status">{t('tools.workspace.frameLoading')}</p>}{frame && workspace && <Suspense fallback={<SkeletonRows count={3} />}><ConfigurationWorkspaceEditor key={frame.key} toolId={toolId} subject={frame.subject} profile={frame.profile} scope={scope} projectPath={projectPath} remoteTargetId={isRemote ? remoteTargetId : null} workspace={workspace} accounts={accounts} onClose={() => void closeFrame()} onDirtyChange={value => { if (value) epoch.current++; setDirty(value); }} onDraftChange={changed} onStored={stored} onDone={(result, used) => { setFrame(null); setDirty(false); setNotice(result.application ? t('tools.workspace.doneUpdated') : used ? t('tools.workspace.doneSavedUsed') : t('tools.workspace.doneSaved')); void reload(toolId, scope, projectPath, true).then(() => restoreListScroll()); }} /></Suspense>}</GuideDialog>

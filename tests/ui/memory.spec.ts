@@ -139,6 +139,7 @@ async function install(page: Page, options: { catalog?: 'none' | 'session' | 'me
           state.calls.push({ command, args });
           if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ids, theme: 'system', tool_icons: {} }, tools: registered.map(item => ({ id: item.id, name: item.name })) };
           if (command === 'list_cli_adapters') return { registered, managedIds: ids, preservedUnknown: [] };
+          if (command === 'scan_installed_tools_fast') return [];
           if (command === 'list_projects') return [];
           if (command === 'get_launch_settings') return { selected: 'auto', terminals: [{ id: 'auto', label: '系统默认', available: true }], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_registered_tool_workspace' || command === 'get_registered_tool_context') return workspace();
@@ -417,3 +418,56 @@ test('create picks a destination and states the write location', async ({ page }
   expect(deltaSaved?.args.request?.target).not.toHaveProperty('storeDirectory');
 });
 
+
+test('cross-CLI search reuses the current store and copying rechecks the exact destination after a second change', async ({ page }) => {
+  await install(page);
+  await openMemory(page);
+  const alphaReads = async () => (await memoryCalls(page)).filter(call => call.command === 'list_all_memories' && call.args.toolId === 'alpha').length;
+  const before = await alphaReads();
+  await page.getByRole('radio', { name: '全部 CLI' }).click();
+  const search = page.getByLabel('搜索记忆', { exact: true });
+  await search.fill('from-');
+  await expect(entryButton(page, 'beta-note')).toBeVisible();
+  await expect(entryButton(page, 'a-note')).toBeVisible();
+  expect(await alphaReads()).toBe(before);
+  await entryButton(page, 'beta-note').click();
+  await expect(reader(page).getByRole('region', { name: '记忆正文' })).toContainText('from-beta');
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    let revision = 1;
+    const writes: unknown[] = [];
+    Object.assign(window, { copyWrites: writes });
+    api.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'read_memory' && args.missingOk) {
+        if (revision++ === 1) throw new Error('目标文件无法读取');
+        return { id: args.id, text: revision === 3 ? 'first target' : 'second target' };
+      }
+      if (cmd === 'save_memory') {
+        writes.push(args.request);
+        if (writes.length === 1) throw new Error('记忆已被外部修改，请重新核对差异后重试');
+        return { id: args.request.id, text: args.request.text, fingerprint: 'written' };
+      }
+      return invoke(cmd, args);
+    };
+  });
+  const writes = () => page.evaluate(() => (window as any).copyWrites);
+  await page.locator('[data-memory-copy-cli]').click();
+  const copy = page.locator('[data-memory-copy-dialog]');
+  const submit = copy.getByRole('button', { name: '复制写入' });
+  await expect(copy).toContainText('Gamma');
+  await submit.click();
+  await expect(copy.getByRole('alert')).toContainText('目标文件无法读取');
+  expect(await writes()).toEqual([]);
+  await submit.click();
+  await expect(copy).toContainText('first target');
+  expect(await writes()).toEqual([]);
+  await copy.getByRole('button', { name: '确认覆盖目标记忆' }).click();
+  await expect(copy).toContainText('second target');
+  await copy.getByRole('button', { name: '确认覆盖目标记忆' }).click();
+  await expect(copy).toHaveCount(0);
+  expect(await writes()).toMatchObject(['first target', 'second target'].map(baseline => ({
+    id: 'beta-note', baseline, expectedExists: true, confirmExternal: true,
+    copySource: { id: 'beta-note', target: { toolId: 'beta' } }, target: { toolId: 'alpha' }, text: 'from-beta',
+  })));
+});

@@ -315,3 +315,55 @@ test('the tool list keeps the profile and its dropdown legible next to the launc
   await expect(page.getByRole('tab', { name: 'Configuration', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(await launches(page)).toEqual([]);
 });
+
+test('onboarding shares a pending scan with settings, offers retry and respects a deselection on rescan', async ({ page }) => {
+  await page.addInitScript(installHomeFixtures as (options: unknown) => void, {
+    tools: [], data: { projects: [], workspaces: [], live: [], recent: [] },
+  });
+  await page.addInitScript(() => {
+    const host = window as any;
+    const { invoke } = host.__TAURI_INTERNALS__;
+    const registered = ['codex', 'claude_code'].map(id => ({ id, name: id, interfaceFormats: [], launchForm: 'terminal' }));
+    const catalog = { registered, managedIds: [], preservedUnknown: [] };
+    host.scans = 0;
+    host.enabled = [];
+    host.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'list_cli_adapters') return structuredClone(catalog);
+      if (command === 'set_registered_managed_tools') {
+        host.enabled.push(args.managedIds);
+        catalog.managedIds = args.managedIds;
+        return structuredClone(catalog);
+      }
+      if (command === 'scan_installed_tools_fast') {
+        host.scans++;
+        if (host.scans === 1) return new Promise((_, reject) => { host.failScan = () => reject({ message: 'unavailable' }); });
+        return registered.map(tool => ({ toolId: tool.id, name: tool.name, installed: true, managed: false, version: 'v1.2.3', capabilities: { acp: true } }));
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.goto('/');
+  await page.locator('[data-setup-cli]').getByRole('button', { name: '去首页' }).click();
+  const guide = page.getByRole('region', { name: '首次使用引导' });
+  await expect(guide.getByText(/正在探测本机/)).toBeVisible();
+  await guide.getByRole('button', { name: '选择 CLI' }).click();
+  const settings = page.getByRole('dialog', { name: '设置' });
+  await expect(settings.locator('#settings-managed')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).scans)).toBe(1);
+  await page.evaluate(() => (window as any).failScan());
+  await expect(settings.getByText(/本机 CLI 探测失败/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(guide.getByText(/本机 CLI 探测失败/)).toBeVisible();
+  await expect(guide.getByText(/未自动检测到/)).toHaveCount(0);
+  const rescan = guide.getByRole('button', { name: '重新探测' });
+  await rescan.click();
+  const first = guide.locator('[data-scan-tool="codex"]');
+  await expect(first).toContainText('v1.2.3');
+  await first.getByRole('checkbox').uncheck();
+  await rescan.click();
+  await expect(rescan).toBeEnabled();
+  await expect(first.getByRole('checkbox')).not.toBeChecked();
+  await guide.getByRole('button', { name: '一键启用所选 (1)' }).click();
+  await expect(guide.getByText('已启用 1 款 CLI 工具')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).enabled)).toEqual([['claude_code']]);
+});

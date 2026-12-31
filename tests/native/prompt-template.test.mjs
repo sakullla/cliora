@@ -6,9 +6,21 @@ import {
   initialTemplateValues,
   isReservedTemplateVariable,
   parsePromptTemplateVariables,
+  preparePromptTemplate,
   renderPromptTemplate,
 } from '../../src/features/prompts/promptTemplate.ts';
 import { maskPlainSecrets } from '../../src/features/prompts/plainSecrets.ts';
+
+test('ordinary names cannot collide with object properties and large repeated values are checked before expansion', () => {
+  const prepared = preparePromptTemplate('{{__proto__:alpha}} {{constructor:beta}} {{toString:gamma}}');
+  const values = initialTemplateValues(prepared.variables);
+  assert.deepEqual(Object.keys(values), ['__proto__', 'constructor', 'toString']);
+  assert.equal(prepared.preview(values), 'alpha beta gamma');
+  const many = preparePromptTemplate('{{repo}}'.repeat(1000));
+  assert.equal(many.preview({ repo: '库'.repeat(334) }), null);
+  assert.equal(many.preview({ repo: '库'.repeat(333) }).length, 333000);
+  assert.equal(many.preview({ repo: 'ok' }), 'ok'.repeat(1000));
+});
 
 test('parsePromptTemplateVariables parses {{var}} and {{var:default}} including Chinese, digits, underscore and hyphen', () => {
   const body = '请检查 {{模块名:auth}} 在 {{env_v2-name}} 下的变更，服务地址 {{endpoint:https://api.example.com:8443/v1}}，并复用 {{模块名}}。';

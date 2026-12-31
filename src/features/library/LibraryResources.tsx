@@ -25,7 +25,7 @@ import type { NativeSkillEntry, SkillImportPreview, SkillInstallation, SkillPack
 import type { LibrarySkillSpotlight } from './LibraryPage';
 import { SkillDistribution } from './SkillDistribution';
 import { SkillManifestView, isSkillManifest } from '../tools/SkillManifestView';
-import { SkillRemoteDialog, SkillUpdateConfirmDialog } from '../tools/SkillRemoteDialog';
+import { hasSkillUpstream, SkillRemoteDialog, SkillUpdateConfirmDialog } from '../tools/SkillRemoteDialog';
 import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
 
@@ -495,21 +495,29 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   }
 
   async function checkAllUpdates() {
-    if (remoteTargetId || checkingUpdates) return;
+    if (remoteTargetId || checkingUpdates || checkingSingleId) return;
     setCheckingUpdates(true);
     setError('');
     try {
       const checks = await native.checkAllSkillUpdates();
       const map: Record<string, SkillUpdateCheck> = {};
       for (const check of checks) map[check.packageId] = check;
-      setUpdateChecks((current) => ({ ...current, ...map }));
-      const available = checks.filter((check) => check.status === 'update_available' && check.preview);
-      if (available.length > 0) {
+      setUpdateChecks(map);
+      const available = checks.filter(check => check.status === 'update_available');
+      const failed = checks.filter(check => check.status === 'error' || check.status === 'unsupported_source');
+      if (failed.length) {
+        setError(t('tools.skillRemote.checkFailures', {
+          count: failed.length, name: failed[0].name, detail: failed[0].error || t('tools.workspace.operationFailed'),
+        }));
+      } else if (available.length) {
         setNotice(t('tools.skillRemote.updatesFound', { count: available.length }));
-        setActiveUpdate(available[0]);
-      } else {
+      } else if (checks.length > 0) {
         setNotice(t('tools.skillRemote.allUpToDate'));
+      } else {
+        setNotice(t('tools.skillRemote.unsupportedSource'));
       }
+      const first = available.find(check => check.preview);
+      if (first && !failed.length) setActiveUpdate(first);
     } catch (err) {
       setError(t('tools.skillRemote.updateCheckError', { detail: failure(err) }));
     } finally {
@@ -519,7 +527,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
 
   const editButton = (item: SkillPackage, variant: 'ghost' | 'secondary') => <Button variant={variant} size="sm" disabled={editLocked} title={editReason} icon={variant === 'secondary' ? <Icon name="pencil" size={14} /> : undefined} onClick={() => openSkill(item)}>{t('tools.workspace.edit')}</Button>;
   const menuOf = (item: SkillPackage, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>
-    {!remoteTargetId && item.upstreamRepo && <button type="button" role="menuitem" disabled={busy || !!checkingSingleId || checkingUpdates} onClick={() => void checkSingleUpdate(item)}><Icon name="refresh" size={14} /><span>{t('tools.skillRemote.checkUpdate')}</span></button>}
+    {!remoteTargetId && hasSkillUpstream(item) && <button type="button" role="menuitem" disabled={busy || !!checkingSingleId || checkingUpdates} onClick={() => void checkSingleUpdate(item)}><Icon name="refresh" size={14} /><span>{t('tools.skillRemote.checkUpdate')}</span></button>}
     {inList && <button type="button" role="menuitem" disabled={editLocked} title={editReason} onClick={() => openSkill(item)}><Icon name="pencil" size={14} /><span>{t('tools.workspace.edit')}</span></button>}
     <button type="button" role="menuitem" data-danger="true" disabled={busy || !packageWritable(item)} onClick={() => void removePackage(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button>
   </RowMenu>;
@@ -553,8 +561,8 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
             <Button size="sm" variant="ghost" disabled={busy} icon={<Icon name="globe" size={14} />} onClick={() => setRemoteImportOpen(true)}>
               {t('tools.skillRemote.openButton')}
             </Button>
-            {packages.some((item) => !!item.upstreamRepo) && (
-              <Button size="sm" variant="ghost" loading={checkingUpdates} disabled={busy || checkingUpdates} icon={<Icon name="refresh" size={14} />} onClick={() => void checkAllUpdates()}>
+            {packages.some(hasSkillUpstream) && (
+              <Button size="sm" variant="ghost" loading={checkingUpdates} disabled={busy || checkingUpdates || !!checkingSingleId} icon={<Icon name="refresh" size={14} />} onClick={() => void checkAllUpdates()}>
                 {checkingUpdates ? t('tools.skillRemote.checkingUpdate') : t('tools.skillRemote.checkAllUpdates')}
               </Button>
             )}
@@ -568,7 +576,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
           {(current.issues?.length ?? 0) > 0 && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
         </>}
         actions={<>
-          {!remoteTargetId && current.upstreamRepo && (
+          {!remoteTargetId && hasSkillUpstream(current) && (
             <Button
               size="sm"
               variant="ghost"
@@ -577,7 +585,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
               icon={<Icon name="refresh" size={14} />}
               onClick={() => {
                 const known = updateChecks[current.id];
-                if (known?.status === 'update_available' && known.preview) setActiveUpdate(known);
+                if (known?.status === 'update_available' && known.currentDigest === current.digest && known.preview) setActiveUpdate(known);
                 else void checkSingleUpdate(current);
               }}
             >

@@ -79,7 +79,7 @@ function formatCostCell(cost: number | null | undefined): string {
  */
 function guardSpreadsheetFormula(text: string): string {
   if (!text) return '';
-  if (/^[=+\-@\t\r]/.test(text)) {
+  if (/^\s*[=+\-@\t\r\n]/.test(text)) {
     return `'${text}`;
   }
   return text;
@@ -89,7 +89,7 @@ function csvCell(value: string | number | boolean | null | undefined, untrustedT
   if (value === null || value === undefined) return '';
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
-  const safe = untrustedText ? guardSpreadsheetFormula(value) : value;
+  const safe = untrustedText ? guardSpreadsheetFormula(sanitizeText(value)) : value;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replaceAll('"', '""')}"`;
   }
@@ -133,7 +133,7 @@ export function buildUsageJsonExport(report: UsageReport, ctx: UsageExportContex
         toolName: ctx.filters.toolId ? resolveToolName(ctx.filters.toolId, ctx.toolNames) : null,
         model: ctx.filters.model ?? null,
         projectId: ctx.filters.projectId ?? null,
-        search: ctx.filters.search ? sanitizeText(ctx.filters.search) : null,
+        search: ctx.filters.search || null,
         favoriteOnly: Boolean(ctx.filters.favoriteOnly),
       }
     : null;
@@ -144,8 +144,8 @@ export function buildUsageJsonExport(report: UsageReport, ctx: UsageExportContex
       kind === 'tool'
         ? resolveToolName(group.toolId ?? group.label, ctx.toolNames)
         : kind === 'project'
-          ? sanitizeText(resolveProjectName(group.projectId, group.label, ctx.projectNames))
-          : sanitizeText(group.label),
+          ? resolveProjectName(group.projectId, group.label, ctx.projectNames)
+          : group.label,
     toolId: group.toolId,
     toolName: group.toolId ? resolveToolName(group.toolId, ctx.toolNames) : null,
     model: group.model,
@@ -193,7 +193,7 @@ export function buildUsageJsonExport(report: UsageReport, ctx: UsageExportContex
       id: session.id,
       toolId: session.toolId,
       toolName: resolveToolName(session.toolId, ctx.toolNames),
-      title: sanitizeText(session.title),
+      title: session.title,
       model: session.model,
       updatedAt: isoOrNull(session.updatedAt),
       ...serializeTotals(session.totals),
@@ -201,7 +201,8 @@ export function buildUsageJsonExport(report: UsageReport, ctx: UsageExportContex
     priceSources: report.priceSources,
   };
 
-  return JSON.stringify(payload, null, 2);
+  // Metadata can come from logs and user-supplied price sources too.
+  return JSON.stringify(payload, (_key, value: unknown) => typeof value === 'string' ? sanitizeText(value) : value, 2);
 }
 
 const CSV_HEADERS = [
@@ -250,7 +251,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
     ctx.filters?.toolId ? `tool=${resolveToolName(ctx.filters.toolId, ctx.toolNames)}` : '',
     ctx.filters?.model ? `model=${ctx.filters.model}` : '',
     ctx.filters?.projectId ? `project=${ctx.filters.projectId}` : '',
-    ctx.filters?.search ? `search=${sanitizeText(ctx.filters.search)}` : '',
+    ctx.filters?.search ? `search=${ctx.filters.search}` : '',
     ctx.filters?.favoriteOnly ? 'favorite=true' : '',
   ]
     .filter(Boolean)
@@ -274,7 +275,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
       { v: '' },
       { v: '' },
       { v: '' },
-      { v: currency },
+      { v: currency, untrusted: true },
       { v: '' },
       { v: true },
       { v: disclaimer },
@@ -299,7 +300,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
       { v: report.totals.total },
       { v: formatRatePercent(exportCacheHitRate(report.totals)) },
       { v: formatCostCell(report.totals.cost) },
-      { v: currency },
+      { v: currency, untrusted: true },
       { v: report.totals.unpricedTokens },
       { v: true },
       { v: report.mixedCurrency ? 'mixed_currency' : '' },
@@ -313,7 +314,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
       csvRow([
         { v: 'timeline' },
         { v: period },
-        { v: report.bucket },
+        { v: report.bucket, untrusted: true },
         { v: '' },
         { v: '' },
         { v: '' },
@@ -326,7 +327,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
         { v: bucket.totals.total },
         { v: formatRatePercent(exportCacheHitRate(bucket.totals)) },
         { v: formatCostCell(bucket.totals.cost) },
-        { v: currency },
+        { v: currency, untrusted: true },
         { v: bucket.totals.unpricedTokens },
         { v: true },
         { v: '' },
@@ -340,7 +341,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
     lines.push(
       csvRow([
         { v: 'by_tool' },
-        { v: group.key },
+        { v: group.key, untrusted: true },
         { v: toolLabel, untrusted: true },
         { v: toolLabel, untrusted: true },
         { v: '' },
@@ -354,7 +355,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
         { v: group.totals.total },
         { v: formatRatePercent(exportCacheHitRate(group.totals)) },
         { v: formatCostCell(group.totals.cost) },
-        { v: currency },
+        { v: currency, untrusted: true },
         { v: group.totals.unpricedTokens },
         { v: true },
         { v: group.priced ? '' : 'unpriced' },
@@ -368,10 +369,10 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
     lines.push(
       csvRow([
         { v: 'by_model' },
-        { v: group.key },
-        { v: sanitizeText(group.label), untrusted: true },
+        { v: group.key, untrusted: true },
+        { v: group.label, untrusted: true },
         { v: toolLabel, untrusted: true },
-        { v: sanitizeText(group.model ?? group.label), untrusted: true },
+        { v: group.model ?? group.label, untrusted: true },
         { v: '' },
         { v: group.totals.sessions },
         { v: group.totals.requests },
@@ -382,7 +383,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
         { v: group.totals.total },
         { v: formatRatePercent(exportCacheHitRate(group.totals)) },
         { v: formatCostCell(group.totals.cost) },
-        { v: currency },
+        { v: currency, untrusted: true },
         { v: group.totals.unpricedTokens },
         { v: true },
         { v: group.priced ? '' : 'unpriced' },
@@ -392,11 +393,11 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
 
   // 6. By project
   for (const group of report.byProject) {
-    const projectLabel = sanitizeText(resolveProjectName(group.projectId, group.label, ctx.projectNames));
+    const projectLabel = resolveProjectName(group.projectId, group.label, ctx.projectNames);
     lines.push(
       csvRow([
         { v: 'by_project' },
-        { v: group.key },
+        { v: group.key, untrusted: true },
         { v: projectLabel, untrusted: true },
         { v: '' },
         { v: '' },
@@ -410,7 +411,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
         { v: group.totals.total },
         { v: formatRatePercent(exportCacheHitRate(group.totals)) },
         { v: formatCostCell(group.totals.cost) },
-        { v: currency },
+        { v: currency, untrusted: true },
         { v: group.totals.unpricedTokens },
         { v: true },
         { v: group.priced ? '' : 'unpriced' },
@@ -424,10 +425,10 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
     lines.push(
       csvRow([
         { v: 'top_session' },
-        { v: session.id },
-        { v: sanitizeText(session.title), untrusted: true },
+        { v: session.id, untrusted: true },
+        { v: session.title, untrusted: true },
         { v: toolLabel, untrusted: true },
-        { v: sanitizeText(session.model ?? ''), untrusted: true },
+        { v: session.model ?? '', untrusted: true },
         { v: '' },
         { v: session.totals.sessions },
         { v: session.totals.requests },
@@ -438,7 +439,7 @@ export function buildUsageCsvExport(report: UsageReport, ctx: UsageExportContext
         { v: session.totals.total },
         { v: formatRatePercent(exportCacheHitRate(session.totals)) },
         { v: formatCostCell(session.totals.cost) },
-        { v: currency },
+        { v: currency, untrusted: true },
         { v: session.totals.unpricedTokens },
         { v: true },
         { v: isoOrNull(session.updatedAt) ?? '' },

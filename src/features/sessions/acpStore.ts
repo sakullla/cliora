@@ -1,3 +1,5 @@
+import { needsSecretReview } from './acp/approvalPolicy.ts';
+import { pendingCards } from './acp/pendingCards.ts';
 import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
 import { acpLivePendingCount, acpPendingAttentionKind, applyAcpEvents, type AcpConversation } from './acpSession.ts';
 import { acpRunPhase, isAskUserItem, pendingRequest, type AcpRunPhase } from './acp/acpView.ts';
@@ -142,6 +144,8 @@ export type AcpInboxRequest = {
   kind: 'approval' | 'question' | 'login';
   actionKind: AcpInboxActionKind;
   id?: string;
+  cardId?: string;
+  turnId?: string;
   label: string;
   /** Compact command/path/argument summary for expandable review before inline approval. */
   summary?: string;
@@ -154,15 +158,6 @@ export type AcpInboxRequest = {
   /** Reason inline approval is disallowed. */
   redlineReason?: AcpInboxRedlineReason;
 };
-
-const SECRET_REDLINE_RE = /cliora[-_]?secret|secret[-_]?(?:read|exec|broker|approve)|read[-_]?secret|prompt[-_]?secret|--cliora-internal-secret/i;
-
-function isPromptSecretRedline(...texts: Array<string | null | undefined>): boolean {
-  for (const text of texts) {
-    if (text && SECRET_REDLINE_RE.test(text)) return true;
-  }
-  return false;
-}
 
 function compactInboxSummary(raw: string | null | undefined, maxLen = 280): string | undefined {
   if (!raw) return undefined;
@@ -184,11 +179,10 @@ export function acpInboxRequests(snapshot?: AcpSessionSnapshot): AcpInboxRequest
     }];
   }
   if (!snapshot.pending.length) return [];
-  const pending = new Set(snapshot.pending);
   const result: AcpInboxRequest[] = [];
-  for (const item of snapshot.timeline ?? []) {
+  for (const item of pendingCards(snapshot)) {
     const id = pendingRequest(item);
-    if (!id || !pending.delete(id)) continue;
+    if (!id) continue;
     if (item.kind === 'elicitation') {
       result.push({
         id,
@@ -202,18 +196,19 @@ export function acpInboxRequests(snapshot?: AcpSessionSnapshot): AcpInboxRequest
       continue;
     }
     if (item.kind === 'access') {
-      const secretRedline = isPromptSecretRedline(item.path, item.detail, item.userPath);
+      const secretRedline = needsSecretReview(item);
+      const complex = item.accessKind === 'write' && !!item.diff;
       const summary = compactInboxSummary(
         [item.accessKind.toUpperCase(), item.path, item.detail].filter(Boolean).join(' · '),
       );
       result.push({
-        id,
+        id, cardId: item.id, turnId: item.turnId,
         kind: 'approval',
         actionKind: 'access',
-        label: item.path,
-        summary,
-        redline: secretRedline,
-        ...(secretRedline ? { redlineReason: 'prompt_secret_redline' as const } : {}),
+        label: secretRedline ? '' : item.path,
+        summary: secretRedline ? undefined : summary,
+        redline: secretRedline || complex,
+        redlineReason: secretRedline ? 'prompt_secret_redline' : complex ? 'ambiguous_options' : undefined,
       });
       continue;
     }
@@ -231,14 +226,7 @@ export function acpInboxRequests(snapshot?: AcpSessionSnapshot): AcpInboxRequest
         continue;
       }
       const locationPaths = (item.locations ?? []).map((loc) => loc.path).join(', ');
-      const secretRedline = isPromptSecretRedline(
-        item.title,
-        item.callId,
-        item.rawInput,
-        item.permission.description,
-        item.permission.subject,
-        locationPaths,
-      );
+      const secretRedline = needsSecretReview(item);
       const allowOpt = secretRedline ? null : findOnceAllowOption(item.permission.options);
       const rejectOpt = secretRedline ? null : findOnceRejectOption(item.permission.options);
       const summaryParts = [
@@ -250,11 +238,11 @@ export function acpInboxRequests(snapshot?: AcpSessionSnapshot): AcpInboxRequest
       const summary = compactInboxSummary(summaryParts.join('\n'));
       const ambiguous = !secretRedline && !allowOpt && !rejectOpt;
       result.push({
-        id,
+        id, cardId: item.id, turnId: item.turnId,
         kind: 'approval',
         actionKind: 'permission',
-        label: item.title,
-        summary,
+        label: secretRedline ? '' : item.title,
+        summary: secretRedline ? undefined : summary,
         allowOptionId: allowOpt?.optionId ?? null,
         rejectOptionId: rejectOpt?.optionId ?? null,
         redline: secretRedline || ambiguous,

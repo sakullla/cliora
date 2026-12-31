@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::OptionalExtension;
@@ -431,6 +432,31 @@ fn check_environment_with_env(
     }
 
     items
+}
+
+/// A slow CLI must not block unrelated checks. The caller participates, so a
+/// single-tool report uses no extra thread. Publish results in registry order.
+fn probe_in_order<T: Sync, R: Send + Sync>(
+    targets: &[T],
+    probe: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    if targets.len() <= 1 {
+        return targets.iter().map(probe).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let results: Vec<_> = targets.iter().map(|_| OnceLock::new()).collect();
+    let run = || loop {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        let Some(item) = targets.get(index) else { break };
+        results[index].get_or_init(|| probe(item));
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..targets.len().min(4) {
+            scope.spawn(run);
+        }
+        run();
+    });
+    results.into_iter().map(|slot| slot.into_inner().expect("probe completed")).collect()
 }
 
 struct ToolCheckContext<'a> {
@@ -1013,13 +1039,14 @@ pub(crate) fn run_doctor_with_env(
         all_accounts: &all_accounts,
     };
 
-    for id in &target_ids {
+    let reports = probe_in_order(&target_ids, |id| {
         let Some(adapter) = registry.get(id) else {
-            continue;
+            return Vec::new();
         };
         let custom_path = choices.get(id).map(PathBuf::as_path);
-        items.extend(check_tool(&ctx, adapter, custom_path));
-    }
+        check_tool(&ctx, adapter, custom_path)
+    });
+    items.extend(reports.into_iter().flatten());
 
     let mut summary = DoctorSummary {
         total: items.len(),
@@ -1108,51 +1135,24 @@ pub fn scan_installed_tools_fast(
             .enumerate()
             .filter_map(|(idx, item)| item.installed.then_some(idx))
             .collect();
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        type ProbedIdentity = (Option<String>, Option<String>);
-        let probed: Vec<Mutex<Option<ProbedIdentity>>> = (0..installed_indices.len())
-            .map(|_| Mutex::new(None))
-            .collect();
-        let workers = installed_indices.len().min(4);
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let next = &next;
-                let probed = &probed;
-                let installed_indices = &installed_indices;
-                let items_ref = &items;
-                let choices_ref = &choices;
-                scope.spawn(move || loop {
-                    let pos = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if pos >= installed_indices.len() {
-                        break;
-                    }
-                    let item = &items_ref[installed_indices[pos]];
-                    let custom = choices_ref.get(&item.tool_id).map(PathBuf::as_path);
-                    let detail = native_adapter::probe_registered_summary_cached(
-                        registry,
-                        &item.tool_id,
-                        custom,
-                        home,
-                        None,
-                        Scope::Global,
-                        false,
-                    )
-                    .ok()
-                    .and_then(|probe| {
-                        let selected = probe
-                            .installations
-                            .into_iter()
-                            .find(|inst| inst.status == "available")?;
-                        Some((selected.version, Some(selected.path)))
-                    });
-                    if let Ok(mut slot) = probed[pos].lock() {
-                        *slot = detail;
-                    }
-                });
-            }
+        let probed = probe_in_order(&installed_indices, |&index| {
+            let item = &items[index];
+            let custom = choices.get(&item.tool_id).map(PathBuf::as_path);
+            let probe = native_adapter::probe_registered_summary_cached(
+                registry,
+                &item.tool_id,
+                custom,
+                home,
+                None,
+                Scope::Global,
+                false,
+            ).ok()?;
+            let selected = probe.installations.into_iter()
+                .find(|installation| installation.status == "available")?;
+            Some((selected.version, Some(selected.path)))
         });
-        for (pos, idx) in installed_indices.into_iter().enumerate() {
-            if let Some((version, path)) = probed[pos].lock().ok().and_then(|mut s| s.take()) {
+        for (idx, identity) in installed_indices.into_iter().zip(probed) {
+            if let Some((version, path)) = identity {
                 items[idx].version = version;
                 items[idx].executable_path = path;
             }
@@ -1167,6 +1167,26 @@ mod tests {
     use super::*;
     use crate::database::Database;
     use tempfile::tempdir;
+
+    #[test]
+    fn slow_probes_are_bounded_and_results_stay_in_registry_order() {
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let targets = (0..21).collect::<Vec<_>>();
+        let barrier = std::sync::Barrier::new(4);
+        let results = probe_in_order(&targets, |&id| {
+            let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(count, Ordering::SeqCst);
+            if id < 4 {
+                barrier.wait();
+            }
+            active.fetch_sub(1, Ordering::SeqCst);
+            id
+        });
+        assert_eq!(peak.load(Ordering::SeqCst), 4);
+        assert_eq!(results, targets);
+        assert_eq!(probe_in_order(&[0], |_| std::thread::current().id()), [std::thread::current().id()]);
+    }
 
     #[test]
     fn proxy_check_redacts_credentials_and_flags_missing_no_proxy() {

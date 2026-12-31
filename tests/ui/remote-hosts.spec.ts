@@ -288,3 +288,65 @@ test('host test renders inline recovery for agent_download_failed and clear diag
   }
 });
 
+
+test('SSH import bounds long previews and requires an independent overwrite choice tied to the revision', async ({ page }) => {
+  await install(page);
+  await page.goto('/');
+  await page.evaluate(() => {
+    const win = window as any;
+    const previous = win.__TAURI_INTERNALS__.invoke;
+    win.__hostChecks = [];
+    win.__hostImports = [];
+    let reads = 0;
+    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'probe_remote_target_health') {
+        win.__hostChecks.push(args);
+        return { targetId: args.targetId, reachable: true, rttMs: 37, system: 'Linux' };
+      }
+      if (command === 'preview_ssh_config_import') {
+        reads += 1;
+        return {
+          sourcePath: '/fixtures/config', revision: 'revision-' + reads,
+          skippedPatterns: ['*'], warnings: [],
+          candidates: Array.from({ length: 100 }, (_, i) => ({
+            alias: 'alias-' + i, hostName: 'server-' + i + '.test', port: 22, user: 'user', sourceFile: 'config',
+            unsupportedDirectives: [], duplicate: i > 97, duplicateUsesPassword: i === 99,
+            duplicateReason: i > 97 ? 'endpoint' : undefined,
+          })),
+        };
+      }
+      if (command === 'import_ssh_config_hosts') {
+        win.__hostImports.push(args);
+        if (win.__hostImports.length === 1) throw { message: '配置已变化，请重新预览' };
+        return { imported: [], skipped: [], warnings: [] };
+      }
+      return previous(command, args);
+    };
+  });
+  const panel = await hosts(page);
+  await expect(panel).toContainText('37 ms');
+  expect(await page.evaluate(() => (window as any).__hostChecks)).toEqual([{ targetId: 'host-0', targetRevision: 1 }]);
+  await panel.getByRole('button', { name: '从 SSH 配置导入' }).click();
+  const dialog = page.getByRole('dialog', { name: '从 SSH 配置文件导入主机' });
+  await expect(dialog.getByRole('checkbox')).toHaveCount(48);
+  const field = dialog.getByRole('searchbox');
+  await field.fill('server-99.');
+  await expect(dialog.getByRole('checkbox')).toBeDisabled();
+  await field.fill('alias-98');
+  await dialog.getByRole('checkbox', { name: /alias-98/ }).check();
+  const confirm = dialog.getByRole('button', { name: /导入所选/ });
+  await expect(confirm).toBeDisabled();
+  const overwrite = dialog.getByRole('checkbox', { name: '覆盖已存在项' });
+  await expect(overwrite).not.toBeChecked();
+  await overwrite.check();
+  await confirm.click();
+  await dialog.getByRole('button', { name: '重新预览' }).click();
+  await expect(dialog.getByRole('checkbox')).toHaveCount(48);
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  const imports = await page.evaluate(() => (window as any).__hostImports);
+  expect(imports.map((item: any) => item.previewRevision)).toEqual(['revision-1', 'revision-2']);
+  expect(imports[0].selections.at(-1)).toEqual({ alias: 'alias-98', overwriteDuplicate: true });
+  expect(imports[1].selections).toHaveLength(98);
+  expect(imports[1].selections.some((selection: any) => selection.overwriteDuplicate)).toBe(false);
+});

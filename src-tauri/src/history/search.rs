@@ -4,7 +4,7 @@
 //! Security boundary:
 //! - Prompt Secrets raw values never live in `history_sessions`, and any
 //!   credential-shaped plaintext or `{{cliora-secret:...}}` reference is
-//!   stripped before indexing into `history_sessions_fts` or exporting.
+//!   stripped before indexing. Exports redact credentials and retain references.
 //! - Excerpts never unfold injected instructions, environment snapshots, or
 //!   raw tool output into conversation previews unless falling back to an FTS5
 //!   tool/file-path match snippet.
@@ -28,6 +28,8 @@ const MAX_FTS_TOOLS_BYTES: usize = 16 * 1024;
 const MAX_FTS_PATHS_BYTES: usize = 32 * 1024;
 const MAX_FTS_PATHS_COUNT: usize = 512;
 const BACKFILL_READ_BATCH: usize = 64;
+// Permit a single oversized conversation, but never stage 64 of them together.
+const BACKFILL_READ_BYTES: usize = 8 * 1024 * 1024;
 const SNIPPET_START_MARKER: &str = "\u{001e}";
 const SNIPPET_END_MARKER: &str = "\u{001f}";
 
@@ -61,6 +63,7 @@ pub(crate) struct FtsDocument {
     pub body: String,
     pub tools: String,
     pub file_paths: String,
+    cjk: String,
 }
 
 // Message text is usually borrowed straight from the SQLite row. Escaped strings need decoding.
@@ -117,28 +120,24 @@ pub fn fts_backfill_progress(db: &Database) -> Result<FtsBackfillProgress, Strin
 
 fn fts_counts(conn: &Connection) -> Result<(usize, usize), String> {
     let session_total: i64 = conn
-        .query_row("SELECT COUNT(*) FROM history_sessions", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM history_sessions", [], |row| {
+            row.get(0)
+        })
         .map_err(|error| error.to_string())?;
-    let indexed_total: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM history_sessions s
-             INNER JOIN history_sessions_fts f ON f.rowid = s.rowid",
-            [],
-            |row| row.get(0),
-        )
+    let pending = conn
+        .query_row("SELECT COUNT(*) FROM history_fts_pending", [], |row| {
+            row.get::<_, i64>(0)
+        })
         .map_err(|error| error.to_string())?;
     Ok((
-        session_total.max(0) as usize,
-        indexed_total.max(0) as usize,
+        session_total as usize,
+        session_total.saturating_sub(pending).max(0) as usize,
     ))
 }
 
 pub(crate) fn has_unindexed_sessions(conn: &Connection) -> Result<bool, String> {
     conn.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM history_sessions s
-            WHERE NOT EXISTS (SELECT 1 FROM history_sessions_fts f WHERE f.rowid = s.rowid)
-        )",
+        "SELECT EXISTS(SELECT 1 FROM history_fts_pending)",
         [],
         |row| row.get(0),
     )
@@ -154,7 +153,9 @@ pub fn start_fts_backfill(db: Arc<Database>) -> Result<FtsBackfillProgress, Stri
         return fts_backfill_progress(&db);
     }
     FTS_BACKFILL_CANCEL.store(false, Ordering::Release);
-    let (session_total, indexed_total) = db.with_read_connection(fts_counts)?;
+    let (session_total, indexed_total) = db.with_read_connection(fts_counts).inspect_err(|_| {
+        FTS_BACKFILL_RUNNING.store(false, Ordering::Release);
+    })?;
     let pending = session_total.saturating_sub(indexed_total);
     let initial = FtsBackfillProgress {
         running: pending > 0,
@@ -167,8 +168,8 @@ pub fn start_fts_backfill(db: Arc<Database>) -> Result<FtsBackfillProgress, Stri
         error: None,
     };
     if pending == 0 {
-        FTS_BACKFILL_RUNNING.store(false, Ordering::Release);
         update_backfill_state(|state| *state = initial.clone());
+        FTS_BACKFILL_RUNNING.store(false, Ordering::Release);
         return Ok(initial);
     }
     update_backfill_state(|state| *state = initial.clone());
@@ -179,11 +180,11 @@ pub fn start_fts_backfill(db: Arc<Database>) -> Result<FtsBackfillProgress, Stri
             let _ = run_backfill_inner(&db, &|| false, true);
         })
         .map_err(|error| {
-            FTS_BACKFILL_RUNNING.store(false, Ordering::Release);
             update_backfill_state(|state| {
                 state.running = false;
                 state.error = Some(error.to_string());
             });
+            FTS_BACKFILL_RUNNING.store(false, Ordering::Release);
             error.to_string()
         })?;
     Ok(initial)
@@ -209,6 +210,91 @@ pub fn backfill_fts_controlled(
     run_backfill_inner(db, cancelled, false)
 }
 
+struct BackfillEntry {
+    ticket: i64,
+    rowid: i64,
+    id: String,
+    tool: String,
+    title: String,
+    cwd: Option<String>,
+    native_id: Option<String>,
+    messages: String,
+}
+
+fn pending_batch(conn: &Connection) -> Result<Vec<BackfillEntry>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.ticket, s.rowid, s.id, s.tool, s.title, s.cwd, s.native_id, s.messages_json
+         FROM history_fts_pending p JOIN history_sessions s ON s.id = p.session_id
+         ORDER BY p.ticket LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query([BACKFILL_READ_BATCH as i64])
+        .map_err(|e| e.to_string())?;
+    let mut batch = Vec::new();
+    let mut bytes = 0usize;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let messages = row
+            .get_ref(7)
+            .map_err(|e| e.to_string())?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        bytes = bytes.saturating_add(messages.len());
+        if bytes > BACKFILL_READ_BYTES && !batch.is_empty() {
+            break;
+        }
+        batch.push(BackfillEntry {
+            ticket: row.get(0).map_err(|e| e.to_string())?,
+            rowid: row.get(1).map_err(|e| e.to_string())?,
+            id: row.get(2).map_err(|e| e.to_string())?,
+            tool: row.get(3).map_err(|e| e.to_string())?,
+            title: row.get(4).map_err(|e| e.to_string())?,
+            cwd: row.get(5).map_err(|e| e.to_string())?,
+            native_id: row.get(6).map_err(|e| e.to_string())?,
+            messages: messages.to_owned(),
+        });
+    }
+    Ok(batch)
+}
+
+struct IndexedEntry {
+    ticket: i64,
+    rowid: i64,
+    id: String,
+    native_id: String,
+    doc: FtsDocument,
+}
+
+impl BackfillEntry {
+    fn extract(self) -> IndexedEntry {
+        let doc =
+            extract_fts_document(&self.tool, &self.title, self.cwd.as_deref(), &self.messages);
+        IndexedEntry {
+            ticket: self.ticket,
+            rowid: self.rowid,
+            id: self.id,
+            doc,
+            native_id: sanitize_fts_text(self.native_id.as_deref().unwrap_or_default()),
+        }
+    }
+}
+
+fn publish_backfill(tx: &rusqlite::Transaction<'_>, entry: &IndexedEntry) -> Result<bool, String> {
+    // A live scan can replace, delete, or reinsert this session between
+    // extraction and publication. Only consume the exact ticket we read.
+    let won = tx
+        .prepare_cached("DELETE FROM history_fts_pending WHERE ticket=?1 AND session_id=?2")
+        .map_err(|e| e.to_string())?
+        .execute(params![entry.ticket, entry.id])
+        .map_err(|e| e.to_string())?;
+    if won == 0 {
+        return Ok(false);
+    }
+    write_fts_row(tx, entry.rowid, &entry.id, &entry.native_id, &entry.doc)?;
+    Ok(true)
+}
+
 fn run_backfill_inner(
     db: &Database,
     cancelled: &(dyn Fn() -> bool + Sync),
@@ -217,26 +303,22 @@ fn run_backfill_inner(
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
+            update_backfill_state(|state| state.running = false);
             FTS_BACKFILL_RUNNING.store(false, Ordering::Release);
-            update_backfill_state(|state| {
-                state.running = false;
-            });
         }
     }
     let _guard = Guard;
+    process_backfill(db, cancelled, already_initialized).inspect_err(|error| {
+        update_backfill_state(|state| state.error = Some(error.clone()));
+    })
+}
 
+fn process_backfill(
+    db: &Database,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    already_initialized: bool,
+) -> Result<FtsBackfillProgress, String> {
     let is_cancelled = || cancelled() || FTS_BACKFILL_CANCEL.load(Ordering::Acquire);
-
-    // Clean up any orphaned FTS entries whose parent row no longer exists.
-    let _ = db.with_background_connection(|conn| {
-        conn.execute(
-            "DELETE FROM history_sessions_fts
-             WHERE rowid NOT IN (SELECT rowid FROM history_sessions)",
-            [],
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-    });
 
     let (session_total, initial_indexed) = db.with_read_connection(fts_counts)?;
     let total = session_total.saturating_sub(initial_indexed);
@@ -263,48 +345,18 @@ fn run_backfill_inner(
             was_cancelled = true;
             break;
         }
-        let batch: Vec<(i64, String, String, String, Option<String>, String)> =
-            db.with_read_connection(|conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT s.rowid, s.id, s.tool, s.title, s.cwd, s.messages_json
-                         FROM history_sessions s
-                         WHERE NOT EXISTS (
-                             SELECT 1 FROM history_sessions_fts f WHERE f.rowid = s.rowid
-                         )
-                         ORDER BY s.updated_at DESC, s.rowid
-                         LIMIT ?1",
-                    )
-                    .map_err(|error| error.to_string())?;
-                let rows = stmt
-                    .query_map([BACKFILL_READ_BATCH as i64], |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                        ))
-                    })
-                    .map_err(|error| error.to_string())?;
-                rows.collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| error.to_string())
-            })?;
-
+        let batch = db.with_read_connection(pending_batch)?;
         if batch.is_empty() {
             break;
         }
-
         // Extract and sanitize documents outside the SQLite write lock.
-        let mut docs: Vec<(i64, String, FtsDocument)> = Vec::with_capacity(batch.len());
-        for (rowid, id, tool, title, cwd, messages_json) in batch {
+        let mut docs = Vec::with_capacity(batch.len());
+        for entry in batch {
             if is_cancelled() {
                 was_cancelled = true;
                 break;
             }
-            let doc = extract_fts_document(&tool, &title, cwd.as_deref(), &messages_json);
-            docs.push((rowid, id, doc));
+            docs.push(entry.extract());
         }
 
         let mut rest = docs.as_slice();
@@ -317,11 +369,11 @@ fn run_backfill_inner(
                 let started = std::time::Instant::now();
                 let tx = conn.transaction().map_err(|error| error.to_string())?;
                 let mut written = 0usize;
-                for (rowid, id, doc) in rest {
+                for entry in rest {
                     if is_cancelled() {
                         break;
                     }
-                    write_fts_row(&tx, *rowid, id, doc)?;
+                    publish_backfill(&tx, entry)?;
                     written += 1;
                     if started.elapsed() >= WRITE_SLICE {
                         break;
@@ -344,13 +396,7 @@ fn run_backfill_inner(
                         state.indexed_total = (initial_indexed + completed).min(session_total);
                     });
                 }
-                Err(error) => {
-                    update_backfill_state(|state| {
-                        state.running = false;
-                        state.error = Some(error.clone());
-                    });
-                    return Err(error);
-                }
+                Err(error) => return Err(error),
             }
         }
         if was_cancelled {
@@ -387,11 +433,11 @@ pub(crate) fn upsert_fts_entry(
     cwd: Option<&str>,
     messages_json: &str,
 ) -> Result<(), String> {
-    let Some(rowid) = conn
+    let Some((rowid, native_id)) = conn
         .query_row(
-            "SELECT rowid FROM history_sessions WHERE id = ?1",
+            "SELECT rowid, native_id FROM history_sessions WHERE id = ?1",
             [session_id],
-            |row| row.get::<_, i64>(0),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?
@@ -399,13 +445,20 @@ pub(crate) fn upsert_fts_entry(
         return Ok(());
     };
     let doc = extract_fts_document(tool, title, cwd, messages_json);
-    write_fts_row(conn, rowid, session_id, &doc)
+    let native_id = sanitize_fts_text(native_id.as_deref().unwrap_or_default());
+    write_fts_row(conn, rowid, session_id, &native_id, &doc)?;
+    conn.prepare_cached("DELETE FROM history_fts_pending WHERE session_id=?1")
+        .map_err(|e| e.to_string())?
+        .execute([session_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn write_fts_row(
     conn: &Connection,
     rowid: i64,
     session_id: &str,
+    native_id: &str,
     doc: &FtsDocument,
 ) -> Result<(), String> {
     let mut delete_stmt = conn
@@ -416,8 +469,8 @@ fn write_fts_row(
         .map_err(|error| error.to_string())?;
     let mut insert_stmt = conn
         .prepare_cached(
-            "INSERT INTO history_sessions_fts (rowid, session_id, title, body, tools, file_paths)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO history_sessions_fts (rowid, session_id, title, body, tools, file_paths, native_id, cjk)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )
         .map_err(|error| error.to_string())?;
     insert_stmt
@@ -427,7 +480,9 @@ fn write_fts_row(
             doc.title,
             doc.body,
             doc.tools,
-            doc.file_paths
+            doc.file_paths,
+            native_id,
+            doc.cjk,
         ])
         .map_err(|error| error.to_string())?;
     Ok(())
@@ -459,516 +514,8 @@ pub(crate) fn delete_fts_for_source_key(conn: &Connection, source_key: &str) -> 
 // Document Extraction & Secret Sanitization
 // ---------------------------------------------------------------------------
 
-/// Redacts credential-shaped plaintext values while preserving normal prose,
-/// file paths, and `{{cliora-secret:<uuid>}}` references (for exports).
-pub(crate) fn sanitize_export_text(input: &str) -> String {
-    sanitize_secrets_inner(input, false)
-}
-
-/// Redacts both credential-shaped plaintext values AND `{{cliora-secret:<uuid>}}`
-/// references (for FTS5 index documents).
-pub(crate) fn sanitize_fts_text(input: &str) -> String {
-    sanitize_secrets_inner(input, true)
-}
-
-fn sanitize_secrets_inner(input: &str, strip_secret_refs: bool) -> String {
-    if input.is_empty() {
-        return String::new();
-    }
-    // Step 1: Strip PEM private key blocks.
-    let pem_cleaned = redact_pem_blocks(input);
-    // Step 2: Optionally strip `{{cliora-secret:...}}` references for FTS5.
-    let ref_cleaned = if strip_secret_refs {
-        strip_cliora_secret_refs(&pem_cleaned)
-    } else {
-        pem_cleaned
-    };
-    // Step 3: Line-by-line & token-level credential redaction.
-    let mut out = String::with_capacity(ref_cleaned.len());
-    for (idx, line) in ref_cleaned.split('\n').enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        out.push_str(&redact_line_credentials(line));
-    }
-    out
-}
-
-fn redact_pem_blocks(input: &str) -> String {
-    if !input.contains("PRIVATE KEY-----") {
-        return input.to_owned();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(begin) = rest.find("-----BEGIN ") {
-        let after_begin = &rest[begin..];
-        let Some(header_end) = after_begin.find("-----") else {
-            break;
-        };
-        let header_line_end = after_begin[header_end + 5..]
-            .find("-----")
-            .map(|rel| header_end + 5 + rel + 5);
-        let Some(header_close) = header_line_end else {
-            out.push_str(&rest[..begin + 11]);
-            rest = &rest[begin + 11..];
-            continue;
-        };
-        let header = &after_begin[..header_close];
-        if header.contains("PRIVATE KEY") {
-            out.push_str(&rest[..begin]);
-            out.push_str("[REDACTED_PRIVATE_KEY]");
-            if let Some(end_marker) = after_begin[header_close..].find("-----END ") {
-                let tail = &after_begin[header_close + end_marker..];
-                if let Some(end_close) = tail[9..].find("-----") {
-                    rest = &tail[9 + end_close + 5..];
-                    continue;
-                }
-            }
-            rest = "";
-            break;
-        } else {
-            out.push_str(&rest[..begin + header_close]);
-            rest = &rest[begin + header_close..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn strip_cliora_secret_refs(input: &str) -> String {
-    if !input.contains("{{cliora-secret:") {
-        return input.to_owned();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("{{cliora-secret:") {
-        out.push_str(&rest[..start]);
-        match rest[start..].find("}}") {
-            Some(end) => {
-                rest = &rest[start + end + 2..];
-            }
-            None => {
-                rest = "";
-                break;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn redact_line_credentials(line: &str) -> String {
-    // Handle `Authorization: Bearer <tok>` / `Authorization: Basic <tok>` and `Bearer <tok>`.
-    let mut working = redact_auth_headers(line);
-    // Handle `scheme://user:password@host` URL userinfo credentials.
-    working = redact_url_userinfo(&working);
-    // Handle `SENSITIVE_KEY = value` / `"api_key": "value"` assignments.
-    working = redact_sensitive_assignments(&working);
-    // Handle standalone and delimited well-known token prefixes (sk-..., ghp_..., AKIA..., xoxb-..., glpat-..., AIza..., JWTs).
-    redact_known_token_prefixes(&working)
-}
-
-fn redact_url_userinfo(line: &str) -> String {
-    if !line.contains("://") || !line.contains('@') {
-        return line.to_owned();
-    }
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(scheme_sep) = rest.find("://") {
-        let authority_start = scheme_sep + 3;
-        let after_scheme = &rest[authority_start..];
-        let authority_end = after_scheme
-            .find(|c: char| {
-                c.is_whitespace()
-                    || matches!(
-                        c,
-                        '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '}' | '>' | ',' | ';'
-                    )
-            })
-            .unwrap_or(after_scheme.len());
-        let authority = &after_scheme[..authority_end];
-        if let Some(at_pos) = authority.rfind('@') {
-            let userinfo = &authority[..at_pos];
-            if let Some(colon_pos) = userinfo.find(':') {
-                let secret = &userinfo[colon_pos + 1..];
-                let is_placeholder = secret.len() < 4
-                    || secret.starts_with("{{cliora-secret:")
-                    || secret.starts_with('$')
-                    || secret.starts_with('<')
-                    || secret.starts_with("[REDACTED")
-                    || secret.eq_ignore_ascii_case("redacted")
-                    || secret.eq_ignore_ascii_case("password")
-                    || secret.eq_ignore_ascii_case("pass")
-                    || secret.chars().all(|c| c == '*' || c == 'x' || c == 'X' || c == '.');
-                if !is_placeholder {
-                    out.push_str(&rest[..authority_start + colon_pos + 1]);
-                    out.push_str("[REDACTED]");
-                    out.push_str(&authority[at_pos..]);
-                    rest = &after_scheme[authority_end..];
-                    continue;
-                }
-            } else if is_known_secret_token(userinfo) {
-                out.push_str(&rest[..authority_start]);
-                out.push_str("[REDACTED]");
-                out.push_str(&authority[at_pos..]);
-                rest = &after_scheme[authority_end..];
-                continue;
-            }
-        }
-        out.push_str(&rest[..authority_start + authority_end]);
-        rest = &after_scheme[authority_end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn redact_auth_headers(line: &str) -> String {
-    let lower = line.to_ascii_lowercase();
-    if !lower.contains("bearer ") && !lower.contains("authorization") {
-        return line.to_owned();
-    }
-    let bytes = line.as_bytes();
-    let lower_bytes = lower.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let matched_scheme = if lower_bytes[i..].starts_with(b"bearer ") {
-            Some(7usize)
-        } else if lower_bytes[i..].starts_with(b"basic ")
-            && i > 0
-            && lower[..i].contains("authorization")
-        {
-            Some(6usize)
-        } else {
-            None
-        };
-        if let Some(scheme_len) = matched_scheme {
-            // Ensure boundary before scheme.
-            let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-            if boundary_ok {
-                let token_start = i + scheme_len;
-                let mut token_end = token_start;
-                while token_end < bytes.len()
-                    && !bytes[token_end].is_ascii_whitespace()
-                    && !matches!(bytes[token_end], b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}')
-                {
-                    token_end += 1;
-                }
-                let token = &line[token_start..token_end];
-                if token.len() >= 12
-                    && !token.starts_with("{{cliora-secret:")
-                    && !token.starts_with('$')
-                    && !token.starts_with('<')
-                    && !token.eq_ignore_ascii_case("[redacted]")
-                {
-                    out.push_str(&line[i..token_start]);
-                    out.push_str("[REDACTED]");
-                    i = token_end;
-                    continue;
-                }
-            }
-        }
-        let ch = line[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn is_sensitive_key_name(key: &str) -> bool {
-    let lower = key
-        .trim()
-        .trim_matches(|c| c == '"' || c == '\'')
-        .to_ascii_lowercase();
-    if lower.len() < 4 || lower.len() > 64 {
-        return false;
-    }
-    // Avoid matching descriptive prose, normal non-secret identifiers, or Cliora's own secret reference syntax.
-    if lower.contains(' ') || lower.contains('/') || lower == "cliora-secret" {
-        return false;
-    }
-    matches!(
-        lower.as_str(),
-        "token"
-            | "secret"
-            | "api_key"
-            | "api-key"
-            | "apikey"
-            | "secret_key"
-            | "secret-key"
-            | "secretkey"
-            | "access_token"
-            | "access-token"
-            | "accesstoken"
-            | "refresh_token"
-            | "refresh-token"
-            | "refreshtoken"
-            | "auth_token"
-            | "auth-token"
-            | "authtoken"
-            | "client_secret"
-            | "client-secret"
-            | "clientsecret"
-            | "private_key"
-            | "private-key"
-            | "privatekey"
-            | "password"
-            | "passwd"
-            | "db_password"
-            | "database_password"
-            | "openai_api_key"
-            | "anthropic_api_key"
-            | "gemini_api_key"
-            | "github_token"
-            | "gh_token"
-            | "aws_access_key_id"
-            | "aws_secret_access_key"
-            | "aws_session_token"
-            | "x-api-key"
-            | "x-auth-token"
-            | "x-access-token"
-    ) || lower.ends_with("_token")
-        || lower.ends_with("-token")
-        || lower.ends_with("_secret")
-        || lower.ends_with("-secret")
-        || lower.ends_with("_api_key")
-        || lower.ends_with("-api-key")
-        || lower.ends_with("_apikey")
-        || lower.ends_with("_secret_key")
-        || lower.ends_with("-secret-key")
-        || lower.ends_with("_private_key")
-        || lower.ends_with("-private-key")
-        || lower.ends_with("_password")
-        || lower.ends_with("-password")
-        || lower.ends_with("_passwd")
-        || lower.ends_with("_access_key_id")
-        || lower.ends_with("_secret_access_key")
-}
-
-fn looks_like_placeholder_value(val: &str) -> bool {
-    let trimmed = val.trim().trim_matches(|c| c == '"' || c == '\'');
-    trimmed.len() < 8
-        || trimmed.starts_with("{{cliora-secret:")
-        || trimmed.starts_with('$')
-        || trimmed.starts_with('<')
-        || trimmed.starts_with("[REDACTED")
-        || trimmed.eq_ignore_ascii_case("redacted")
-        || trimmed.eq_ignore_ascii_case("your_api_key")
-        || trimmed.eq_ignore_ascii_case("changeme")
-        || trimmed.eq_ignore_ascii_case("placeholder")
-        || trimmed.chars().all(|c| c == '*' || c == 'x' || c == 'X' || c == '.')
-}
-
-fn redact_sensitive_assignments(line: &str) -> String {
-    if !line.contains('=') && !line.contains(':') {
-        return line.to_owned();
-    }
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(sep_idx) = rest.find(['=', ':']) {
-        let sep_char = rest.as_bytes()[sep_idx] as char;
-        // Find key token immediately preceding separator.
-        let before_sep = &rest[..sep_idx];
-        let trimmed_before = before_sep.trim_end();
-        let key_start = trimmed_before
-            .rfind(|c: char| {
-                !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '"' | '\''))
-            })
-            .map_or(0, |idx| {
-                idx + trimmed_before[idx..]
-                    .chars()
-                    .next()
-                    .map_or(1, char::len_utf8)
-            });
-        let candidate_key = &trimmed_before[key_start..];
-        if !is_sensitive_key_name(candidate_key) {
-            out.push_str(&rest[..sep_idx + 1]);
-            rest = &rest[sep_idx + 1..];
-            continue;
-        }
-
-        let after_sep = &rest[sep_idx + 1..];
-        let ws_len = after_sep.len() - after_sep.trim_start().len();
-        let val_slice = &after_sep[ws_len..];
-
-        // Avoid matching URLs like `https://...` if separator was `:`.
-        if sep_char == ':' && val_slice.starts_with("//") {
-            out.push_str(&rest[..sep_idx + 1]);
-            rest = &rest[sep_idx + 1..];
-            continue;
-        }
-
-        let (val_end, quoted) = if let Some(quote) = val_slice.chars().next().filter(|&c| c == '"' || c == '\'') {
-            match val_slice[1..].find(quote) {
-                Some(close) => (1 + close + 1, Some(quote)),
-                None => (val_slice.len(), Some(quote)),
-            }
-        } else {
-            let end = val_slice
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\'')
-                })
-                .unwrap_or(val_slice.len());
-            (end, None)
-        };
-
-        let raw_value = &val_slice[..val_end];
-        if looks_like_placeholder_value(raw_value) {
-            out.push_str(&rest[..sep_idx + 1 + ws_len + val_end]);
-            rest = &rest[sep_idx + 1 + ws_len + val_end..];
-            continue;
-        }
-
-        out.push_str(&rest[..sep_idx + 1 + ws_len]);
-        if let Some(q) = quoted {
-            out.push(q);
-            out.push_str("[REDACTED]");
-            out.push(q);
-        } else {
-            out.push_str("[REDACTED]");
-        }
-        rest = &rest[sep_idx + 1 + ws_len + val_end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn is_known_secret_token(token: &str) -> bool {
-    let trimmed = token.trim_matches(|c: char| {
-        matches!(c, '"' | '\'' | ',' | ';' | ')' | '(' | ']' | '[' | '}' | '{' | '`' | '.')
-    });
-    if trimmed.len() < 16 {
-        return false;
-    }
-    // Never treat file paths as tokens.
-    if trimmed.contains('/') || trimmed.contains('\\') {
-        return false;
-    }
-    if (trimmed.starts_with("sk-") || trimmed.starts_with("sk_live_") || trimmed.starts_with("sk_test_"))
-        && trimmed.len() >= 20
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        return true;
-    }
-    if (trimmed.starts_with("ghp_")
-        || trimmed.starts_with("gho_")
-        || trimmed.starts_with("ghu_")
-        || trimmed.starts_with("ghs_")
-        || trimmed.starts_with("ghr_")
-        || trimmed.starts_with("github_pat_")
-        || trimmed.starts_with("glpat-")
-        || trimmed.starts_with("xoxb-")
-        || trimmed.starts_with("xoxp-")
-        || trimmed.starts_with("xoxa-")
-        || trimmed.starts_with("xoxs-"))
-        && trimmed.len() >= 20
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        return true;
-    }
-    if (trimmed.starts_with("AKIA") || trimmed.starts_with("ASIA"))
-        && trimmed.len() == 20
-        && trimmed.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-    {
-        return true;
-    }
-    if trimmed.starts_with("AIza")
-        && trimmed.len() >= 32
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        return true;
-    }
-    // JWT: three base64url segments starting with `eyJ`.
-    if trimmed.starts_with("eyJ") {
-        let mut parts = trimmed.split('.');
-        if let (Some(h), Some(p), Some(s), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        {
-            if h.len() >= 10
-                && p.len() >= 10
-                && s.len() >= 10
-                && [h, p, s].iter().all(|seg| {
-                    seg.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                })
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn is_token_delimiter(c: char) -> bool {
-    !c.is_ascii()
-        || c.is_ascii_whitespace()
-        || matches!(
-            c,
-            '=' | ':'
-                | '@'
-                | '"'
-                | '\''
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | ','
-                | ';'
-                | '`'
-                | '<'
-                | '>'
-                | '?'
-                | '&'
-        )
-}
-
-fn redact_known_token_prefixes(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut seg_start: Option<usize> = None;
-
-    let flush_segment = |out: &mut String, segment: &str| {
-        if is_known_secret_token(segment) {
-            let prefix_len = segment.find(|c: char| c != '.').unwrap_or(0);
-            let suffix_start = segment
-                .rfind(|c: char| c != '.')
-                .map_or(segment.len(), |idx| {
-                    idx + segment[idx..].chars().next().map_or(1, char::len_utf8)
-                });
-            if prefix_len < suffix_start {
-                out.push_str(&segment[..prefix_len]);
-                out.push_str("[REDACTED]");
-                out.push_str(&segment[suffix_start..]);
-            } else {
-                out.push_str("[REDACTED]");
-            }
-        } else {
-            out.push_str(segment);
-        }
-    };
-
-    for (idx, ch) in line.char_indices() {
-        if is_token_delimiter(ch) {
-            if let Some(start) = seg_start.take() {
-                flush_segment(&mut out, &line[start..idx]);
-            }
-            out.push(ch);
-        } else if seg_start.is_none() {
-            seg_start = Some(idx);
-        }
-    }
-    if let Some(start) = seg_start {
-        flush_segment(&mut out, &line[start..]);
-    }
-    out
-}
+pub(crate) use crate::text_redaction::sanitize_export_text;
+use crate::text_redaction::sanitize_fts_text;
 
 /// Extract sanitized `title`, `body`, `tools`, and `file_paths` from a session's stored columns.
 pub(crate) fn extract_fts_document(
@@ -979,21 +526,13 @@ pub(crate) fn extract_fts_document(
 ) -> FtsDocument {
     let clean_title = sanitize_fts_text(title);
     let mut body = String::new();
-    let mut tool_names: Vec<String> = Vec::new();
-    let mut tool_seen: HashSet<String> = HashSet::new();
-    let mut paths: Vec<String> = Vec::new();
-    let mut path_seen: HashSet<String> = HashSet::new();
+    let mut tool_names = IndexTerms::new(' ', MAX_FTS_TOOLS_BYTES, usize::MAX);
+    let mut paths = IndexTerms::new('\n', MAX_FTS_PATHS_BYTES, MAX_FTS_PATHS_COUNT);
 
-    push_unique_bounded(
-        &mut tool_names,
-        &mut tool_seen,
-        tool.trim(),
-        MAX_FTS_TOOLS_BYTES,
-    );
-
+    tool_names.push(&sanitize_fts_text(tool.trim()));
     if let Some(dir) = cwd.map(str::trim).filter(|value| !value.is_empty()) {
         let sanitized_cwd = sanitize_fts_text(dir);
-        record_file_path(&mut paths, &mut path_seen, &sanitized_cwd);
+        record_file_path(&mut paths, &sanitized_cwd);
     }
 
     if let Ok(messages) = serde_json::from_str::<Vec<Message<'_>>>(messages_json) {
@@ -1005,17 +544,12 @@ pub(crate) fn extract_fts_document(
                 .filter(|value| !value.is_empty())
             {
                 let clean_skill = sanitize_fts_text(skill);
-                push_unique_bounded(
-                    &mut tool_names,
-                    &mut tool_seen,
-                    &clean_skill,
-                    MAX_FTS_TOOLS_BYTES,
-                );
+                tool_names.push(&clean_skill);
             }
 
             let sanitized_text = sanitize_fts_text(message.text.as_ref());
-            extract_tool_names(&message.role, &sanitized_text, &mut tool_names, &mut tool_seen);
-            extract_file_paths(&sanitized_text, &mut paths, &mut path_seen);
+            extract_tool_names(&message.role, &sanitized_text, &mut tool_names);
+            extract_file_paths(&sanitized_text, &mut paths);
 
             if message.kind == HistoryMessageKind::Conversation
                 && matches!(message.role.as_ref(), "user" | "assistant")
@@ -1039,42 +573,105 @@ pub(crate) fn extract_fts_document(
     }
 
     // Also scan title for file paths (e.g. "Fix src/auth/login.rs panic").
-    extract_file_paths(&clean_title, &mut paths, &mut path_seen);
+    extract_file_paths(&clean_title, &mut paths);
 
+    let tools = tool_names.text;
+    let file_paths = paths.text;
+    let mut cjk = String::new();
+    for field in [&clean_title, &body, &tools, &file_paths] {
+        append_cjk_terms(&mut cjk, field);
+    }
     FtsDocument {
         title: clean_title,
         body,
-        tools: tool_names.join(" "),
-        file_paths: paths.join("\n"),
+        tools,
+        file_paths,
+        cjk,
     }
 }
 
-fn push_unique_bounded(
-    list: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-    value: &str,
-    max_total_bytes: usize,
-) {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 {
+// unicode61 treats an uninterrupted sentence as a single word. Store only
+// runs containing Han, kana or Hangul, using a separator between characters
+// and a real token between runs so phrase matches cannot cross punctuation.
+// The ordinary fields remain unchanged for filtering and human-readable hits.
+fn cjk_character(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff
+        | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0x20000..=0x323af)
+}
+
+const CJK_SEPARATOR: char = '\u{200b}';
+
+fn append_cjk_terms(out: &mut String, text: &str) {
+    if text.is_ascii() {
         return;
     }
-    let current_bytes: usize = list.iter().map(|s| s.len() + 1).sum();
-    if current_bytes + trimmed.len() > max_total_bytes {
-        return;
-    }
-    let key = trimmed.to_ascii_lowercase();
-    if seen.insert(key) {
-        list.push(trimmed.to_owned());
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        if !word.chars().any(cjk_character) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(" \u{e000} ");
+        }
+        let mut last_cjk = false;
+        for (index, c) in word.chars().enumerate() {
+            let is_cjk = cjk_character(c);
+            if index > 0 && (last_cjk || is_cjk) {
+                out.push(CJK_SEPARATOR);
+            }
+            out.push(c);
+            last_cjk = is_cjk;
+        }
     }
 }
 
-fn extract_tool_names(
-    role: &str,
-    text: &str,
-    out: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-) {
+// Append directly to the field. A stream of repeated paths must not walk
+// every previously recorded path for each match just to enforce the byte cap.
+struct IndexTerms {
+    text: String,
+    seen: HashSet<String>,
+    separator: char,
+    max_bytes: usize,
+    max_terms: usize,
+}
+
+impl IndexTerms {
+    fn new(separator: char, max_bytes: usize, max_terms: usize) -> Self {
+        Self {
+            text: String::new(),
+            seen: HashSet::new(),
+            separator,
+            max_bytes,
+            max_terms,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.seen.len() >= self.max_terms || self.text.len() >= self.max_bytes
+    }
+
+    fn push(&mut self, value: &str) {
+        let value = value.trim();
+        let separator_bytes = if self.text.is_empty() {
+            0
+        } else {
+            self.separator.len_utf8()
+        };
+        if value.is_empty()
+            || value.len() > 512
+            || self.full()
+            || self.text.len() + separator_bytes + value.len() > self.max_bytes
+            || !self.seen.insert(value.to_ascii_lowercase())
+        {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push(self.separator);
+        }
+        self.text.push_str(value);
+    }
+}
+
+fn extract_tool_names(role: &str, text: &str, out: &mut IndexTerms) {
     // Capture explicit tool role or common structured tool markers inside messages.
     if role == "tool" {
         if let Some(first_line) = text.lines().find(|line| !line.trim().is_empty()) {
@@ -1085,9 +682,11 @@ fn extract_tool_names(
                 .or_else(|| trimmed.strip_prefix("Using tool "))
                 .and_then(|rest| rest.split_whitespace().next())
             {
-                let clean = name.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | ':'));
+                let clean = name.trim_matches(|c: char| {
+                    !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | ':')
+                });
                 if valid_tool_token(clean) {
-                    push_unique_bounded(out, seen, clean, MAX_FTS_TOOLS_BYTES);
+                    out.push(clean);
                 }
             }
         }
@@ -1105,23 +704,28 @@ fn extract_tool_names(
             "Called tool ",
         ] {
             if let Some(rest) = trimmed.strip_prefix(prefix) {
-                if let Some(token) = rest.trim_start().split(|c: char| {
-                    c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
-                }).next() {
+                if let Some(token) = rest
+                    .trim_start()
+                    .split(|c: char| {
+                        c.is_whitespace()
+                            || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
+                    })
+                    .next()
+                {
                     let clean = token.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ':'));
                     if valid_tool_token(clean) {
-                        push_unique_bounded(out, seen, clean, MAX_FTS_TOOLS_BYTES);
+                        out.push(clean);
                     }
                 }
             }
         }
         // Capture MCP tool identifiers (`mcp__server__tool`).
         if trimmed.contains("mcp__") {
-            for word in trimmed.split(|c: char| {
-                !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            }) {
+            for word in
+                trimmed.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            {
                 if word.starts_with("mcp__") && word.len() > 6 && valid_tool_token(word) {
-                    push_unique_bounded(out, seen, word, MAX_FTS_TOOLS_BYTES);
+                    out.push(word);
                 }
             }
         }
@@ -1137,32 +741,36 @@ fn valid_tool_token(token: &str) -> bool {
         && token.chars().any(|c| c.is_ascii_alphabetic())
 }
 
-fn record_file_path(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
-    if out.len() >= MAX_FTS_PATHS_COUNT {
+fn record_file_path(out: &mut IndexTerms, raw: &str) {
+    if out.full() {
         return;
     }
-    let cleaned = raw
-        .trim()
-        .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | ':'));
+    let cleaned = raw.trim().trim_matches(|c: char| {
+        matches!(
+            c,
+            '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | ':'
+        )
+    });
     if cleaned.len() < 3 || cleaned.len() > 512 || cleaned == "/dev/null" {
         return;
     }
-    if cleaned.starts_with("http://") || cleaned.starts_with("https://") || cleaned.contains("://") {
+    if cleaned.starts_with("http://") || cleaned.starts_with("https://") || cleaned.contains("://")
+    {
         return;
     }
     let normalized = cleaned.replace('\\', "/");
-    push_unique_bounded(out, seen, &normalized, MAX_FTS_PATHS_BYTES);
+    out.push(&normalized);
     if normalized != cleaned {
-        push_unique_bounded(out, seen, cleaned, MAX_FTS_PATHS_BYTES);
+        out.push(cleaned);
     }
 }
 
-fn extract_file_paths(text: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
-    if out.len() >= MAX_FTS_PATHS_COUNT {
+fn extract_file_paths(text: &str, out: &mut IndexTerms) {
+    if out.full() {
         return;
     }
     for line in text.lines() {
-        if out.len() >= MAX_FTS_PATHS_COUNT {
+        if out.full() {
             break;
         }
         let trimmed = line.trim();
@@ -1171,9 +779,10 @@ fn extract_file_paths(text: &str, out: &mut Vec<String>, seen: &mut HashSet<Stri
         if let Some(rest) = trimmed.strip_prefix("diff --git ") {
             let mut matched_any = false;
             for part in rest.split_whitespace() {
-                if let Some(candidate) = part.strip_prefix("a/").or_else(|| part.strip_prefix("b/")) {
+                if let Some(candidate) = part.strip_prefix("a/").or_else(|| part.strip_prefix("b/"))
+                {
                     if looks_like_file_path_ex(candidate, true) {
-                        record_file_path(out, seen, candidate);
+                        record_file_path(out, candidate);
                         matched_any = true;
                     }
                 }
@@ -1200,7 +809,7 @@ fn extract_file_paths(text: &str, out: &mut Vec<String>, seen: &mut HashSet<Stri
                 if candidate == "/dev/null" {
                     handled_header = true;
                 } else if looks_like_file_path_ex(candidate, true) {
-                    record_file_path(out, seen, candidate);
+                    record_file_path(out, candidate);
                     handled_header = true;
                 } else if strict_header {
                     handled_header = true;
@@ -1214,14 +823,18 @@ fn extract_file_paths(text: &str, out: &mut Vec<String>, seen: &mut HashSet<Stri
 
         // Scan whitespace/punctuation-delimited tokens for file paths.
         for token in trimmed.split(|c: char| {
-            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '`' | ',' | ';')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '`' | ',' | ';'
+                )
         }) {
-            if out.len() >= MAX_FTS_PATHS_COUNT {
+            if out.full() {
                 break;
             }
             let candidate = strip_line_col_suffix(token.trim_end_matches(['.', ':']));
             if looks_like_file_path_ex(candidate, false) {
-                record_file_path(out, seen, candidate);
+                record_file_path(out, candidate);
             }
         }
     }
@@ -1305,7 +918,10 @@ fn looks_like_file_path_ex(token: &str, allow_bare_filename: bool) -> bool {
         return false;
     }
     // Reject obvious non-paths like `a/b` ratios, dates `2026/12/31`, or `foo/bar` with no extension unless rooted.
-    if token.chars().all(|c| c.is_ascii_digit() || c == '/' || c == '-') {
+    if token
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '/' || c == '-')
+    {
         return false;
     }
     let is_windows_drive = token.len() >= 4
@@ -1322,14 +938,12 @@ fn looks_like_file_path_ex(token: &str, allow_bare_filename: bool) -> bool {
     if last_segment.is_empty() || last_segment == "." || last_segment == ".." {
         return is_rooted && token.len() >= 4;
     }
-    let has_extension = last_segment
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| {
-            !stem.is_empty()
-                && !ext.is_empty()
-                && ext.len() <= 16
-                && ext.chars().all(|c| c.is_ascii_alphanumeric())
-        });
+    let has_extension = last_segment.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && !ext.is_empty()
+            && ext.len() <= 16
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
 
     if has_extension || is_known_root_basename(last_segment) {
         return true;
@@ -1342,6 +956,16 @@ fn looks_like_file_path_ex(token: &str, allow_bare_filename: bool) -> bool {
 // FTS5 Query Construction
 // ---------------------------------------------------------------------------
 
+fn term_query(term: &str, field: &str) -> String {
+    let normal = format!("{field}\"{}\"*", escape_fts_phrase(term));
+    if !term.chars().any(cjk_character) || !term.chars().all(char::is_alphanumeric) {
+        return normal;
+    }
+    let mut split = String::new();
+    append_cjk_terms(&mut split, term);
+    format!("({normal} OR cjk : \"{split}\"*)")
+}
+
 /// Build a safe FTS5 `MATCH` query from free-form user input.
 /// Splits on whitespace into prefix-matched quoted terms combined with `AND`.
 pub(crate) fn build_fts_query(raw: &str) -> Option<String> {
@@ -1351,7 +975,7 @@ pub(crate) fn build_fts_query(raw: &str) -> Option<String> {
     }
     let parts: Vec<String> = tokens
         .into_iter()
-        .map(|term| format!("\"{}\"*", escape_fts_phrase(&term)))
+        .map(|term| term_query(&term, ""))
         .collect();
     Some(parts.join(" AND "))
 }
@@ -1369,7 +993,7 @@ pub(crate) fn build_file_path_fts_query(raw_path: &str) -> Option<String> {
     }
     let parts: Vec<String> = tokens
         .into_iter()
-        .map(|part| format!("file_paths : \"{}\"*", escape_fts_phrase(part)))
+        .map(|part| term_query(part, "file_paths : "))
         .collect();
     Some(parts.join(" AND "))
 }
@@ -1391,6 +1015,48 @@ pub(crate) fn build_combined_fts_query(
         (Some(q), None) => Some(q),
         (None, Some(p)) => Some(p),
         (None, None) => None,
+    }
+}
+
+/// During a rebuild, restrict this more expensive predicate to pending IDs.
+/// The list and spend reports must filter the same terms and encoded paths.
+pub(crate) fn fallback_predicate(
+    search: Option<&str>,
+    file_pattern: Option<&str>,
+    values: &mut Vec<rusqlite::types::Value>,
+) -> String {
+    let mut clauses = Vec::new();
+    if let Some(text) = search {
+        for term in text.split_whitespace().take(16) {
+            let Some(plain) = super::search_pattern(Some(term)) else {
+                continue;
+            };
+            let body = serde_json::to_string(term)
+                .ok()
+                .and_then(|json| super::search_pattern(Some(&json[1..json.len() - 1])))
+                .unwrap_or_else(|| plain.clone());
+            values.push(rusqlite::types::Value::Text(plain));
+            let key = values.len();
+            values.push(rusqlite::types::Value::Text(body));
+            let encoded = values.len();
+            clauses.push(format!(
+                "(s.title LIKE ?{key} ESCAPE '\\' OR s.native_id LIKE ?{key} ESCAPE '\\'
+                  OR s.messages_json LIKE ?{encoded} ESCAPE '\\')"
+            ));
+        }
+    }
+    if let Some(pattern) = file_pattern {
+        values.push(rusqlite::types::Value::Text(pattern.to_owned()));
+        let key = values.len();
+        clauses.push(format!(
+            "(LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{key} ESCAPE '\\'
+              OR LOWER(REPLACE(s.messages_json, '\\\\', '/')) LIKE ?{key} ESCAPE '\\')"
+        ));
+    }
+    if clauses.is_empty() {
+        "1 = 1".into()
+    } else {
+        clauses.join(" AND ")
     }
 }
 
@@ -1418,7 +1084,11 @@ fn escape_fts_phrase(term: &str) -> String {
 // Search Previews & Excerpts
 // ---------------------------------------------------------------------------
 
-fn find_excerpt_in_text(text: &str, needle_lower: &str, fold_ascii: bool) -> Option<(usize, usize)> {
+fn find_excerpt_in_text(
+    text: &str,
+    needle_lower: &str,
+    fold_ascii: bool,
+) -> Option<(usize, usize)> {
     let at = if fold_ascii {
         text.to_ascii_lowercase().find(needle_lower)?
     } else {
@@ -1432,7 +1102,13 @@ fn find_excerpt_in_text(text: &str, needle_lower: &str, fold_ascii: bool) -> Opt
     }
 }
 
-fn build_excerpt(session_id: &str, message_id: &str, text: &str, at: usize, end: usize) -> HistorySearchPreview {
+fn build_excerpt(
+    session_id: &str,
+    message_id: &str,
+    text: &str,
+    at: usize,
+    end: usize,
+) -> HistorySearchPreview {
     let start = text[..at]
         .char_indices()
         .rev()
@@ -1467,13 +1143,19 @@ fn preview(id: &str, json: &[u8], needle: &str) -> Option<HistorySearchPreview> 
             continue;
         }
         let text = message.text.as_ref();
-        if let Some((at, end)) = find_excerpt_in_text(text, needle, fold_ascii) {
-            return Some(build_excerpt(id, message.id.as_ref(), text, at, end));
+        if find_excerpt_in_text(text, needle, fold_ascii).is_some() {
+            let safe = sanitize_fts_text(text);
+            if let Some((at, end)) = find_excerpt_in_text(&safe, needle, fold_ascii) {
+                return Some(build_excerpt(id, message.id.as_ref(), &safe, at, end));
+            }
         }
     }
 
     // Pass 2: multi-word query — match any individual search term in visible conversation turns.
-    let terms: Vec<&str> = needle.split_whitespace().filter(|t| !t.is_empty()).collect();
+    let terms: Vec<&str> = needle
+        .split_whitespace()
+        .filter(|t| !t.is_empty())
+        .collect();
     if terms.len() > 1 {
         for message in &messages {
             if message.kind != HistoryMessageKind::Conversation
@@ -1484,8 +1166,11 @@ fn preview(id: &str, json: &[u8], needle: &str) -> Option<HistorySearchPreview> 
             let text = message.text.as_ref();
             for term in &terms {
                 let term_fold = term.bytes().any(|byte| byte.is_ascii_alphabetic());
-                if let Some((at, end)) = find_excerpt_in_text(text, term, term_fold) {
-                    return Some(build_excerpt(id, message.id.as_ref(), text, at, end));
+                if find_excerpt_in_text(text, term, term_fold).is_some() {
+                    let safe = sanitize_fts_text(text);
+                    if let Some((at, end)) = find_excerpt_in_text(&safe, term, term_fold) {
+                        return Some(build_excerpt(id, message.id.as_ref(), &safe, at, end));
+                    }
                 }
             }
         }
@@ -1504,15 +1189,22 @@ fn fts_snippet_preview(
         .query_row(
             "SELECT snippet(history_sessions_fts, -1, ?1, ?2, '…', 14)
              FROM history_sessions_fts
-             WHERE session_id = ?3 AND history_sessions_fts MATCH ?4
+             WHERE rowid = (SELECT rowid FROM history_sessions WHERE id = ?3)
+               AND session_id = ?3 AND history_sessions_fts MATCH ?4
+               AND NOT EXISTS (SELECT 1 FROM history_fts_pending WHERE session_id=?3)
              LIMIT 1",
-            params![SNIPPET_START_MARKER, SNIPPET_END_MARKER, session_id, fts_query],
+            params![
+                SNIPPET_START_MARKER,
+                SNIPPET_END_MARKER,
+                session_id,
+                fts_query
+            ],
             |row| row.get(0),
         )
         .optional()
         .ok()
         .flatten();
-    let snippet = snippet?;
+    let snippet = snippet?.replace(CJK_SEPARATOR, "").replace('\u{e000}', "…");
     let start = snippet.find(SNIPPET_START_MARKER)?;
     let after_start = start + SNIPPET_START_MARKER.len();
     let end_rel = snippet[after_start..].find(SNIPPET_END_MARKER)?;
@@ -1574,6 +1266,54 @@ pub fn search_previews(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_backfill_batch_cannot_publish_over_newer_session_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("tickets.db")).unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO history_sessions
+                (id, tool, source_key, source_path, source_fingerprint, title, messages_json,
+                 usage_json, children_json, message_count, usage_count, partial, stale, favorite)
+                VALUES ('one','tool','key','path','fp','obsolete','[]','[]','[]',0,0,0,0,0)",
+                [],
+            )
+            .unwrap();
+            let old = pending_batch(conn)?.pop().unwrap().extract();
+            conn.execute(
+                "UPDATE history_sessions SET title='current' WHERE id='one'",
+                [],
+            )
+            .unwrap();
+            let tx = conn.transaction().unwrap();
+            assert!(!publish_backfill(&tx, &old)?);
+            assert!(has_unindexed_sessions(&tx)?);
+            let fresh = pending_batch(&tx)?.pop().unwrap().extract();
+            assert!(publish_backfill(&tx, &fresh)?);
+            assert!(!publish_backfill(&tx, &old)?);
+            assert_eq!(fts_counts(&tx)?, (1, 1));
+            let title: String = tx
+                .query_row("SELECT title FROM history_sessions_fts", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(title, "current");
+            tx.commit().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn term_budget_counts_separators_and_ignores_duplicate_paths() {
+        let mut terms = IndexTerms::new(' ', 9, 4);
+        for word in ["abc", "AbC", "def", "ghi", "i", "k"] {
+            terms.push(word);
+        }
+        assert_eq!(terms.text, "abc def i");
+        assert!(terms.full());
+    }
 
     #[test]
     fn excerpts_decode_the_text_and_leave_context_and_tool_output_folded() {
@@ -1713,20 +1453,50 @@ ref: {{{{cliora-secret:11111111-1111-4111-8111-111111111111}}}}"
             ("fts", sanitize_fts_text(&sample)),
             ("export", sanitize_export_text(&sample)),
         ] {
-            assert!(!cleaned.contains("sk-proj-1234567890abcdef1234567890\n"), "{label}: {cleaned}");
+            assert!(
+                !cleaned.contains("sk-proj-1234567890abcdef1234567890\n"),
+                "{label}: {cleaned}"
+            );
             assert!(!cleaned.contains(aws_key), "{label}: {cleaned}");
-            assert!(!cleaned.contains("ghp_1234567890abcdefghij123456"), "{label}: {cleaned}");
-            assert!(!cleaned.contains("supersecretvalue9999"), "{label}: {cleaned}");
-            assert!(!cleaned.contains("verysecretappvalue123"), "{label}: {cleaned}");
-            assert!(!cleaned.contains("ghp_abcdef12345678901234567890"), "{label}: {cleaned}");
-            assert!(!cleaned.contains("sk-proj-9999999999abcdef1234567890"), "{label}: {cleaned}");
+            assert!(
+                !cleaned.contains("ghp_1234567890abcdefghij123456"),
+                "{label}: {cleaned}"
+            );
+            assert!(
+                !cleaned.contains("supersecretvalue9999"),
+                "{label}: {cleaned}"
+            );
+            assert!(
+                !cleaned.contains("verysecretappvalue123"),
+                "{label}: {cleaned}"
+            );
+            assert!(
+                !cleaned.contains("ghp_abcdef12345678901234567890"),
+                "{label}: {cleaned}"
+            );
+            assert!(
+                !cleaned.contains("sk-proj-9999999999abcdef1234567890"),
+                "{label}: {cleaned}"
+            );
             assert!(!cleaned.contains(jwt), "{label}: {cleaned}");
             assert!(!cleaned.contains("mySecretPass1234"), "{label}: {cleaned}");
-            assert!(!cleaned.contains("AIzaSyA1234567890abcdef1234567890abcd"), "{label}: {cleaned}");
+            assert!(
+                !cleaned.contains("AIzaSyA1234567890abcdef1234567890abcd"),
+                "{label}: {cleaned}"
+            );
 
-            assert!(cleaned.contains("/Users/dev/docs/sk-proj-1234567890abcdef1234567890.md"), "{label}: {cleaned}");
-            assert!(cleaned.contains("https://github.com/org/repo.git"), "{label}: {cleaned}");
-            assert!(cleaned.contains("total_tokens: 123456789"), "{label}: {cleaned}");
+            assert!(
+                cleaned.contains("/Users/dev/docs/sk-proj-1234567890abcdef1234567890.md"),
+                "{label}: {cleaned}"
+            );
+            assert!(
+                cleaned.contains("https://github.com/org/repo.git"),
+                "{label}: {cleaned}"
+            );
+            assert!(
+                cleaned.contains("total_tokens: 123456789"),
+                "{label}: {cleaned}"
+            );
             assert!(cleaned.contains("token: $MY_TOKEN"), "{label}: {cleaned}");
             assert!(cleaned.contains("&page=1"), "{label}: {cleaned}");
         }

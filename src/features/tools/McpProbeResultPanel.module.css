@@ -53,6 +53,7 @@
 }
 
 .meta {
+  overflow-wrap: anywhere;
   color: var(--text-3);
   font-size: var(--fs-caption);
 }
@@ -94,6 +95,15 @@
   font-weight: var(--fw-medium);
 }
 
+.inventoryActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1_5);
+}
+
 .toolList {
   display: grid;
   gap: var(--space-1_5);
@@ -121,6 +131,7 @@
 }
 
 .toolName {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);

@@ -117,6 +117,8 @@ export function ConfigurationWorkspaceEditor(props: Props) {
   const opening = useRef(0);
   const sequence = useRef(0);
   const historyRequest = useRef(0);
+  const querySequence = useRef(0);
+  const startingQuery = useRef(false);
   const requestCancellation = useRef(false);
   const rawSequence = useRef(0);
   const latest = useRef(props); latest.current = props;
@@ -181,7 +183,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
       }
     }).catch(failure => { if (alive.current && opening.current === generation) { setError(messageOf(failure)); setAgentError(extractRemoteAgentFailure(failure) ? failure : null); setLoading(false); } });
     if (subject === 'common' && !remoteTargetId) void commonInfluence(toolId).then(value => { if (alive.current) setInfluence(value); }).catch(failure => { if (alive.current) setError(messageOf(failure)); });
-    return () => { controller.abort(); alive.current = false; opening.current++; sequence.current++; session.current?.close(); session.current = null; void cancelConfigurationDraft(id).catch(() => {}); latest.current.onDirtyChange(false); };
+    return () => { controller.abort(); alive.current = false; opening.current++; sequence.current++; querySequence.current++; session.current?.close(); session.current = null; void cancelConfigurationDraft(id).catch(() => {}); latest.current.onDirtyChange(false); };
   }, [openAttempt]);
   useEffect(() => {
     if (subject !== 'profile' || connectionChainAbsent || remoteTargetId) return;
@@ -204,7 +206,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
     const owner = session.current;
     if (!owner) throw new Error(t('tools.config.draftNotLoaded'));
     if (requestCancellation.current) throw new Error(t('tools.config.cancellingError'));
-    sequence.current++; setComparison(null); setCurrentConflict(null); setQuerying(false); setDirectory(null); setCheck(null); setVisibleSecret(null); setError('');
+    sequence.current++; querySequence.current++; setComparison(null); setCurrentConflict(null); setQuerying(false); setPreviewLoading(false); setDirectory(null); setCheck(null); setVisibleSecret(null); setError('');
     latest.current.onDirtyChange(true);
     const promise = owner.edit(work); updateValidity();
     try {
@@ -320,31 +322,34 @@ export function ConfigurationWorkspaceEditor(props: Props) {
   async function query(kind: 'directory' | 'check', paid = false) {
     const consent = session.current?.draft;
     if (paid && !await confirmAction(t('tools.config.paidConfirm'), () => alive.current && session.current?.draft.sessionId === consent?.sessionId && session.current?.draft.revision === consent?.revision, { title: t('tools.config.paidTitle'), confirmLabel: t('tools.config.paidAction') })) return;
+    if (querying || startingQuery.current || requestCancellation.current) return;
+    startingQuery.current = true;
     setQuerying(true); setError('');
     let token: number | undefined;
     try {
-      await flushSecret();
-      const owner = session.current; if (!owner || owner.pending) return;
+      try { await flushSecret(); } finally { startingQuery.current = false; }
+      const owner = session.current; if (!alive.current || !owner || owner.pending || requestCancellation.current || owner.draft.sessionId !== consent?.sessionId) return;
       if (!owner.isFieldValid('connection-form')) throw new Error(t('tools.config.connectionFirst'));
-      const started = owner.draft; token = ++sequence.current; setQuerying(true);
+      const started = owner.draft; token = ++querySequence.current; setQuerying(true);
       const result = kind === 'directory' ? await listConfigurationModels(started, true, search) : await checkConfigurationConnection(started, paid);
-      if (!alive.current || session.current !== owner || token !== sequence.current || !configurationRequestMatches(owner.draft, started, result)) return;
+      if (!alive.current || session.current !== owner || token !== querySequence.current || !configurationRequestMatches(owner.draft, started, result)) return;
       if ('directory' in result) { setDirectory(result.directory); setDirectoryOpen(true); setChosen(new Set()); catalogCache.current = { key: `${started.credential?.source ?? ''}|${configurationCredentialIdentity(started)}`, models: result.directory.models }; }
       else setCheck(result.check);
-    } catch (failure) { if (alive.current && (token === undefined || token === sequence.current)) setError(messageOf(failure)); }
-    finally { if (alive.current && (token === undefined || token === sequence.current)) setQuerying(false); }
+    } catch (failure) { if (alive.current && (token === undefined || token === querySequence.current)) setError(messageOf(failure)); }
+    finally { if (alive.current && (token === undefined || token === querySequence.current)) setQuerying(false); }
   }
   async function cancelRequests() {
     const owner = session.current;
     if (!owner || owner.pending || requestCancellation.current) return;
     const started = owner.draft;
-    sequence.current++; requestCancellation.current = true;
+    // A failed cancellation leaves the original query live and retryable.
+    requestCancellation.current = true;
     setCancelling(true); setError('');
     try {
       const next = await cancelConfigurationRequests(started);
       if (!alive.current || session.current !== owner || owner.draft.revision !== started.revision || owner.draft.requestGeneration !== started.requestGeneration) return;
       if (!owner.acceptSaved(next)) return;
-      setDraft(owner.draft); setQuerying(false); updateValidity();
+      querySequence.current++; setDraft(owner.draft); setQuerying(false); updateValidity();
     } catch (failure) {
       if (alive.current && session.current === owner) setError(messageOf(failure));
     } finally { requestCancellation.current = false; if (alive.current && session.current === owner) setCancelling(false); }

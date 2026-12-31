@@ -435,3 +435,77 @@ test('narrow reader keeps find accessible by keyboard and fits the More menu bel
   await page.keyboard.press('Control+f');
   await expect(page.getByRole('textbox', { name: '搜索会话' })).toBeFocused();
 });
+
+test('knowledge drafts preserve references, redact credentials and retain the conclusion of long Skill notes', async ({ page }) => {
+  const reference = '{{cliora-secret:11111111-1111-4111-8111-111111111111}}';
+  await page.evaluate(reference => {
+    const win = window as any;
+    const api = win.__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    win.__readerMessages[0].text = 'Check rollout ' + reference + '\nAuthorization: Bearer hidden-canary\n' + '日志'.repeat(3600) + '\nFinal result ✅';
+    win.__savedDrafts = [];
+    api.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'list_skill_packages') return [];
+      if (cmd === 'save_prompt' || cmd === 'save_skill_draft') {
+        win.__savedDrafts.push(args);
+        return {};
+      }
+      return invoke(cmd, args);
+    };
+  }, reference);
+  await page.getByRole('button', { name: '刷新本机记录' }).click();
+  const first = page.locator('[data-message-id="m1"]').first();
+  await expect(first).toContainText('Check rollout');
+  await first.locator('[data-distill-action="skill"]').click();
+  const skill = page.locator('[data-distill-dialog="skill"]');
+  const body = skill.locator('[data-distill-body]');
+  await expect(skill.locator('[data-distill-masked]')).toBeVisible();
+  await expect(body).toHaveValue(/Final result ✅/);
+  expect(await body.inputValue()).toContain(reference);
+  expect(await body.inputValue()).not.toContain('hidden-canary');
+  await skill.locator('[data-distill-skill-name]').fill('rollout-check');
+  await page.locator('[data-distill-confirm]').click();
+  await expect(skill).toHaveCount(0);
+  await first.locator('[data-distill-action="prompt"]').click();
+  const prompt = page.locator('[data-distill-dialog="prompt"]');
+  await expect(prompt.locator('[data-distill-tags]')).toHaveValue('Codex');
+  await page.locator('[data-distill-confirm]').click();
+  await expect(prompt).toHaveCount(0);
+  const drafts = await page.evaluate(() => (window as any).__savedDrafts);
+  expect(drafts).toHaveLength(2);
+  expect(drafts[0].content).toContain('name: rollout-check');
+  expect(drafts[1].draft.body).toContain(reference);
+  expect(JSON.stringify(drafts)).not.toContain('hidden-canary');
+});
+
+test('local indexing pauses, retries, and refreshes the active search once complete', async ({ page }) => {
+  await page.evaluate(() => {
+    const win = window as any;
+    const previous = win.__TAURI_INTERNALS__.invoke;
+    let stage = 'initial';
+    win.__indexStarts = 0;
+    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'cancel_history_fts_backfill') stage = 'paused';
+      else if (command === 'start_history_fts_backfill') {
+        win.__indexStarts += 1;
+        stage = win.__indexStarts === 1 ? 'active' : win.__indexStarts === 2 ? 'failed' : 'complete';
+      } else if (command !== 'get_history_fts_backfill_progress') return previous(command, args);
+      return { running: stage === 'active', cancelled: stage === 'paused', complete: stage === 'complete',
+        error: stage === 'failed' ? 'temporary' : null, indexedTotal: stage === 'complete' ? 2 : 1, sessionTotal: 2 };
+    };
+  });
+  await page.getByRole('button', { name: '刷新本机记录' }).click();
+  const bar = page.locator('[data-fts-backfill-bar]');
+  await bar.getByRole('button', { name: '暂停索引' }).click();
+  await expect(bar).toContainText('已暂停索引');
+  await page.getByRole('textbox', { name: '搜索会话' }).fill('正文');
+  await expect(page.locator('[data-session-id="a"]')).toHaveCount(0);
+  await bar.getByRole('button', { name: '继续索引' }).click();
+  await expect(bar).toContainText('索引构建失败');
+  const requests = () => page.evaluate(() => (window as any).__reader.filters.filter((f: any) => f.search === '正文').length);
+  const before = await requests();
+  await bar.getByRole('button', { name: '继续索引' }).click();
+  await expect(bar).toHaveCount(0);
+  await expect.poll(requests).toBe(before + 1);
+  expect(await page.evaluate(() => (window as any).__indexStarts)).toBe(3);
+});

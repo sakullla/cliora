@@ -109,23 +109,40 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
     measure();
     const list = listPane.current;
     let listShown = !!list?.clientWidth;
-    const observer = new ResizeObserver(() => {
-      measure();
-      // Without room for the reader either, the whole page is hidden and nothing changed places.
-      if (!pane.current?.clientWidth) { listShown = !!list?.clientWidth; return; }
-      const hidden = listShown && !list?.clientWidth;
+    const fromList = (target: Element) => list?.contains(target) || target.matches(`.${styles.resizer}`);
+    const updateFocus = () => {
+      const wasShown = listShown;
       listShown = !!list?.clientWidth;
-      if (!hidden) return;
-      // The browser may have taken the focus from the hidden list already; then it is on the body.
+      // If the whole page is hidden, nothing changed places.
+      if (!wasShown || listShown || !pane.current?.clientWidth) return;
+      // The browser may already have dropped the list's focus onto the body.
       const owner = node.ownerDocument;
       const active = owner.activeElement;
-      if (!active || active === owner.body || list?.contains(active) || active.matches(`.${styles.resizer}`)) {
+      if (!active || active === owner.body || fromList(active)) {
         pane.current.focus({ preventScroll: true });
       }
+    };
+    // A list can appear, take focus and disappear within one frame. Its
+    // final size is unchanged, so ResizeObserver may skip that transition.
+    let frame = 0;
+    const onFocus = (event: FocusEvent) => {
+      if (listShown || !(event.target instanceof Element) || !fromList(event.target)) return;
+      listShown = true;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(updateFocus);
+    };
+    node.addEventListener('focusin', onFocus);
+    const observer = new ResizeObserver(() => {
+      measure();
+      updateFocus();
     });
     observer.observe(node);
     if (list) observer.observe(list);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      node.removeEventListener('focusin', onFocus);
+      cancelAnimationFrame(frame);
+    };
   }, []);
   const clamp = (value: number) => Math.round(Math.max(minWidth, Math.min(room, value)));
   // A resize constrains the visible column, not the preference saved by a drag.

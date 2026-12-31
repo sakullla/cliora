@@ -132,17 +132,20 @@
 .contextToggle:disabled { cursor: default; opacity: 1; }
 .contextToggle > :is(svg, span) { flex: none; }
 .contextToggle > .contextDetail { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-3); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
-/* The time and the copy button take no room of their own: beside a question, in the gap above a reply. */
+/* Keep message actions inside the reader even when a long question occupies
+   the full bubble width and the conversation list is open alongside it. */
 @media (hover: hover) {
   .contextRow > :is(.copyMessage, time), .messageHead[data-named] > :is(.copyMessage, time) { opacity: 0; }
   .message:is(:hover, :focus-within) :is(.contextRow, .messageHead) > :is(.copyMessage, time) { opacity: 1; }
   .messageHead:not([data-named]) { position: absolute; z-index: 1; opacity: 0; }
   .message:is(:hover, :focus-within) .messageHead { opacity: 1; }
   .messageContent > .messageHead:not([data-named]) { top: calc(var(--space-3_5) * -1); right: 0; padding-left: var(--space-2); border-radius: var(--radius-sm); background: var(--surface); }
-  .userColumn > .messageHead { top: var(--space-1_5); right: calc(100% + var(--space-1_5)); flex-direction: row-reverse; }
+  .message[data-role="user"]:not([data-context]) { padding-top: calc(var(--space-6) + var(--space-1)); }
+  .userColumn { position: static; }
+  .userColumn > .messageHead { top: var(--space-0_5); right: 0; max-width: 100%; }
 }
 
-/* Knowledge distillation actions & prefill confirmation dialog (R9). */
+/* Knowledge distillation actions (R9). */
 .distillActions { display: inline-flex; align-items: center; gap: var(--space-0_5); }
 .distillBtn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; }
 .distillBtn:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
@@ -152,19 +155,3 @@
 }
 .menuDivider { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px solid var(--line); }
 .menuGroupTitle { padding: var(--space-1) var(--space-2_5) var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); }
-.distillForm { display: grid; gap: var(--space-3); min-width: 0; }
-.distillField { display: grid; gap: var(--space-1); min-width: 0; }
-.distillField > span { color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.distillField input, .distillField textarea { width: 100%; min-width: 0; }
-.distillField textarea { min-height: 180px; resize: vertical; font-family: inherit; line-height: 1.6; }
-.distillRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2_5); min-width: 0; }
-.distillPathRow { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
-.distillPathRow > input { flex: 1 1 auto; min-width: 0; }
-.distillHint { margin: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; }
-.distillHint[data-tone="error"] { color: var(--danger); }
-.distillNote { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--info-soft); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; }
-.distillNote > svg { flex: none; margin-top: var(--space-0_5); color: var(--info); }
-.distillWarn { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); color: var(--warning); font-size: var(--fs-caption); line-height: 1.5; }
-.distillWarn > svg { flex: none; margin-top: var(--space-0_5); }
-.distillError { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-caption); line-height: 1.5; }
-.distillCheck { display: flex; align-items: center; gap: var(--space-2); color: var(--text); font-size: var(--fs-control); cursor: pointer; }

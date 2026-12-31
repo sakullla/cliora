@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFolder } from '@tauri-apps/plugin-dialog';
 import { FilterSelect } from '../../components/FilterSelect';
@@ -7,27 +7,25 @@ import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, IconButton, Segmented } from '../../components/ui';
 import { agentTeam, nativeAvailable } from '../../lib/native';
-import type { AdapterDescriptor } from '../../types/native';
+import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 import type {
   CreateTeamInput,
   CreateTeamMemberInput,
   MemberLaunchMode,
   TeamDetail,
-  VerificationGate,
 } from '../../types/team';
 import {
   buildDefaultTeamMembers,
   createDraftMemberId,
-  DEFAULT_MAX_AUTO_ROUNDS,
-  DEFAULT_MAX_CONCURRENCY,
-  DEFAULT_MAX_GATE_RETRIES,
   inferRolePresetId,
-  splitMultilineList,
+  isTeamTool,
   TEAM_ROLE_PRESETS,
   validateTeamDraft,
   type TeamRolePresetId,
-  type TeamTaskDraft,
 } from './teamModel';
+import { chooseReviewer, editTask, taskInput, type EditableTask } from './taskDraft';
+import { limitDraft, parseLimits, TeamLimitFields } from './TeamLimitFields';
+import { TeamTaskFields } from './TeamTaskFields';
 import styles from './TeamLaunchDialog.module.css';
 
 export type TeamLaunchDialogProps = {
@@ -40,122 +38,73 @@ export type TeamLaunchDialogProps = {
   onClose: () => void;
 };
 
-type EditableTask = {
-  clientKey: string;
-  title: string;
-  goal: string;
-  ownedPathsRaw: string;
-  acceptanceRaw: string;
-  dependsOn: string[];
-  gateKind: 'none' | 'command' | 'reviewer';
-  gateCommand: string;
-  gateReviewerMemberId: string;
-  gateReviewerInstructions: string;
-};
+export function TeamLaunchDialog(props: TeamLaunchDialogProps) {
+  return props.open ? <TeamLaunchForm {...props} /> : null;
+}
 
-export function TeamLaunchDialog({
+function TeamLaunchForm({
   open,
   tools,
   defaultWorkspaceDir,
-  defaultProjectId,
+  defaultProjectId: initialProjectId,
   preferredToolId,
   onCreated,
   onClose,
 }: TeamLaunchDialogProps) {
   const { t } = useTranslation();
   const launchableTools = useMemo(
-    () => tools.filter((tool) => tool.launchForm !== 'desktop'),
+    () => tools.filter(isTeamTool),
     [tools],
   );
 
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('');
-  const [workspaceDir, setWorkspaceDir] = useState('');
-  const [maxConcurrency, setMaxConcurrency] = useState(DEFAULT_MAX_CONCURRENCY);
-  const [maxAutoRounds, setMaxAutoRounds] = useState(DEFAULT_MAX_AUTO_ROUNDS);
-  const [maxGateRetries, setMaxGateRetries] = useState(DEFAULT_MAX_GATE_RETRIES);
-  const [costBudget, setCostBudget] = useState('');
+  const [initialDirectory] = useState(() => defaultWorkspaceDir?.trim() ?? '');
+  const [workspaceDir, setWorkspaceDir] = useState(initialDirectory);
+  const [defaultProjectId] = useState(initialProjectId);
+  const [limits, setLimits] = useState(() => limitDraft());
+  const [leadOnlyPlanning, setLeadOnlyPlanning] = useState(false);
   const [members, setMembers] = useState<CreateTeamMemberInput[]>([]);
   const [tasks, setTasks] = useState<EditableTask[]>([]);
+  const nextTaskKey = useRef(1);
   const [autoLaunch, setAutoLaunch] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  // While a user is editing, adapter refreshes must not reset their form.
   useEffect(() => {
-    if (!open) return;
-    setName('');
-    setGoal('');
-    setWorkspaceDir(defaultWorkspaceDir?.trim() ?? '');
-    setMaxConcurrency(DEFAULT_MAX_CONCURRENCY);
-    setMaxAutoRounds(DEFAULT_MAX_AUTO_ROUNDS);
-    setMaxGateRetries(DEFAULT_MAX_GATE_RETRIES);
-    setCostBudget('');
-    setMembers(
-      buildDefaultTeamMembers(launchableTools, preferredToolId).map((member) => ({
-        ...member,
-        id: member.id ?? createDraftMemberId(),
-        model: member.model ?? '',
-      })),
-    );
-    setTasks([]);
-    setAutoLaunch(true);
-    setSubmitting(false);
-    setError('');
-  }, [open, defaultWorkspaceDir, launchableTools, preferredToolId]);
-
-  const parsedBudget = useMemo(() => {
-    const trimmed = costBudget.trim();
-    if (!trimmed) return null;
-    const value = Number(trimmed);
-    return Number.isFinite(value) ? value : -1;
-  }, [costBudget]);
+    if (members.length || !launchableTools.length) return;
+    setMembers(buildDefaultTeamMembers(launchableTools, preferredToolId).map((member) => ({
+      ...member, id: createDraftMemberId(),
+    })));
+  }, [members.length, launchableTools, preferredToolId]);
 
   const draftInput = useMemo<CreateTeamInput>(() => {
+    const { maxTotalWakes, ...guardrails } = parseLimits(limits);
     const normalizedMembers: CreateTeamMemberInput[] = members.map((member) => ({
       ...member,
-      model: member.model?.trim() ? member.model.trim() : null,
+      model: member.launchMode === 'acp' && member.model?.trim() ? member.model.trim() : null,
       rolePrompt: member.rolePrompt?.trim() ?? '',
     }));
-    const taskInputs: TeamTaskDraft[] = tasks.map((task) => {
-      let verificationGate: VerificationGate | null = null;
-      if (task.gateKind === 'command' && task.gateCommand.trim()) {
-        const parts = task.gateCommand.trim().split(/\s+/);
-        verificationGate = { kind: 'command', command: parts[0], args: parts.slice(1) };
-      } else if (task.gateKind === 'reviewer' && task.gateReviewerMemberId.trim()) {
-        const instructions = task.gateReviewerInstructions.trim();
-        verificationGate = {
-          kind: 'reviewer',
-          reviewerMemberId: task.gateReviewerMemberId.trim(),
-          ...(instructions ? { instructions } : {}),
-        };
-      }
-      return {
-        clientKey: task.clientKey,
-        title: task.title,
-        goal: task.goal,
-        dependsOn: task.dependsOn,
-        ownedPaths: splitMultilineList(task.ownedPathsRaw),
-        acceptanceCriteria: splitMultilineList(task.acceptanceRaw),
-        verificationGate,
-      };
-    });
     return {
       name: name.trim(),
       goal: goal.trim(),
-      projectId: defaultProjectId ?? null,
+      projectId: initialDirectory === workspaceDir.trim() ? defaultProjectId ?? null : null,
       workspaceDir: workspaceDir.trim(),
-      maxConcurrency,
-      maxAutoRounds,
-      maxGateRetries,
-      costBudgetUsd: parsedBudget,
+      ...guardrails,
+      maxGateRetries: Number(limits.maxGateRetries),
+      config: { maxTotalWakes, leadOnlyPlanning },
       members: normalizedMembers,
-      tasks: taskInputs,
+      tasks: tasks.map((task) => ({ ...taskInput(task), clientKey: task.clientKey })),
     };
-  }, [name, goal, defaultProjectId, workspaceDir, maxConcurrency, maxAutoRounds, maxGateRetries, parsedBudget, members, tasks]);
+  }, [name, goal, defaultProjectId, initialDirectory, workspaceDir, limits, leadOnlyPlanning, members, tasks]);
 
   const issues = useMemo(() => validateTeamDraft(draftInput), [draftInput]);
 
-  if (!open) return null;
+  const unavailable = members.some((member) => !launchableTools.some((tool) =>
+    tool.id === member.toolId && (member.launchMode !== 'acp' || tool.acp?.state === 'supported')
+      && (member.permissionProfile !== 'auto_yolo' || launchYoloSupport(tool, member.launchMode ?? 'terminal').available),
+  ));
 
   function addMember() {
     const nextTool = launchableTools[members.length % Math.max(1, launchableTools.length)];
@@ -172,7 +121,7 @@ export function TeamLaunchDialog({
         toolId: nextTool.id,
         launchMode: nextTool.acp?.state === 'supported' ? 'acp' : 'terminal',
         model: '',
-        permissionProfile: 'workspace_safe',
+        permissionProfile: nextTool.acp?.state === 'supported' ? 'workspace_safe' : 'manual',
         sharedDirectory: false,
       },
     ]);
@@ -205,41 +154,19 @@ export function TeamLaunchDialog({
     }
     setMembers(nextMembers);
     if (removedId) {
-      const fallbackReviewer = nextMembers.find((m) => inferRolePresetId(m.role) === 'reviewer')?.id
-        ?? nextMembers[0]?.id
-        ?? '';
-      setTasks((prev) =>
-        prev.map((task) =>
-          task.gateReviewerMemberId === removedId
-            ? { ...task, gateReviewerMemberId: fallbackReviewer }
-            : task,
-        ),
-      );
+      setTasks((prev) => prev.map((task) => {
+        const assignedMemberId = task.assignedMemberId === removedId ? '' : task.assignedMemberId;
+        return {
+          ...task, assignedMemberId,
+          gateReviewerMemberId: chooseReviewer(nextMembers, assignedMemberId, task.gateReviewerMemberId),
+        };
+      }));
     }
   }
 
   function addTask() {
-    const key = `t${tasks.length + 1}`;
-    const defaultReviewerId =
-      members.find((m) => inferRolePresetId(m.role) === 'reviewer')?.id
-      ?? members.find((m) => m.isLead)?.id
-      ?? members[0]?.id
-      ?? '';
-    setTasks((prev) => [
-      ...prev,
-      {
-        clientKey: key,
-        title: '',
-        goal: '',
-        ownedPathsRaw: '',
-        acceptanceRaw: '',
-        dependsOn: [],
-        gateKind: 'none',
-        gateCommand: '',
-        gateReviewerMemberId: defaultReviewerId,
-        gateReviewerInstructions: '',
-      },
-    ]);
+    const task = editTask('t' + nextTaskKey.current++);
+    setTasks((prev) => [...prev, task]);
   }
 
   function updateTask(index: number, patch: Partial<EditableTask>) {
@@ -274,7 +201,7 @@ export function TeamLaunchDialog({
   }
 
   async function handleSubmit() {
-    if (submitting || issues.length > 0 || !nativeAvailable) return;
+    if (submitting || issues.length > 0 || unavailable || !nativeAvailable) return;
     setSubmitting(true);
     setError('');
     try {
@@ -291,11 +218,14 @@ export function TeamLaunchDialog({
     }
   }
 
-  const cycleIssue = issues.find((i) => i.kind === 'task_cycle');
+  const cycle = issues.find((i) => i.kind === 'task_cycle')?.cycle;
+  const cyclePreview = cycle && cycle.length > 13 ? [...cycle.slice(0, 12), '…', cycle[0]] : cycle;
 
   return (
     <GuideDialog
       open={open}
+      wide
+      closeDisabled={submitting}
       title={t('sessions.teamCreateTitle')}
       hint={t('sessions.teamCreateHint')}
       onClose={onClose}
@@ -310,11 +240,12 @@ export function TeamLaunchDialog({
             <span>{t('sessions.teamAutoLaunchMembers')}</span>
           </label>
           <span className="dialog-footer-gap" />
-          <Button onClick={onClose}>{t('common.dialog.cancel')}</Button>
+          <Button disabled={submitting} onClick={onClose}>{t('common.dialog.cancel')}</Button>
           <Button
             variant="primary"
             loading={submitting}
-            disabled={submitting || issues.length > 0 || !launchableTools.length}
+            disabled={submitting || issues.length > 0 || unavailable || !launchableTools.length || !nativeAvailable}
+            data-dialog-save=""
             data-team-create-submit=""
             onClick={() => void handleSubmit()}
           >
@@ -323,7 +254,7 @@ export function TeamLaunchDialog({
         </>
       }
     >
-      <div className={styles.dialogBody} data-team-launch-dialog="">
+      <div className={styles.dialogBody} data-team-launch-dialog="" inert={submitting}>
         <div className={styles.grid}>
           <label className={styles.field}>
             <span>{t('sessions.teamNameLabel')}</span>
@@ -372,6 +303,11 @@ export function TeamLaunchDialog({
             onChange={(event) => setGoal(event.currentTarget.value)}
           />
         </label>
+        {issues.some((item) => item.kind === 'team_size') && (
+          <p role="alert" className={styles.error}>{t('sessions.teamIssue_team_size')}</p>
+        )}
+        {name.trim() && !workspaceDir.trim() && <p className={styles.mutedHint}>{t('sessions.teamIssue_empty_workspace')}</p>}
+        {name.trim() && !goal.trim() && !tasks.length && <p className={styles.mutedHint}>{t('sessions.teamIssue_missing_goal')}</p>}
 
         <section className={styles.section}>
           <header className={styles.sectionHead}>
@@ -387,10 +323,19 @@ export function TeamLaunchDialog({
               {t('sessions.teamAddMember')}
             </Button>
           </header>
+          {(!launchableTools.length || unavailable) && <p role="alert" className={styles.error}>{t('sessions.teamNoTools')}</p>}
+          {members.some((member) => member.launchMode === 'terminal') && (
+            <p className={styles.mutedHint}>{t('sessions.teamTerminalHint')}</p>
+          )}
+          {members.some((member) => member.permissionProfile === 'auto_yolo') && (
+            <p role="alert" className={styles.error}>{t('sessions.teamYoloWarning')}</p>
+          )}
           <div className={styles.memberList}>
             {members.map((member, index) => {
               const tool = launchableTools.find((item) => item.id === member.toolId) ?? null;
               const acpSupported = tool?.acp?.state === 'supported';
+              const mode = member.launchMode ?? 'terminal';
+              const yolo = launchYoloSupport(tool, mode).available;
               const presetValue = inferRolePresetId(member.role);
               return (
                 <div key={member.id ?? index} className={styles.memberCard} data-team-member-draft={index}>
@@ -403,7 +348,7 @@ export function TeamLaunchDialog({
                       placeholder={t('sessions.teamMemberName')}
                       onChange={(event) => updateMember(index, { name: event.currentTarget.value })}
                     />
-                    <FilterSelect
+                    <FilterSelect className={styles.select}
                       label={t('sessions.teamMemberRolePreset')}
                       value={presetValue}
                       options={[
@@ -442,7 +387,7 @@ export function TeamLaunchDialog({
                     )}
                   </div>
                   <div className={styles.memberControls}>
-                    <FilterSelect
+                    <FilterSelect className={styles.select}
                       label={t('sessions.teamMemberCli')}
                       value={member.toolId}
                       options={launchableTools.map((item) => ({
@@ -452,17 +397,25 @@ export function TeamLaunchDialog({
                       }))}
                       onChange={(nextToolId) => {
                         const next = launchableTools.find((item) => item.id === nextToolId);
+                        if (nextToolId === member.toolId) return;
+                        const mode = next?.acp?.state === 'supported' ? 'acp' : 'terminal';
                         updateMember(index, {
                           toolId: nextToolId,
-                          launchMode: next?.acp?.state === 'supported' ? 'acp' : 'terminal',
+                          model: '',
+                          launchMode: mode,
+                          permissionProfile: mode === 'acp' && member.permissionProfile === 'workspace_safe'
+                            ? 'workspace_safe' : 'manual',
                         });
                       }}
                     />
                     <Segmented<MemberLaunchMode>
                       size="sm"
                       label={t('sessions.teamMemberMode')}
-                      value={acpSupported ? (member.launchMode ?? 'acp') : 'terminal'}
-                      onChange={(mode) => updateMember(index, { launchMode: mode })}
+                      value={mode}
+                      onChange={(nextMode) => {
+                        if (nextMode === mode) return;
+                        updateMember(index, { launchMode: nextMode, permissionProfile: 'manual', model: '' });
+                      }}
                       options={[
                         { value: 'acp', label: t('sessions.acpModeChat'), disabled: !acpSupported },
                         { value: 'terminal', label: t('sessions.acpModeTerminal') },
@@ -471,19 +424,20 @@ export function TeamLaunchDialog({
                     <input
                       type="text"
                       className={styles.memberModel}
+                      disabled={member.launchMode !== 'acp'}
                       data-team-member-model={index}
                       value={member.model ?? ''}
                       aria-label={t('sessions.teamMemberModel')}
                       placeholder={t('sessions.teamMemberModelPlaceholder')}
                       onChange={(event) => updateMember(index, { model: event.currentTarget.value })}
                     />
-                    <FilterSelect
+                    <FilterSelect className={styles.select}
                       label={t('sessions.acpPermissionProfileLabel')}
                       value={member.permissionProfile ?? 'workspace_safe'}
                       options={[
                         { value: 'manual', label: t('sessions.acpPermissionProfile_manual') },
-                        { value: 'workspace_safe', label: t('sessions.acpPermissionProfile_workspace_safe') },
-                        { value: 'auto_yolo', label: t('sessions.acpPermissionProfile_auto_yolo') },
+                        ...(mode === 'acp' ? [{ value: 'workspace_safe', label: t('sessions.acpPermissionProfile_workspace_safe') }] : []),
+                        ...(yolo ? [{ value: 'auto_yolo', label: t('sessions.acpPermissionProfile_auto_yolo') }] : []),
                       ]}
                       onChange={(profile) => updateMember(index, { permissionProfile: profile })}
                     />
@@ -497,7 +451,7 @@ export function TeamLaunchDialog({
                     </label>
                   </div>
                   <textarea
-                    rows={1}
+                    rows={2}
                     className={styles.memberRolePrompt}
                     data-team-member-role-prompt={index}
                     value={member.rolePrompt ?? ''}
@@ -505,6 +459,9 @@ export function TeamLaunchDialog({
                     placeholder={t('sessions.teamMemberRolePromptPlaceholder')}
                     onChange={(event) => updateMember(index, { rolePrompt: event.currentTarget.value })}
                   />
+                  {issues.some((item) => item.kind === 'member_size' && item.index === index) && (
+                    <p role="alert" className={styles.error}>{t('sessions.teamIssue_member_size')}</p>
+                  )}
                 </div>
               );
             })}
@@ -534,6 +491,7 @@ export function TeamLaunchDialog({
                     <span className={styles.taskKey}>{task.clientKey}</span>
                     <input
                       type="text"
+                      aria-label={t('sessions.teamTaskTitlePlaceholder')}
                       className={styles.taskTitle}
                       value={task.title}
                       placeholder={t('sessions.teamTaskTitlePlaceholder')}
@@ -546,69 +504,7 @@ export function TeamLaunchDialog({
                       onClick={() => removeTask(idx)}
                     />
                   </div>
-                  <div className={styles.grid}>
-                    <input
-                      type="text"
-                      value={task.ownedPathsRaw}
-                      placeholder={t('sessions.teamTaskOwnedPathsPlaceholder')}
-                      onChange={(event) => updateTask(idx, { ownedPathsRaw: event.currentTarget.value })}
-                    />
-                    <Segmented<'none' | 'command' | 'reviewer'>
-                      size="sm"
-                      label={t('sessions.teamTaskGateKind')}
-                      value={task.gateKind}
-                      onChange={(nextGate) => {
-                        const fallbackReviewer =
-                          task.gateReviewerMemberId
-                          || members.find((m) => inferRolePresetId(m.role) === 'reviewer')?.id
-                          || members.find((m) => m.isLead)?.id
-                          || members[0]?.id
-                          || '';
-                        updateTask(idx, {
-                          gateKind: nextGate,
-                          ...(nextGate === 'reviewer' ? { gateReviewerMemberId: fallbackReviewer } : {}),
-                        });
-                      }}
-                      options={[
-                        { value: 'none', label: t('sessions.teamTaskGateNone') },
-                        { value: 'command', label: t('sessions.teamTaskGateCommand') },
-                        { value: 'reviewer', label: t('sessions.teamTaskGateReviewer') },
-                      ]}
-                    />
-                  </div>
-                  {task.gateKind === 'command' && (
-                    <div className={styles.gateRow}>
-                      <input
-                        type="text"
-                        data-team-task-gate-cmd={idx}
-                        value={task.gateCommand}
-                        placeholder={t('sessions.teamTaskGateCmdPlaceholder')}
-                        onChange={(event) => updateTask(idx, { gateCommand: event.currentTarget.value })}
-                      />
-                    </div>
-                  )}
-                  {task.gateKind === 'reviewer' && (
-                    <div className={styles.gateRow}>
-                      <FilterSelect
-                        label={t('sessions.teamTaskGateReviewerSelect')}
-                        value={task.gateReviewerMemberId}
-                        options={members
-                          .filter((m) => Boolean(m.id))
-                          .map((m) => ({
-                            value: m.id!,
-                            label: m.name.trim() || m.role || m.toolId,
-                          }))}
-                        onChange={(reviewerMemberId) => updateTask(idx, { gateReviewerMemberId: reviewerMemberId })}
-                      />
-                      <input
-                        type="text"
-                        data-team-task-gate-instructions={idx}
-                        value={task.gateReviewerInstructions}
-                        placeholder={t('sessions.teamTaskGateReviewerInstructionsPlaceholder')}
-                        onChange={(event) => updateTask(idx, { gateReviewerInstructions: event.currentTarget.value })}
-                      />
-                    </div>
-                  )}
+                  <TeamTaskFields task={task} members={members} index={idx} onChange={(patch) => updateTask(idx, patch)} />
                   {tasks.length > 1 && (
                     <div className={styles.depRow}>
                       <span>{t('sessions.teamTaskDependsOn')}</span>
@@ -621,6 +517,7 @@ export function TeamLaunchDialog({
                               key={other.clientKey}
                               type="button"
                               className={styles.depChip}
+                              aria-pressed={active}
                               data-active={active || undefined}
                               onClick={() => toggleTaskDep(idx, other.clientKey)}
                             >
@@ -634,9 +531,9 @@ export function TeamLaunchDialog({
               ))}
             </div>
           )}
-          {cycleIssue && (
+          {cyclePreview && (
             <p className={styles.error} role="alert" data-team-cycle-error="">
-              {t('sessions.teamCycleDetected', { cycle: cycleIssue.cycle.join(' → ') })}
+              {t('sessions.teamCycleDetected', { cycle: cyclePreview.join(' → ') })}
             </p>
           )}
         </section>
@@ -645,49 +542,12 @@ export function TeamLaunchDialog({
           <header className={styles.sectionHead}>
             <strong>{t('sessions.teamGuardrailsHeading')}</strong>
           </header>
-          <div className={styles.guardrailGrid}>
-            <label className={styles.field}>
-              <span>{t('sessions.teamMaxConcurrency')}</span>
-              <input
-                type="number"
-                min={1}
-                max={16}
-                value={maxConcurrency}
-                onChange={(event) => setMaxConcurrency(Number(event.currentTarget.value))}
-              />
-            </label>
-            <label className={styles.field}>
-              <span>{t('sessions.teamMaxAutoRounds')}</span>
-              <input
-                type="number"
-                min={1}
-                max={50}
-                value={maxAutoRounds}
-                onChange={(event) => setMaxAutoRounds(Number(event.currentTarget.value))}
-              />
-            </label>
-            <label className={styles.field}>
-              <span>{t('sessions.teamMaxGateRetries')}</span>
-              <input
-                type="number"
-                min={0}
-                max={10}
-                value={maxGateRetries}
-                onChange={(event) => setMaxGateRetries(Number(event.currentTarget.value))}
-              />
-            </label>
-            <label className={styles.field}>
-              <span>{t('sessions.teamCostBudgetUsd')}</span>
-              <input
-                type="number"
-                min={0}
-                step="0.5"
-                value={costBudget}
-                placeholder={t('sessions.teamCostBudgetOptional')}
-                onChange={(event) => setCostBudget(event.currentTarget.value)}
-              />
-            </label>
-          </div>
+          <TeamLimitFields value={limits} onChange={setLimits} />
+          <label className={styles.inlineCheck}>
+            <input type="checkbox" data-team-lead-only="" checked={leadOnlyPlanning}
+              onChange={(event) => setLeadOnlyPlanning(event.target.checked)} />
+            {t('sessions.teamLeadOnlyPlanning')}
+          </label>
         </section>
 
         <p className={styles.zeroResidueNote}>

@@ -6,6 +6,8 @@
 //! group / Windows Job Object for zero-zombie cleanup, and disables HTTP
 //! redirects for HTTP/SSE servers.
 
+mod web;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -26,6 +28,8 @@ const MAX_STDERR_CAPTURE_BYTES: usize = 16 * 1024;
 const MAX_STDERR_EXCERPT_CHARS: usize = 2048;
 const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SSE_EVENTS: usize = 64;
+const MAX_LIST_PAGES: usize = 32;
+const MAX_TOOLS: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(
@@ -131,10 +135,7 @@ fn resolve_env_reference(value: &str) -> String {
         .or_else(|| inner.strip_prefix("{env:"))
         .and_then(|tail| tail.strip_suffix('}'))
         .filter(|name| {
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         });
     if let Some(name) = var_name {
         if let Ok(resolved) = std::env::var(name) {
@@ -151,17 +152,26 @@ fn resolve_map_and_collect_secrets(
     let mut resolved = IndexMap::new();
     for (key, raw_value) in map {
         let final_value = resolve_env_reference(raw_value);
-        let is_sensitive = mcp::sensitive_key(key)
-            || raw_value.starts_with("Bearer ")
-            || final_value.starts_with("Bearer ");
+        let is_sensitive = sensitive_name(key)
+            || final_value != *raw_value
+            || final_value
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("Bearer "));
         if is_sensitive {
             for candidate in [raw_value.as_str(), final_value.as_str()] {
                 let trimmed = candidate.trim();
-                if trimmed.len() >= 4 && !mcp::is_reference(trimmed) {
+                if !trimmed.is_empty() && !mcp::is_reference(trimmed) {
                     secrets.push(trimmed.to_owned());
                 }
-                if let Some(token) = trimmed.strip_prefix("Bearer ").map(str::trim) {
-                    if token.len() >= 4 && !mcp::is_reference(token) {
+                if let Some(token) = trimmed
+                    .split_once(' ')
+                    .filter(|(prefix, _)| {
+                        prefix.eq_ignore_ascii_case("Bearer")
+                            || prefix.eq_ignore_ascii_case("Basic")
+                    })
+                    .map(|(_, value)| value.trim())
+                {
+                    if !token.is_empty() && !mcp::is_reference(token) {
                         secrets.push(token.to_owned());
                     }
                 }
@@ -179,7 +189,7 @@ pub(crate) fn redact_secrets(text: &str, secrets: &[String]) -> String {
     let mut sorted: Vec<&str> = secrets
         .iter()
         .map(String::as_str)
-        .filter(|s| s.len() >= 4)
+        .filter(|s| !s.is_empty())
         .collect();
     sorted.sort_by_key(|a| std::cmp::Reverse(a.len()));
     sorted.dedup();
@@ -192,42 +202,71 @@ pub(crate) fn redact_secrets(text: &str, secrets: &[String]) -> String {
     out
 }
 
-fn sanitize_and_truncate_stderr(raw: &[u8], secrets: &[String]) -> Option<String> {
-    let text = String::from_utf8_lossy(raw);
-    let cleaned = redact_secrets(text.trim(), secrets);
-    if cleaned.is_empty() {
-        return None;
-    }
-    let mut excerpt: String = cleaned
+fn display_text(text: &str, secrets: &[String], limit: usize) -> String {
+    let clean = redact_secrets(text, secrets);
+    let plain = crate::text_redaction::sanitize_fts_text(&clean);
+    let mut chars = plain
         .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .take(MAX_STDERR_EXCERPT_CHARS)
-        .collect();
-    if cleaned.chars().count() > MAX_STDERR_EXCERPT_CHARS {
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+    let mut excerpt: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
         excerpt.push('…');
     }
-    Some(excerpt)
+    excerpt
 }
 
-fn extract_tool_parameters(schema: &Value) -> Vec<String> {
-    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
-        return Vec::new();
+fn sanitize_and_truncate_stderr(raw: &[u8], secrets: &[String]) -> Option<String> {
+    // A truncated final line could end midway through a literal credential.
+    let complete = if raw.len() >= MAX_STDERR_CAPTURE_BYTES {
+        &raw[..raw.iter().rposition(|b| *b == b'\n').unwrap_or(0)]
+    } else {
+        raw
     };
-    let required: std::collections::HashSet<&str> = schema
+    let text = String::from_utf8_lossy(complete);
+    let excerpt = display_text(text.trim(), secrets, MAX_STDERR_EXCERPT_CHARS);
+    (!excerpt.is_empty()).then_some(excerpt)
+}
+
+fn summarize_tool(item: &Value, secrets: &[String]) -> Result<McpProbedTool, String> {
+    let name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("MCP 工具缺少名称")?;
+    let schema = item
+        .get("inputSchema")
+        .filter(|s| s.is_object())
+        .ok_or("MCP 工具缺少输入参数定义")?;
+    let required: std::collections::HashSet<_> = schema
         .get("required")
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    properties
-        .keys()
-        .map(|key| {
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut parameters = Vec::new();
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for key in properties.keys().take(32) {
+            let mut label = display_text(key, secrets, 96);
             if required.contains(key.as_str()) {
-                format!("{key}*")
-            } else {
-                key.clone()
+                label.push('*');
             }
-        })
-        .collect()
+            parameters.push(label);
+        }
+        if properties.len() > 32 {
+            parameters.push("…".into());
+        }
+    }
+    // Pricing estimates use the complete definition, not the compact UI excerpt.
+    Ok(McpProbedTool {
+        name: display_text(name, secrets, 256),
+        description: item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|s| display_text(s, secrets, 512)),
+        parameters,
+        schema_bytes: serde_json::to_vec(item).map_or(0, |bytes| bytes.len()),
+    })
 }
 
 fn estimate_tokens_from_tools(tools: &[McpProbedTool]) -> usize {
@@ -260,7 +299,7 @@ fn failed_result(
         estimated_context_tokens: 0,
         estimated_context_is_approximate: true,
         error_category: Some(category),
-        error: Some(redact_secrets(&message, secrets)),
+        error: Some(display_text(&message, secrets, MAX_STDERR_EXCERPT_CHARS)),
         stderr_excerpt,
         checked_at: now_secs(),
     }
@@ -337,8 +376,7 @@ pub async fn probe_mcp_server(
 pub async fn probe_mcp_spec(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult {
     match spec.transport {
         McpTransport::Stdio => probe_stdio(spec, timeout).await,
-        McpTransport::Http => probe_http(spec, timeout).await,
-        McpTransport::Sse => probe_sse(spec, timeout).await,
+        McpTransport::Http | McpTransport::Sse => web::probe(spec, timeout).await,
     }
 }
 
@@ -410,11 +448,7 @@ fn has_windows_spawn_extension(name: &str) -> bool {
         })
 }
 
-fn resolve_stdio_executable_in_dirs(
-    command: &str,
-    dirs: &[PathBuf],
-    windows: bool,
-) -> PathBuf {
+fn resolve_stdio_executable_in_dirs(command: &str, dirs: &[PathBuf], windows: bool) -> PathBuf {
     let trimmed = command.trim();
     let direct = Path::new(trimmed);
     if direct.components().count() > 1 || direct.is_absolute() {
@@ -612,7 +646,7 @@ async fn probe_stdio(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult
 
     let handshake = async {
         let client = ()
-            .serve((stdout, stdin))
+            .serve((stdout.take(MAX_HTTP_BODY_BYTES as u64), stdin))
             .await
             .map_err(|error| format!("MCP initialize 握手失败：{error}"))?;
         let peer_info = client.peer_info();
@@ -626,7 +660,7 @@ async fn probe_stdio(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult
             .map(|si| si.version.clone());
         let protocol_version = peer_info
             .as_ref()
-            .map(|info| format!("{:?}", info.protocol_version));
+            .map(|info| info.protocol_version.to_string());
         let supports_resources = peer_info
             .as_ref()
             .is_some_and(|info| info.capabilities.resources.is_some());
@@ -634,17 +668,38 @@ async fn probe_stdio(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult
             .as_ref()
             .is_some_and(|info| info.capabilities.prompts.is_some());
 
-        let raw_tools = client
-            .list_all_tools()
-            .await
-            .map_err(|error| format!("MCP tools/list 调用失败：{error}"))?;
+        let mut tools = Vec::new();
+        if peer_info
+            .as_ref()
+            .is_some_and(|info| info.capabilities.tools.is_some())
+        {
+            let raw = client
+                .list_all_tools_with_max_pages(MAX_LIST_PAGES)
+                .await
+                .map_err(|error| format!("MCP tools/list 调用失败：{error}"))?;
+            if raw.items.len() > MAX_TOOLS {
+                return Err("MCP 工具清单超过上限".into());
+            }
+            for tool in raw.items {
+                let item = serde_json::to_value(tool).map_err(|_| "MCP 工具格式无效")?;
+                tools.push(summarize_tool(&item, &secrets)?);
+            }
+        }
         let resource_count = if supports_resources {
-            client.list_all_resources().await.ok().map(|items| items.len())
+            client
+                .list_all_resources_with_max_pages(MAX_LIST_PAGES)
+                .await
+                .ok()
+                .map(|list| list.items.len())
         } else {
             None
         };
         let prompt_count = if supports_prompts {
-            client.list_all_prompts().await.ok().map(|items| items.len())
+            client
+                .list_all_prompts_with_max_pages(MAX_LIST_PAGES)
+                .await
+                .ok()
+                .map(|list| list.items.len())
         } else {
             None
         };
@@ -653,7 +708,7 @@ async fn probe_stdio(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult
             server_name,
             server_version,
             protocol_version,
-            raw_tools,
+            tools,
             resource_count,
             prompt_count,
         ))
@@ -671,33 +726,21 @@ async fn probe_stdio(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult
         .and_then(|bytes| sanitize_and_truncate_stderr(&bytes, &secrets));
 
     match outcome {
-        Ok(Ok((server_name, server_version, protocol_version, raw_tools, resource_count, prompt_count))) => {
-            let tools: Vec<McpProbedTool> = raw_tools
-                .into_iter()
-                .map(|tool| {
-                    let schema_value = serde_json::to_value(&tool).unwrap_or(Value::Null);
-                    let schema_bytes = serde_json::to_vec(&schema_value).map_or(0, |v| v.len());
-                    let parameters = schema_value
-                        .get("inputSchema")
-                        .map(extract_tool_parameters)
-                        .unwrap_or_default();
-                    McpProbedTool {
-                        name: redact_secrets(tool.name.as_ref(), &secrets),
-                        description: tool
-                            .description
-                            .map(|desc| redact_secrets(desc.as_ref(), &secrets)),
-                        parameters,
-                        schema_bytes,
-                    }
-                })
-                .collect();
+        Ok(Ok((
+            server_name,
+            server_version,
+            protocol_version,
+            tools,
+            resource_count,
+            prompt_count,
+        ))) => {
             let estimated_context_tokens = estimate_tokens_from_tools(&tools);
             McpProbeResult {
                 ok: true,
                 transport: McpTransport::Stdio,
                 latency_ms: started.elapsed().as_millis() as u64,
-                server_name: server_name.map(|s| redact_secrets(&s, &secrets)),
-                server_version: server_version.map(|s| redact_secrets(&s, &secrets)),
+                server_name: server_name.map(|s| display_text(&s, &secrets, 256)),
+                server_version: server_version.map(|s| display_text(&s, &secrets, 256)),
                 protocol_version,
                 tools,
                 resource_count,
@@ -737,12 +780,12 @@ fn validate_remote_mcp_url(raw: &str) -> Result<url::Url, String> {
     Ok(parsed)
 }
 
-fn is_sensitive_query_param(key: &str) -> bool {
+fn sensitive_name(key: &str) -> bool {
     if mcp::sensitive_key(key) {
         return true;
     }
     let lower = key.to_ascii_lowercase();
-    ["auth", "sig", "signature", "credential", "pass"]
+    ["auth", "sig", "credential", "pass", "cookie", "session"]
         .iter()
         .any(|word| lower.contains(word))
 }
@@ -750,7 +793,7 @@ fn is_sensitive_query_param(key: &str) -> bool {
 fn collect_url_secrets(url: &url::Url, secrets: &mut Vec<String>) {
     let push_secret = |secrets: &mut Vec<String>, candidate: &str| {
         let trimmed = candidate.trim();
-        if trimmed.len() >= 4 {
+        if !trimmed.is_empty() {
             secrets.push(trimmed.to_owned());
         }
     };
@@ -764,722 +807,19 @@ fn collect_url_secrets(url: &url::Url, secrets: &mut Vec<String>) {
         }
     }
     for (key, value) in url.query_pairs() {
-        if is_sensitive_query_param(&key) {
+        if sensitive_name(&key) {
             push_secret(secrets, &value);
         }
     }
     if let Some(raw_query) = url.query() {
         for pair in raw_query.split('&') {
             if let Some((raw_k, raw_v)) = pair.split_once('=') {
-                if is_sensitive_query_param(raw_k) {
+                if sensitive_name(raw_k) {
                     push_secret(secrets, raw_v);
                 }
             }
         }
     }
-}
-
-fn parse_jsonrpc_body(content_type: &str, body: &[u8]) -> Result<Value, String> {
-    let text = std::str::from_utf8(body).map_err(|_| "MCP 响应不是有效 UTF-8".to_owned())?;
-    if content_type.contains("text/event-stream") || text.trim_start().starts_with("data:") || text.trim_start().starts_with("event:") {
-        for line in text.lines() {
-            if let Some(data) = line.strip_prefix("data:") {
-                let trimmed = data.trim();
-                if trimmed.is_empty() || trimmed == "[DONE]" {
-                    continue;
-                }
-                if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                    if value.get("result").is_some() || value.get("error").is_some() {
-                        return Ok(value);
-                    }
-                }
-            }
-        }
-        return Err("SSE 响应中未找到有效的 JSON-RPC 结果".into());
-    }
-    serde_json::from_str::<Value>(text).map_err(|_| "MCP 响应不是有效的 JSON-RPC 对象".to_owned())
-}
-
-fn tools_from_jsonrpc_result(result: &Value, secrets: &[String]) -> Vec<McpProbedTool> {
-    result
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let name = item.get("name")?.as_str()?;
-                    let description = item
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .map(|d| redact_secrets(d, secrets));
-                    let parameters = item
-                        .get("inputSchema")
-                        .map(extract_tool_parameters)
-                        .unwrap_or_default();
-                    let schema_bytes = serde_json::to_vec(item).map_or(0, |v| v.len());
-                    Some(McpProbedTool {
-                        name: redact_secrets(name, secrets),
-                        description,
-                        parameters,
-                        schema_bytes,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-async fn read_bounded_response(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("读取 MCP 响应失败：{}", error.without_url()))?
-    {
-        if bytes.len() + chunk.len() > MAX_HTTP_BODY_BYTES {
-            return Err("MCP 响应体超过 4 MiB 上限".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
-fn build_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| format!("无法创建 HTTP 客户端：{error}"))
-}
-
-fn apply_headers(
-    mut request: reqwest::RequestBuilder,
-    headers: &IndexMap<String, String>,
-    session_id: Option<&str>,
-) -> reqwest::RequestBuilder {
-    for (key, value) in headers {
-        request = request.header(key.as_str(), value.as_str());
-    }
-    if let Some(session_id) = session_id {
-        request = request.header("Mcp-Session-Id", session_id);
-    }
-    request
-}
-
-async fn probe_http(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult {
-    let started = Instant::now();
-    let mut secrets = Vec::new();
-    let resolved_headers = resolve_map_and_collect_secrets(&spec.headers, &mut secrets);
-    let url = match validate_remote_mcp_url(&spec.url) {
-        Ok(url) => {
-            collect_url_secrets(&url, &mut secrets);
-            url
-        }
-        Err(error) => {
-            return failed_result(
-                McpTransport::Http,
-                started,
-                "invalid_config",
-                error,
-                None,
-                &secrets,
-            );
-        }
-    };
-    let client = match build_http_client(timeout) {
-        Ok(client) => client,
-        Err(error) => {
-            return failed_result(
-                McpTransport::Http,
-                started,
-                "unreachable",
-                error,
-                None,
-                &secrets,
-            );
-        }
-    };
-
-    let init_payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-03-26",
-            "capabilities": {},
-            "clientInfo": { "name": "cliora-mcp-probe", "version": env!("CARGO_PKG_VERSION") }
-        }
-    });
-
-    let run = async {
-        let init_response = apply_headers(
-            client
-                .post(url.clone())
-                .header("Accept", "application/json, text/event-stream")
-                .json(&init_payload),
-            &resolved_headers,
-            None,
-        )
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                ("timeout", "HTTP MCP 握手超时".to_owned())
-            } else {
-                (
-                    "unreachable",
-                    format!("无法连接 HTTP MCP 服务：{}", error.without_url()),
-                )
-            }
-        })?;
-
-        let status = init_response.status();
-        if status.is_redirection() {
-            return Err((
-                "redirect_blocked",
-                format!(
-                    "HTTP MCP 返回重定向（HTTP {}），出于凭据安全已中止探测",
-                    status.as_u16()
-                ),
-            ));
-        }
-        if matches!(status.as_u16(), 401 | 403) {
-            return Err((
-                "auth_failed",
-                format!("HTTP MCP 认证失败（HTTP {}）", status.as_u16()),
-            ));
-        }
-        if !status.is_success() {
-            return Err((
-                "http_error",
-                format!("HTTP MCP 返回 HTTP {}", status.as_u16()),
-            ));
-        }
-
-        let session_id = init_response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let content_type = init_response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        let body = read_bounded_response(init_response)
-            .await
-            .map_err(|msg| ("protocol_error", msg))?;
-        let init_json =
-            parse_jsonrpc_body(&content_type, &body).map_err(|msg| ("protocol_error", msg))?;
-        if let Some(err) = init_json.get("error") {
-            return Err(("protocol_error", format!("MCP initialize 返回错误：{err}")));
-        }
-        let init_result = init_json
-            .get("result")
-            .ok_or(("protocol_error", "MCP initialize 缺少 result".to_owned()))?;
-        let server_name = init_result
-            .pointer("/serverInfo/name")
-            .and_then(Value::as_str)
-            .map(|s| redact_secrets(s, &secrets));
-        let server_version = init_result
-            .pointer("/serverInfo/version")
-            .and_then(Value::as_str)
-            .map(|s| redact_secrets(s, &secrets));
-        let protocol_version = init_result
-            .get("protocolVersion")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let supports_resources = init_result.pointer("/capabilities/resources").is_some();
-        let supports_prompts = init_result.pointer("/capabilities/prompts").is_some();
-
-        // Best-effort initialized notification
-        let _ = apply_headers(
-            client
-                .post(url.clone())
-                .header("Accept", "application/json, text/event-stream")
-                .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })),
-            &resolved_headers,
-            session_id.as_deref(),
-        )
-        .send()
-        .await;
-
-        let tools_response = apply_headers(
-            client
-                .post(url.clone())
-                .header("Accept", "application/json, text/event-stream")
-                .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })),
-            &resolved_headers,
-            session_id.as_deref(),
-        )
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                ("timeout", "MCP tools/list 请求超时".to_owned())
-            } else {
-                (
-                    "protocol_error",
-                    format!("MCP tools/list 请求失败：{}", error.without_url()),
-                )
-            }
-        })?;
-        let tools_status = tools_response.status();
-        if tools_status.is_redirection() {
-            return Err((
-                "redirect_blocked",
-                "MCP tools/list 发生重定向，出于凭据安全已中止".to_owned(),
-            ));
-        }
-        if matches!(tools_status.as_u16(), 401 | 403) {
-            return Err((
-                "auth_failed",
-                format!("MCP tools/list 认证失败（HTTP {}）", tools_status.as_u16()),
-            ));
-        }
-        if !tools_status.is_success() {
-            return Err((
-                "http_error",
-                format!("MCP tools/list 返回 HTTP {}", tools_status.as_u16()),
-            ));
-        }
-        let tools_ct = tools_response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        let tools_body = read_bounded_response(tools_response)
-            .await
-            .map_err(|msg| ("protocol_error", msg))?;
-        let tools_json =
-            parse_jsonrpc_body(&tools_ct, &tools_body).map_err(|msg| ("protocol_error", msg))?;
-        if let Some(err) = tools_json.get("error") {
-            return Err(("protocol_error", format!("MCP tools/list 返回错误：{err}")));
-        }
-        let tools_result = tools_json
-            .get("result")
-            .ok_or(("protocol_error", "MCP tools/list 缺少 result".to_owned()))?;
-        let tools = tools_from_jsonrpc_result(tools_result, &secrets);
-
-        let resource_count = if supports_resources {
-            http_count_collection(&client, &url, &resolved_headers, session_id.as_deref(), "resources/list", "resources", 3).await
-        } else {
-            None
-        };
-        let prompt_count = if supports_prompts {
-            http_count_collection(&client, &url, &resolved_headers, session_id.as_deref(), "prompts/list", "prompts", 4).await
-        } else {
-            None
-        };
-
-        Ok::<_, (&'static str, String)>((
-            server_name,
-            server_version,
-            protocol_version,
-            tools,
-            resource_count,
-            prompt_count,
-        ))
-    };
-
-    match tokio::time::timeout(timeout, run).await {
-        Ok(Ok((server_name, server_version, protocol_version, tools, resource_count, prompt_count))) => {
-            let estimated_context_tokens = estimate_tokens_from_tools(&tools);
-            McpProbeResult {
-                ok: true,
-                transport: McpTransport::Http,
-                latency_ms: started.elapsed().as_millis() as u64,
-                server_name,
-                server_version,
-                protocol_version,
-                tools,
-                resource_count,
-                prompt_count,
-                estimated_context_tokens,
-                estimated_context_is_approximate: true,
-                error_category: None,
-                error: None,
-                stderr_excerpt: None,
-                checked_at: now_secs(),
-            }
-        }
-        Ok(Err((category, message))) => {
-            failed_result(McpTransport::Http, started, category, message, None, &secrets)
-        }
-        Err(_) => failed_result(
-            McpTransport::Http,
-            started,
-            "timeout",
-            format!("HTTP MCP 探测超时（>{} 秒）", timeout.as_secs()),
-            None,
-            &secrets,
-        ),
-    }
-}
-
-async fn http_count_collection(
-    client: &reqwest::Client,
-    url: &url::Url,
-    headers: &IndexMap<String, String>,
-    session_id: Option<&str>,
-    method: &str,
-    field: &str,
-    id: u64,
-) -> Option<usize> {
-    let response = apply_headers(
-        client
-            .post(url.clone())
-            .header("Accept", "application/json, text/event-stream")
-            .json(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} })),
-        headers,
-        session_id,
-    )
-    .send()
-    .await
-    .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let ct = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    let body = read_bounded_response(response).await.ok()?;
-    let parsed = parse_jsonrpc_body(&ct, &body).ok()?;
-    parsed
-        .get("result")
-        .and_then(|r| r.get(field))
-        .and_then(Value::as_array)
-        .map(Vec::len)
-}
-
-async fn next_sse_event(
-    response: &mut reqwest::Response,
-    buffer: &mut String,
-) -> Result<Option<(Option<String>, String)>, String> {
-    loop {
-        if let Some(pos) = buffer.find("\n\n").or_else(|| buffer.find("\r\n\r\n")) {
-            let sep_len = if buffer[pos..].starts_with("\r\n\r\n") { 4 } else { 2 };
-            let block = buffer[..pos].to_owned();
-            buffer.drain(..pos + sep_len);
-            let mut event_name = None;
-            let mut data_lines = Vec::new();
-            for raw_line in block.lines() {
-                let line = raw_line.trim_end_matches('\r');
-                if let Some(rest) = line.strip_prefix("event:") {
-                    event_name = Some(rest.trim().to_owned());
-                } else if let Some(rest) = line.strip_prefix("data:") {
-                    data_lines.push(rest.trim_start().to_owned());
-                }
-            }
-            if !data_lines.is_empty() {
-                return Ok(Some((event_name, data_lines.join("\n"))));
-            }
-            continue;
-        }
-        let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| format!("读取 SSE 流失败：{}", error.without_url()))?
-        else {
-            return Ok(None);
-        };
-        if buffer.len() + chunk.len() > MAX_HTTP_BODY_BYTES {
-            return Err("SSE 响应超过 4 MiB 上限".into());
-        }
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-    }
-}
-
-async fn probe_sse(spec: ResolvedMcpSpec, timeout: Duration) -> McpProbeResult {
-    let started = Instant::now();
-    let mut secrets = Vec::new();
-    let resolved_headers = resolve_map_and_collect_secrets(&spec.headers, &mut secrets);
-    let url = match validate_remote_mcp_url(&spec.url) {
-        Ok(url) => {
-            collect_url_secrets(&url, &mut secrets);
-            url
-        }
-        Err(error) => {
-            return failed_result(
-                McpTransport::Sse,
-                started,
-                "invalid_config",
-                error,
-                None,
-                &secrets,
-            );
-        }
-    };
-    let client = match build_http_client(timeout) {
-        Ok(client) => client,
-        Err(error) => {
-            return failed_result(
-                McpTransport::Sse,
-                started,
-                "unreachable",
-                error,
-                None,
-                &secrets,
-            );
-        }
-    };
-
-    let run = async {
-        let mut sse_response = apply_headers(
-            client.get(url.clone()).header("Accept", "text/event-stream"),
-            &resolved_headers,
-            None,
-        )
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                ("timeout", "SSE MCP 连接超时".to_owned())
-            } else {
-                (
-                    "unreachable",
-                    format!("无法连接 SSE MCP 服务：{}", error.without_url()),
-                )
-            }
-        })?;
-
-        let status = sse_response.status();
-        if status.is_redirection() {
-            return Err((
-                "redirect_blocked",
-                format!(
-                    "SSE MCP 返回重定向（HTTP {}），出于凭据安全已中止探测",
-                    status.as_u16()
-                ),
-            ));
-        }
-        if matches!(status.as_u16(), 401 | 403) {
-            return Err((
-                "auth_failed",
-                format!("SSE MCP 认证失败（HTTP {}）", status.as_u16()),
-            ));
-        }
-        if !status.is_success() {
-            return Err((
-                "http_error",
-                format!("SSE MCP 返回 HTTP {}", status.as_u16()),
-            ));
-        }
-
-        let mut buffer = String::new();
-        let mut endpoint_url: Option<url::Url> = None;
-        for _ in 0..MAX_SSE_EVENTS {
-            let Some((event_name, data)) = next_sse_event(&mut sse_response, &mut buffer)
-                .await
-                .map_err(|msg| ("protocol_error", msg))?
-            else {
-                break;
-            };
-            if event_name.as_deref() == Some("endpoint") {
-                let candidate = url
-                    .join(data.trim())
-                    .map_err(|_| ("protocol_error", "SSE endpoint 地址无效".to_owned()))?;
-                if candidate.origin() != url.origin() {
-                    return Err((
-                        "redirect_blocked",
-                        "SSE endpoint 指向不同源地址，出于凭据安全已中止".to_owned(),
-                    ));
-                }
-                endpoint_url = Some(candidate);
-                break;
-            }
-        }
-        let post_url = endpoint_url
-            .ok_or(("protocol_error", "SSE 流未返回 endpoint 事件".to_owned()))?;
-        collect_url_secrets(&post_url, &mut secrets);
-
-        // Send initialize
-        let init_post = apply_headers(
-            client.post(post_url.clone()).json(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": { "name": "cliora-mcp-probe", "version": env!("CARGO_PKG_VERSION") }
-                }
-            })),
-            &resolved_headers,
-            None,
-        )
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                ("timeout", "SSE initialize 请求超时".to_owned())
-            } else {
-                (
-                    "protocol_error",
-                    format!("SSE initialize 发送失败：{}", error.without_url()),
-                )
-            }
-        })?;
-        if init_post.status().is_redirection() {
-            return Err((
-                "redirect_blocked",
-                "SSE initialize 发生重定向，出于凭据安全已中止".to_owned(),
-            ));
-        }
-        if matches!(init_post.status().as_u16(), 401 | 403) {
-            return Err((
-                "auth_failed",
-                format!("SSE initialize 认证失败（HTTP {}）", init_post.status().as_u16()),
-            ));
-        }
-        if !init_post.status().is_success() {
-            return Err((
-                "http_error",
-                format!("SSE initialize 返回 HTTP {}", init_post.status().as_u16()),
-            ));
-        }
-
-        // Wait for id=1 JSON-RPC response on SSE stream
-        let init_json = read_sse_jsonrpc_id(&mut sse_response, &mut buffer, 1)
-            .await
-            .map_err(|msg| ("protocol_error", msg))?;
-        if let Some(err) = init_json.get("error") {
-            return Err(("protocol_error", format!("SSE initialize 返回错误：{err}")));
-        }
-        let init_result = init_json
-            .get("result")
-            .ok_or(("protocol_error", "SSE initialize 缺少 result".to_owned()))?;
-        let server_name = init_result
-            .pointer("/serverInfo/name")
-            .and_then(Value::as_str)
-            .map(|s| redact_secrets(s, &secrets));
-        let server_version = init_result
-            .pointer("/serverInfo/version")
-            .and_then(Value::as_str)
-            .map(|s| redact_secrets(s, &secrets));
-        let protocol_version = init_result
-            .get("protocolVersion")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        let _ = apply_headers(
-            client
-                .post(post_url.clone())
-                .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })),
-            &resolved_headers,
-            None,
-        )
-        .send()
-        .await;
-
-        let tools_post = apply_headers(
-            client
-                .post(post_url.clone())
-                .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })),
-            &resolved_headers,
-            None,
-        )
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                ("timeout", "SSE tools/list 请求超时".to_owned())
-            } else {
-                (
-                    "protocol_error",
-                    format!("SSE tools/list 发送失败：{}", error.without_url()),
-                )
-            }
-        })?;
-        if tools_post.status().is_redirection() {
-            return Err((
-                "redirect_blocked",
-                "SSE tools/list 发生重定向，出于凭据安全已中止".to_owned(),
-            ));
-        }
-        if matches!(tools_post.status().as_u16(), 401 | 403) {
-            return Err((
-                "auth_failed",
-                format!("SSE tools/list 认证失败（HTTP {}）", tools_post.status().as_u16()),
-            ));
-        }
-        if !tools_post.status().is_success() {
-            return Err((
-                "http_error",
-                format!("SSE tools/list 返回 HTTP {}", tools_post.status().as_u16()),
-            ));
-        }
-        let tools_json = read_sse_jsonrpc_id(&mut sse_response, &mut buffer, 2)
-            .await
-            .map_err(|msg| ("protocol_error", msg))?;
-        if let Some(err) = tools_json.get("error") {
-            return Err(("protocol_error", format!("SSE tools/list 返回错误：{err}")));
-        }
-        let tools_result = tools_json
-            .get("result")
-            .ok_or(("protocol_error", "SSE tools/list 缺少 result".to_owned()))?;
-        let tools = tools_from_jsonrpc_result(tools_result, &secrets);
-
-        Ok::<_, (&'static str, String)>((server_name, server_version, protocol_version, tools))
-    };
-
-    match tokio::time::timeout(timeout, run).await {
-        Ok(Ok((server_name, server_version, protocol_version, tools))) => {
-            let estimated_context_tokens = estimate_tokens_from_tools(&tools);
-            McpProbeResult {
-                ok: true,
-                transport: McpTransport::Sse,
-                latency_ms: started.elapsed().as_millis() as u64,
-                server_name,
-                server_version,
-                protocol_version,
-                tools,
-                resource_count: None,
-                prompt_count: None,
-                estimated_context_tokens,
-                estimated_context_is_approximate: true,
-                error_category: None,
-                error: None,
-                stderr_excerpt: None,
-                checked_at: now_secs(),
-            }
-        }
-        Ok(Err((category, message))) => {
-            failed_result(McpTransport::Sse, started, category, message, None, &secrets)
-        }
-        Err(_) => failed_result(
-            McpTransport::Sse,
-            started,
-            "timeout",
-            format!("SSE MCP 探测超时（>{} 秒）", timeout.as_secs()),
-            None,
-            &secrets,
-        ),
-    }
-}
-
-async fn read_sse_jsonrpc_id(
-    response: &mut reqwest::Response,
-    buffer: &mut String,
-    expected_id: u64,
-) -> Result<Value, String> {
-    for _ in 0..MAX_SSE_EVENTS {
-        let Some((_event, data)) = next_sse_event(response, buffer).await? else {
-            break;
-        };
-        if let Ok(value) = serde_json::from_str::<Value>(&data) {
-            if value.get("id").and_then(Value::as_u64) == Some(expected_id) {
-                return Ok(value);
-            }
-        }
-    }
-    Err(format!("SSE 流未返回请求 id={expected_id} 的响应"))
 }
 
 #[cfg(test)]
@@ -1532,8 +872,14 @@ mod tests {
         assert!(!result.ok);
         assert_eq!(result.error_category, Some("timeout"));
         let stderr = result.stderr_excerpt.as_deref().unwrap_or("");
-        assert!(!stderr.contains("super-secret-canary-4242"), "stderr leaked secret: {stderr}");
-        assert!(stderr.contains("[REDACTED]"), "expected redaction marker in: {stderr}");
+        assert!(
+            !stderr.contains("super-secret-canary-4242"),
+            "stderr leaked secret: {stderr}"
+        );
+        assert!(
+            stderr.contains("[REDACTED]"),
+            "expected redaction marker in: {stderr}"
+        );
 
         // Verify the grandchild spawned by the MCP process was terminated via process_group(0).
         tokio::time::sleep(Duration::from_millis(120)).await;
@@ -1591,7 +937,7 @@ done
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            for step in 0..4 {
+            for request in 0..6 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut req_line = String::new();
@@ -1613,6 +959,24 @@ done
                 if content_len > 0 {
                     std::io::Read::read_exact(&mut reader, &mut body).unwrap();
                 }
+                if request == 0 {
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&body).unwrap()["method"],
+                        "server/discover"
+                    );
+                    write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    continue;
+                }
+                let step = request - 1;
+                if step == 3 {
+                    assert!(req_line.starts_with("DELETE /mcp "));
+                    write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
                 if req_line.contains("/redirect") {
                     write!(
                         stream,
@@ -1622,9 +986,13 @@ done
                     continue;
                 }
                 let response_body = match step {
-                    0 => r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"http-mcp","version":"0.9.0"}}}"#,
+                    0 => {
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"http-mcp","version":"0.9.0"}}}"#
+                    }
                     1 => "",
-                    _ => r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search_docs","description":"Search documentation","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}}]}}"#,
+                    _ => {
+                        r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search_docs","description":"Search documentation","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}}]}}"#
+                    }
                 };
                 write!(
                     stream,
@@ -1728,7 +1096,10 @@ exit 1
         .await;
         let stderr = default_res.stderr_excerpt.as_deref().unwrap_or("");
         assert!(
-            stderr.contains(&format!("PATH={}", &expected_path[..expected_path.len().min(64)])),
+            stderr.contains(&format!(
+                "PATH={}",
+                &expected_path[..expected_path.len().min(64)]
+            )),
             "expected recovered PATH in child env, got stderr: {stderr}"
         );
 
@@ -1760,8 +1131,8 @@ exit 1
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            // Two probes x 3 requests each (initialize, notifications/initialized, tools/list)
-            for req_idx in 0..6 {
+            // Two legacy sessions, each with discovery and three classic requests.
+            for request in 0..8 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut req_line = String::new();
@@ -1783,8 +1154,12 @@ exit 1
                 if content_len > 0 {
                     std::io::Read::read_exact(&mut reader, &mut body).unwrap();
                 }
-                match req_idx {
-                    0 | 3 => {
+                if request % 4 == 0 {
+                    write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    continue;
+                }
+                match request {
+                    1 | 5 => {
                         let resp = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"http-mcp","version":"1.0"}}}"#;
                         write!(
                             stream,
@@ -1794,14 +1169,14 @@ exit 1
                         )
                         .unwrap();
                     }
-                    1 | 4 => {
+                    2 | 6 => {
                         write!(
                             stream,
                             "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         )
                         .unwrap();
                     }
-                    2 => {
+                    3 => {
                         // First probe: tools/list returns HTTP 401
                         let resp = r#"{"error":"unauthorized"}"#;
                         write!(
@@ -1877,7 +1252,12 @@ exit 1
             .await;
             assert!(!res.ok);
             let error = res.error.as_deref().unwrap_or("");
-            for leaked in ["alice", "super-pass-99", "sk-query-secret-77", "tok-leak-88"] {
+            for leaked in [
+                "alice",
+                "super-pass-99",
+                "sk-query-secret-77",
+                "tok-leak-88",
+            ] {
                 assert!(
                     !error.contains(leaked),
                     "transport {:?} error leaked URL secret `{leaked}`: {error}",

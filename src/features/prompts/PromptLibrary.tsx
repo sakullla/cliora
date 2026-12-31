@@ -105,7 +105,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
   useEffect(() => { if (query.loaded && !query.error && !filtering) onCountChange(query.page.total); else if (all.loaded && !all.error) onCountChange(all.page.total); }, [query.loaded, query.error, query.page.total, filtering, all.loaded, all.error, all.page.total, onCountChange]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; documentRead.current++; if (noticeTimer.current) clearTimeout(noticeTimer.current); if (editorNoticeTimer.current) clearTimeout(editorNoticeTimer.current); }; }, []);
   useEffect(() => {
-    setSelected({}); setOffset(0); documentRead.current++; setNotice(''); setEditorNotice(''); setActionAgentError(null);
+    setTemplateLaunch(null); setSelected({}); setOffset(0); documentRead.current++; setNotice(''); setEditorNotice(''); setActionAgentError(null);
     return () => { documentRead.current++; };
   }, [source]);
   // Scope choices follow project edits: a change announced inside Cliora, returning to the

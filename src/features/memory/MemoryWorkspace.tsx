@@ -1,4 +1,6 @@
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
+import { mapSettled } from '../../lib/mapSettled';
+import { isExternalChange, writeMemoryDraft, type MemoryConflict } from './memoryWrites';
 import { BoundedCache } from '../../lib/boundedCache';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -52,13 +54,13 @@ type OpenEntry = { key: string; target: MemoryTarget; id: string; text: string; 
 type Compose = { destination: string; id: string; text: string; template: string };
 type CopyDraft = {
   sourceTitle: string;
-  sourceToolId: string;
+  source: MemoryReadRequest;
   text: string;
   targetToolId: string;
   destination: string;
   id: string;
   picked: string[];
-  conflict: { currentContent: string; baseline: string } | null;
+  conflict: MemoryConflict | null;
 };
 type Store = { key: string; label: string; name: string; path: string; directory: string; target: MemoryTarget; inUse: boolean; detail: string; entryCount: number };
 type Row = { entry: MemoryStoreEntry; key: string; store: string; parsed: ParsedMemory | null; pending: boolean; modified: ReturnType<typeof relativeTime> };
@@ -106,11 +108,6 @@ if (typeof window !== 'undefined') {
     const detail = (event as CustomEvent<{ toolId?: string }>).detail;
     invalidateMemoryCache(detail?.toolId);
   });
-}
-
-function isExternalChange(error: unknown): boolean {
-  const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
-  return message.includes('外部修改');
 }
 
 /** One store behind the aggregate. */
@@ -375,11 +372,15 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         : null;
       if (effectiveViewMode === 'all') {
         const targets = memoryAdapters.length ? memoryAdapters : [{ id: toolId, name: tool } as AdapterDescriptor];
-        const settled = await Promise.allSettled(targets.map(async (item) => {
+        const settled = await mapSettled(targets, 3, async item => {
+          if (!mounted.current || epoch !== loadEpoch.current) return null;
+          const cached = !fresh && aggregateCache.get(`local:${item.id}`);
+          if (cached) return cached;
           const agg = await native.listAllMemories(item.id);
-          aggregateCache.set(`local:${item.id}`, agg);
-          return { item, agg };
-        }));
+          if (mounted.current && epoch === loadEpoch.current) aggregateCache.set(`local:${item.id}`, agg);
+          return agg;
+        });
+        if (!mounted.current || epoch !== loadEpoch.current) return null;
         const entries: MemoryStoreEntry[] = [];
         const mergedStores: MemoryAggregate['stores'] = [];
         const failedSources: MemoryAggregate['failedSources'] = [];
@@ -387,9 +388,10 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
           const res = settled[idx];
           const adapter = targets[idx];
           if (res.status === 'fulfilled') {
-            entries.push(...res.value.agg.entries);
-            mergedStores.push(...res.value.agg.stores);
-            failedSources.push(...res.value.agg.failedSources.map((fail) => ({
+            if (!res.value) continue;
+            entries.push(...res.value.entries);
+            mergedStores.push(...res.value.stores);
+            failedSources.push(...res.value.failedSources.map((fail) => ({
               label: `${adapter.name} · ${fail.label}`,
               reason: fail.reason,
             })));
@@ -425,7 +427,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   useEffect(() => {
     ++loadEpoch.current; ++readEpoch.current; docRevision.current = {}; remoteStoreKeyRef.current = ''; remoteDocuments.current = {};
     setAggregate(null); publishDocs({}); setSelected(null); setOpened(null); setDraft(''); setMode('read');
-    setCompose(null); setCopyDraft(null); setCopyTargetAggregate(null); setCopyError('');
+    setCompose(null); setCopyDraft(null); setCopyTargetAggregate(null); setCopyError(''); setCopyBusy(false);
     setFailure(null); setListFailure(null); setAgentError(null); setBusy(false); setQuery(''); setSource('all'); setKind('all'); setCliFilter('all'); setScopeFilter('all'); setPicked([]);
     if (remoteTargetId) setViewMode('single');
   }, [toolId, remoteTargetId, remoteReads.identity, publishDocs]);
@@ -471,9 +473,16 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       map.set(key, { key, label, name: parts.name, path: parts.path, directory, target, inUse, detail, entryCount });
     };
     for (const store of summaries) add(store.label, store.directory, store.target, store.inUse, store.detail, store.entryCount);
+    const missing = new Map<string, { entry: MemoryStoreEntry; count: number }>();
     for (const entry of aggregate?.entries ?? []) {
       const key = storeKey(entry.target);
-      if (!map.has(key)) add(entry.sourceLabel, entry.target.storeDirectory ?? '', entry.target, entry.inUse, entry.detail, (aggregate?.entries ?? []).filter(item => storeKey(item.target) === key).length);
+      if (map.has(key)) continue;
+      const found = missing.get(key);
+      if (found) found.count++;
+      else missing.set(key, { entry, count: 1 });
+    }
+    for (const { entry, count } of missing.values()) {
+      add(entry.sourceLabel, entry.target.storeDirectory ?? '', entry.target, entry.inUse, entry.detail, count);
     }
     return [...map.values()];
   }, [aggregate]);
@@ -500,13 +509,16 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     if (kind !== 'all' && row.parsed?.type !== kind) return false;
     if (!needle) return true;
     const cliText = effectiveViewMode === 'all' ? `\n${toolLabelOf(row.entry.target.toolId).toLocaleLowerCase()}` : '';
-    const haystack = (docs[row.key]?.search ?? row.entry.id.toLocaleLowerCase()) + '\n' + row.entry.sourceLabel.toLocaleLowerCase() + cliText;
-    return haystack.includes(needle);
+    return (docs[row.key]?.search ?? row.entry.id.toLocaleLowerCase()).includes(needle)
+      || row.entry.sourceLabel.toLocaleLowerCase().includes(needle) || cliText.includes(needle);
   }), [rows, effectiveViewMode, cliFilter, scopeFilter, source, kind, needle, docs, toolLabelOf]);
   const ordered = useMemo(() => [...visible].sort((left, right) => (right.modified?.time ?? 0) - (left.modified?.time ?? 0) || (left.parsed?.title ?? left.entry.id).localeCompare(right.parsed?.title ?? right.entry.id)), [visible]);
   const filtering = !!needle || source !== 'all' || kind !== 'all' || (effectiveViewMode === 'all' && (cliFilter !== 'all' || scopeFilter !== 'all'));
   // Stores without entries stay valid write destinations but are not listed.
-  const listedStores = stores.filter(store => rows.some(row => row.store === store.key));
+  const listedStores = useMemo(() => {
+    const occupied = new Set(rows.map(row => row.store));
+    return stores.filter(store => occupied.has(store.key));
+  }, [stores, rows]);
   const total = rows.length;
 
   const current = rows.find(row => row.key === selected) ?? null;
@@ -633,7 +645,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setMode('read');
   }
 
-  async function saveOpened(confirmExternal = false) {
+  async function saveOpened(approvedText?: string) {
+    const confirmExternal = approvedText !== undefined;
     if (!opened) return;
     const target = opened;
     const text = draft;
@@ -652,6 +665,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         if (!mounted.current) return;
         setOpened({ ...target, text, fingerprint: saved.fingerprint }); cacheDocument(target.key, saved.id, text, saved.fingerprint); setDraft(value => value === text ? text : value); setMode('read'); setFailure(null); await reload(); return;
       }
+      let baseline = approvedText ?? target.text;
       let writeExternal = confirmExternal;
       if (!writeExternal) {
         const fresh = await native.readMemory(target.target, target.id);
@@ -667,12 +681,13 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
             });
           });
           if (!accepted) return;
+          baseline = fresh.text;
           writeExternal = true;
           setBusy(true);
         }
       }
       ++loadEpoch.current; ++readEpoch.current;
-      const saved = await native.saveMemory({ target: target.target, id: target.id, text, baseline: target.text, confirmExternal: writeExternal });
+      const saved = await native.saveMemory({ target: target.target, id: target.id, text, baseline, expectedExists: true, confirmExternal: writeExternal });
       if (!mounted.current) return;
       setOpened({ ...target, id: saved.id, text: saved.text, fingerprint: saved.fingerprint });
       cacheDocument(target.key, saved.id, saved.text, saved.fingerprint);
@@ -685,7 +700,12 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       if (!mounted.current) return;
       if (!confirmExternal && isExternalChange(error)) {
         setBusy(false);
-        const latestDisk = await native.readMemory(target.target, target.id).then((doc) => doc.text).catch(() => target.text);
+        const latest = await native.readMemory(target.target, target.id).catch(() => null);
+        if (!latest) {
+          if (mounted.current) report(error, t('common.memory.readFailed'), null);
+          return;
+        }
+        const latestDisk = latest.text;
         if (!mounted.current) return;
         const accepted = await new Promise<boolean>((resolve) => {
           setExternalConflict({
@@ -696,11 +716,11 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
           });
         });
         if (!accepted) { await reload(); return; }
-        await saveOpened(true);
+        await saveOpened(latestDisk);
         return;
       }
       await reload();
-      report(error, t('common.memory.saveFailed'), () => saveOpened(confirmExternal));
+      report(error, t('common.memory.saveFailed'), () => saveOpened());
     } finally { if (mounted.current) setBusy(false); }
   }
 
@@ -730,7 +750,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const idValid = (id: string) => validMemoryId(id, !!aggregate?.nativeFileNames);
   const idInvalid = t(aggregate?.nativeFileNames ? 'common.memory.nativeIdInvalid' : 'common.memory.idInvalid');
 
-  async function createMemory(confirmExternal = false) {
+  async function createMemory(approvedText?: string) {
+    const confirmExternal = approvedText !== undefined;
     if (!compose) return;
     const destination = destinations.find(item => item.value === compose.destination);
     const id = compose.id.trim();
@@ -758,7 +779,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         if (!mounted.current) return;
         setCompose(null); setFailure(null); await reload(); return;
       }
-      const saved = await native.saveMemory({ target: destination.target, id, text, baseline: '', confirmExternal });
+      const saved = await native.saveMemory({ target: destination.target, id, text, baseline: approvedText ?? '', expectedExists: confirmExternal, confirmExternal });
       if (!mounted.current) return;
       setCompose(null);
       setFailure(null);
@@ -780,7 +801,12 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       if (!mounted.current) return;
       if (!confirmExternal && isExternalChange(error)) {
         setBusy(false);
-        const latestDisk = await native.readMemory(destination.target, id).then((doc) => doc.text).catch(() => '');
+        const latest = await native.readMemory(destination.target, id).catch(() => null);
+        if (!latest) {
+          if (mounted.current) report(error, t('common.memory.readFailed'), null);
+          return;
+        }
+        const latestDisk = latest.text;
         if (!mounted.current) return;
         const accepted = await new Promise<boolean>((resolve) => {
           setExternalConflict({
@@ -791,11 +817,11 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
           });
         });
         if (!accepted) { await reload(); return; }
-        await createMemory(true);
+        await createMemory(latestDisk);
         return;
       }
       await reload();
-      report(error, t('common.memory.saveFailed'), () => createMemory(confirmExternal));
+      report(error, t('common.memory.saveFailed'), () => createMemory());
     } finally { if (mounted.current) setBusy(false); }
   }
 
@@ -928,8 +954,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     if (withMod(event) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       if (event.repeat || busy) return;
-      if (compose) void createMemory(false);
-      else if (editing && dirty) void saveOpened(false);
+      if (compose) void createMemory();
+      else if (editing && dirty) void saveOpened();
     }
   }
 
@@ -937,12 +963,12 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
 
   // ---------- Copy to another CLI (R9) ----------
   const copyWritableTargets = useMemo(() => {
-    const sourceId = copyDraft?.sourceToolId ?? currentToolId;
+    const sourceId = copyDraft?.source.target.toolId ?? currentToolId;
     return catalogAdapters.filter((item) => item.id !== sourceId && item.management?.memory?.operations.includes('create'));
-  }, [catalogAdapters, copyDraft?.sourceToolId, currentToolId]);
+  }, [catalogAdapters, copyDraft?.source.target.toolId, currentToolId]);
 
   const copyExcludedTargets = useMemo(() => {
-    const sourceId = copyDraft?.sourceToolId ?? currentToolId;
+    const sourceId = copyDraft?.source.target.toolId ?? currentToolId;
     return catalogAdapters
       .filter((item) => item.id !== sourceId && !item.management?.memory?.operations.includes('create'))
       .map((item) => {
@@ -951,7 +977,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
           : (item.management?.memoryReason?.trim() || t('library.memory.copyUnsupportedFallback'));
         return isEnglish ? `${item.name} (${reason})` : `${item.name}（${reason}）`;
       });
-  }, [catalogAdapters, copyDraft?.sourceToolId, currentToolId, isEnglish, t]);
+  }, [catalogAdapters, copyDraft?.source.target.toolId, currentToolId, isEnglish, t]);
   const copyExcludedList = copyExcludedTargets.join(isEnglish ? '; ' : '；');
 
   const copyTargetAdapter = copyDraft ? adapterById.get(copyDraft.targetToolId) ?? null : null;
@@ -1004,6 +1030,14 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   }, [copyDraft, copyTargetMemory, copyTargetAggregate, suggestedProjectPath, projects, t]);
 
   const copyTargetLoadEpoch = useRef(0);
+  useEffect(() => {
+    if (!active) {
+      setCopyDraft(null);
+      setCopyBusy(false);
+      setCopyLoadingTarget(false);
+    }
+    return () => { ++copyTargetLoadEpoch.current; };
+  }, [toolId, remoteTargetId, active]);
   const loadCopyTargetAggregate = useCallback(async (targetToolId: string) => {
     const epoch = ++copyTargetLoadEpoch.current;
     setCopyLoadingTarget(true);
@@ -1013,6 +1047,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       const agg = await native.listAllMemories(targetToolId);
       if (!mounted.current || epoch !== copyTargetLoadEpoch.current) return;
       setCopyTargetAggregate(agg);
+      setCopyDraft(prev => prev && prev.targetToolId === targetToolId
+        ? { ...prev, id: sanitizeCopyId(prev.id, !!agg.nativeFileNames) } : prev);
     } catch (error) {
       if (!mounted.current || epoch !== copyTargetLoadEpoch.current) return;
       setCopyError(formatFailure(error, t('common.memory.listFailed'), t('common.memory.retryNext')));
@@ -1030,12 +1066,13 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
 
   async function openCopyDialog() {
     if (!current || remoteTargetId) return;
+    const selection = readEpoch.current;
     let bodyText = currentDoc?.text ?? '';
-    if (!bodyText && opened?.key !== current.key) {
+    if (!currentDoc) {
       setBusy(true);
       try {
         const doc = await native.readMemory(current.entry.target, current.entry.id);
-        if (!mounted.current) return;
+        if (!mounted.current || readEpoch.current !== selection) return;
         bodyText = doc.text;
         cacheDocument(current.key, current.entry.id, doc.text, doc.fingerprint);
       } catch (error) {
@@ -1050,7 +1087,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setCopyError('');
     setCopyDraft({
       sourceTitle: currentParsed?.title ?? current.entry.id,
-      sourceToolId: current.entry.target.toolId,
+      source: { target: current.entry.target, id: current.entry.id },
       text: bodyText,
       targetToolId: firstTarget,
       destination: '',
@@ -1091,57 +1128,32 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       setCopyError(t(copyTargetNativeNames ? 'common.memory.nativeIdInvalid' : 'common.memory.idInvalid'));
       return;
     }
+    const epoch = copyTargetLoadEpoch.current;
+    const valid = () => mounted.current && epoch === copyTargetLoadEpoch.current;
+    if (!copyTargetAggregate || copyTargetAggregate.toolId !== copyDraft.targetToolId || !valid()) return;
     setCopyBusy(true);
     setCopyError('');
     try {
-      let baseline = copyDraft.conflict?.baseline ?? '';
-      if (!confirmOverwrite) {
-        // Check whether a same-ID memory already exists in the target CLI store.
-        const existingEntry = copyTargetAggregate?.entries.find(
-          (entry) => entry.id === targetId && storeKey(entry.target) === storeKey(copySelectedDestination.target),
-        );
-        let existingDoc: MemoryDocument | null = null;
-        if (existingEntry) {
-          existingDoc = await native.readMemory(copySelectedDestination.target, targetId).catch(() => null);
-        } else {
-          existingDoc = await native.readMemory(copySelectedDestination.target, targetId).catch(() => null);
-        }
-        if (!mounted.current) return;
-        if (existingDoc) {
-          setCopyDraft((prev) => prev ? { ...prev, conflict: { currentContent: existingDoc!.text, baseline: existingDoc!.text } } : prev);
-          setCopyBusy(false);
-          return;
-        }
+      const result = await writeMemoryDraft(
+        copySelectedDestination.target, targetId, copyDraft.text,
+        confirmOverwrite ? copyDraft.conflict : null, valid, copyDraft.source,
+      );
+      if (result && !result.conflict) notifyMemoriesChanged(copyDraft.targetToolId);
+      if (!valid() || !result) return;
+      if (result.conflict) {
+        setCopyDraft(prev => prev ? { ...prev, conflict: result.conflict } : prev);
+        return;
       }
-      await native.saveMemory({
-        target: copySelectedDestination.target,
-        id: targetId,
-        text: copyDraft.text,
-        baseline,
-        confirmExternal: confirmOverwrite,
-      });
-      if (!mounted.current) return;
-      invalidateMemoryCache(copyDraft.targetToolId);
       const targetName = toolLabelOf(copyDraft.targetToolId);
       const copiedTitle = copyDraft.sourceTitle;
       setCopyDraft(null);
       setCopyTargetAggregate(null);
       feedback.setNotice(t('library.memory.copiedNotice', { title: copiedTitle, tool: targetName }));
-      if (effectiveViewMode === 'all') {
-        void reload(true);
-      }
     } catch (error) {
-      if (!mounted.current) return;
-      if (!confirmOverwrite && isExternalChange(error)) {
-        const latestDisk = await native.readMemory(copySelectedDestination.target, targetId).then((doc) => doc.text).catch(() => '');
-        if (!mounted.current) return;
-        setCopyDraft((prev) => prev ? { ...prev, conflict: { currentContent: latestDisk, baseline: latestDisk } } : prev);
-        setCopyBusy(false);
-        return;
-      }
+      if (!valid()) return;
       setCopyError(formatFailure(error, t('library.memory.copyFailed'), t('common.memory.retryNext')));
     } finally {
-      if (mounted.current) setCopyBusy(false);
+      if (valid()) setCopyBusy(false);
     }
   }
 
@@ -1319,7 +1331,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         : aggregate && filtering && visible.length === 0
           ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('common.memory.noMatch', { query: query.trim() }) : t('common.memory.noMatchFilter')}</p><Button onClick={clearFilters}>{t('common.memory.clearFilters')}</Button></div>
           : aggregate ? <nav className={doc.rows} aria-label={t('common.memory.listLabel')}>{ordered.map(entryButton)}</nav> : null}
-    document={compose ? <form className={doc.doc} aria-label={t('common.memory.createTitle')} onSubmit={event => { event.preventDefault(); void createMemory(false); }}>
+    document={compose ? <form className={doc.doc} aria-label={t('common.memory.createTitle')} onSubmit={event => { event.preventDefault(); void createMemory(); }}>
       <DocumentHeader title={compose.id.trim() ? parseMemory(compose.id.trim(), compose.text).title : t('common.memory.untitled')} meta={composeDestination ? t('common.memory.writeLocation', { target: composeDestination.detail ?? composeDestination.label }) : undefined} />
       <div className={doc.form}>
         <div className={doc.field}>
@@ -1375,7 +1387,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         </div>}
       {currentCan('edit') && (editing || dirty) && <DocumentFoot dirty={dirty} note={t('common.memory.saveShortcut', { mod: modLabel })}>
         <Button disabled={busy} onClick={() => void stopEdit()}>{dirty ? t('common.memory.discard') : t('common.memory.done')}</Button>
-        <Button variant="primary" disabled={busy || !dirty} onClick={() => void saveOpened(false)}>{t('common.memory.save')}</Button>
+        <Button variant="primary" disabled={busy || !dirty} onClick={() => void saveOpened()}>{t('common.memory.save')}</Button>
       </DocumentFoot>}
     </article> : null}
   />
@@ -1448,7 +1460,6 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
                   ...prev,
                   targetToolId: nextTool,
                   destination: '',
-                  id: sanitizeCopyId(prev.id, false),
                   conflict: null,
                 } : prev);
                 void loadCopyTargetAggregate(nextTool);
@@ -1501,7 +1512,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
             <Button
               variant="primary"
               loading={copyBusy}
-              disabled={copyBusy || copyLoadingTarget || !copySelectedDestination || !copyIdValue || !!copyIdError}
+              disabled={copyBusy || copyLoadingTarget || !copyTargetAggregate || !copySelectedDestination || !copyIdValue || !!copyIdError}
               onClick={() => void submitCopyToCli(false)}
             >
               {copyBusy ? t('library.memory.copying') : t('library.memory.copySubmit')}

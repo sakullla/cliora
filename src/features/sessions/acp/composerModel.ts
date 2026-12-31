@@ -1,6 +1,7 @@
 import type { AcpAttachment, AcpDraftAttachment, AcpAvailableCommand, AcpConfigOption, AcpElicitationField, AcpElicitationSchema, AcpSessionConfig, AcpSessionSnapshot } from '../../../types/acp';
 import { terminalText, visibleControls } from './acpView.ts';
-import { safeTruncatePreservingSecrets } from './acpSummary.ts';
+import { redactContextText, terminalContextText, truncateUtf8Text } from '../../../lib/contextText.ts';
+export { truncateUtf8Text } from '../../../lib/contextText.ts';
 
 /** Bounded context attachment sizes for `@` Git Diff and Terminal mentions (ADR-8). */
 export const ACP_CONTEXT_GIT_DIFF_MAX_BYTES = 32 * 1024;
@@ -101,36 +102,6 @@ export function composerAttachmentsFromDraft(saved: readonly AcpDraftAttachment[
   });
 }
 
-const utf8Encoder = new TextEncoder();
-
-/**
- * Truncates text so its UTF-8 byte length stays within `maxBytes`, never splitting
- * UTF-16 surrogate pairs or `{{cliora-secret:<uuid>}}` placeholders.
- */
-export function truncateUtf8Text(text: string, maxBytes: number): { content: string; truncated: boolean; byteLength: number } {
-  const limit = Math.max(0, Math.floor(maxBytes));
-  const fullBytes = utf8Encoder.encode(text).length;
-  if (fullBytes <= limit) {
-    return { content: text, truncated: false, byteLength: fullBytes };
-  }
-  if (limit === 0) return { content: '', truncated: true, byteLength: 0 };
-
-  let low = 0;
-  let high = text.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (utf8Encoder.encode(text.slice(0, mid)).length <= limit) low = mid;
-    else high = mid - 1;
-  }
-  let cut = low;
-  // Never split a UTF-16 surrogate pair at the boundary.
-  if (cut > 0) {
-    const code = text.charCodeAt(cut - 1);
-    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
-  }
-  const safe = safeTruncatePreservingSecrets(text, cut, '');
-  return { content: safe, truncated: true, byteLength: utf8Encoder.encode(safe).length };
-}
 
 /** Formats terminal output for an `@` terminal context chip: strips ANSI CSI codes and bounds to 16 KiB. */
 export function formatTerminalContextContent(
@@ -148,12 +119,13 @@ export function formatTerminalContextContent(
     if (terminal.exitStatus.exitCode != null) headerParts.push(`[exit ${terminal.exitStatus.exitCode}]`);
     else if (terminal.exitStatus.signal) headerParts.push(`[signal ${terminal.exitStatus.signal}]`);
   }
-  const cleaned = terminalText(terminal.output || '').trimEnd();
-  const combined = cleaned ? `${headerParts.join(' ')}\n${cleaned}` : headerParts.join(' ');
-  const bounded = truncateUtf8Text(combined, maxBytes);
+  const cleaned = redactContextText(terminalContextText(terminal.output || '')).trimEnd();
+  const header = truncateUtf8Text(redactContextText(headerParts.join(' ')), maxBytes);
+  const room = maxBytes - header.byteLength - 1;
+  const tail = truncateUtf8Text(cleaned, room, true);
   return {
-    content: bounded.content,
-    truncated: bounded.truncated || Boolean(terminal.truncated),
+    content: tail.content ? header.content + '\n' + tail.content : header.content,
+    truncated: header.truncated || tail.truncated || Boolean(terminal.truncated),
   };
 }
 
@@ -198,7 +170,7 @@ export function formatGitDiffContextContent(
     }
   }
   const combined = lines.join('\n').trim();
-  const bounded = truncateUtf8Text(combined, maxBytes);
+  const bounded = truncateUtf8Text(redactContextText(combined), maxBytes);
   return {
     content: bounded.content,
     truncated: bounded.truncated || Boolean(input.truncated),

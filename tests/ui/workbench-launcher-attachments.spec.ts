@@ -180,3 +180,54 @@ test('a desktop drop only adds paths over the task box and cannot pass through a
   await expect(page.locator(`${tray} [data-attach-type=file]`)).toHaveCount(1);
   expect(await launches(page)).toHaveLength(0);
 });
+
+test('Compare checks attachment scope for both submit paths, then sends only supported payloads to each candidate', async ({ page }) => {
+  const picker = await open(page);
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (command: string, args: any) => {
+      if (command === 'worktree_base_preview') return {
+        kind: 'default', reference: 'main', commit: 'b'.repeat(40), shortCommit: 'bbbbbbb',
+        remote: null, branch: 'main', proposedBranch: 'task', degraded: null,
+        configuredDefault: null, candidates: ['main'], available: true, reason: null,
+      };
+      return invoke(command, args);
+    };
+  });
+  const project = async (name: string) => {
+    await page.getByRole('button', { name: '工作目录 / 项目' }).click();
+    await page.getByRole('option', { name: new RegExp(name) }).click();
+  };
+  await page.locator('[data-launcher-compare-toggle]').click();
+  await project('Alpha');
+  await expect(page.locator('[data-compare-base-ref]')).toBeVisible();
+  await chooseFile(page);
+  await picker.setInputFiles(picture('compare.png'));
+  await expect(page.locator(tray + ' [data-attach-type=image]')).toHaveCount(1);
+  await page.locator(field).fill('检查 [文件 1] [图片 1] 结果');
+  const launchButton = page.locator('[data-compare-launch-submit]');
+  await expect(launchButton).toBeEnabled();
+  await project('Beta');
+  await expect(page.locator(blocked)).toBeVisible();
+  await expect(launchButton).toBeDisabled();
+  await page.locator(field).press('Control+Enter');
+  expect(await launches(page)).toHaveLength(0);
+  await project('Alpha');
+  await expect(page.locator(blocked)).toHaveCount(0);
+  const second = page.locator('[data-compare-candidate-row="1"]');
+  await second.getByRole('radio', { name: '终端', exact: true }).click();
+  await expect(second.locator('[data-compare-candidate-attachment-skip]')).toBeVisible();
+  await launchButton.click();
+  await expect.poll(() => launches(page)).toHaveLength(2);
+  const [chat, terminal] = await launches(page);
+  expect(chat.initialPrompt).toBe('检查 [文件 1] [图片 1] 结果');
+  expect(chat.initialAttachments).toEqual([
+    { type: 'file', path: 'C:/work/Alpha/notes.md' },
+    { type: 'image', mimeType: 'image/png', dataBase64: pixel },
+  ]);
+  expect(terminal.interaction).toBe('terminal');
+  expect(terminal.initialPrompt).toBe('检查 结果');
+  expect(terminal.initialAttachments).toBeUndefined();
+  await expect(page.locator('[data-grid-topology]')).toHaveAttribute('data-grid-topology', '2h');
+});

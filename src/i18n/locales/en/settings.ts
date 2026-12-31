@@ -1375,6 +1375,7 @@ export default {
     invalidNumber: 'Enter a valid non-negative number',
   },
   managedScan: {
+    failed: 'Could not scan local CLIs. Retry or select them manually.',
     rescan: 'Rescan installs',
     scanning: 'Scanning installed CLIs…',
     installedOnly: 'Installed',
@@ -1391,7 +1392,14 @@ export default {
   sshImport: {
     button: 'Import from SSH config',
     dialogTitle: 'Import Hosts from SSH Config',
-    dialogHint: 'Read-only parser for concrete Host blocks; stores IdentityFile path references only and never reads private keys.',
+    dialogHint: 'Only named hosts and key paths are read. OpenSSH may run commands from the configuration when connecting. Import trusted files only.',
+    sameName: 'Same host name',
+    sameEndpoint: 'Same host, port and user',
+    passwordHost: 'Edit password hosts individually. Batch import skips them.',
+    filter: 'Filter by name, address or user',
+    noMatches: 'No matching hosts',
+    more: 'Show more hosts ({{count}} left)',
+    previewAgain: 'Refresh preview',
     chooseFile: 'Choose another file',
     sourcePath: 'Config file: {{path}}',
     loading: 'Parsing SSH config…',
