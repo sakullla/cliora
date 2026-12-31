@@ -221,8 +221,15 @@ test('a terminal behind the team keeps its history and place, and gets no input'
   await viewport.hover();
   for (let turn = 0; turn < 10; turn++) await page.mouse.wheel(0, -400);
   await expect.poll(async () => (await readScroll(viewport)).remaining).toBeGreaterThan(20);
+  // The wheel scrolls smoothly and can pause between two reads: it is over once ten in a row agree.
   let before = await readScroll(viewport);
-  await expect.poll(async () => { const now = await readScroll(viewport); const still = now.top === before.top; before = now; return still; }).toBe(true);
+  let still = 0;
+  await expect.poll(async () => {
+    const now = await readScroll(viewport);
+    still = now.top === before.top ? still + 1 : 0;
+    before = now;
+    return still;
+  }, { intervals: [50] }).toBeGreaterThanOrEqual(10);
   const lines = await pane.locator('.xterm-rows').innerText();
 
   await trigger(page).click();
@@ -281,6 +288,60 @@ test('every way of choosing a session leaves the team, and a new conversation st
   await page.keyboard.press('Alt+n');
   await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
   await expect(teamPage(page)).toHaveCount(0);
+});
+
+test('a new conversation left open behind another view does not cover the session that is chosen', async ({ page }) => {
+  await installAcpMock(page, { conversations: [talk('a1', '甲'), talk('b1', '乙')], remoteHost: true });
+  await page.addInitScript(() => localStorage.removeItem('cliora:remote-target')); // start on this computer
+  await installDesktopFeatureStubs(page, {
+    agentTeamsEnabled: true, teams: [team('one')],
+    compareGroups: [{
+      id: 'cmp', title: 'Compare', repositoryRoot: '/repo', adoptedCandidateId: null, createdAt: 1, updatedAt: 1,
+      data: { prompt: 'Test the result', candidates: ['a1', 'b1'].map((id) => ({
+        sessionId: id, id, label: id, toolId: 'codex', mode: 'normal', interaction: 'acp', launchError: null,
+        branch: id, worktreePath: '/repo/' + id, startedAt: 1, finishedAt: null,
+      })) },
+    }],
+  });
+  await openWorkbench(page);
+  const launcher = page.locator('[data-workbench-launcher]');
+  const root = page.locator('[data-stage-view]');
+  const openers = {
+    team: () => trigger(page).click(),
+    compare: () => page.locator('[data-compare-group-summary="cmp"]').click(),
+  };
+  const cover = async (view: keyof typeof openers) => {
+    await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+    await expect(launcher).toBeVisible();
+    await openers[view]();
+    await expect(root).toHaveAttribute('data-stage-view', view);
+    await expect(launcher).toHaveCount(0);
+  };
+  await page.locator('[data-session-id="a1"]').first().click();
+  let current = 'a1';
+  for (const view of ['team', 'compare'] as const) for (const keys of ['Control+Tab', 'Control+Shift+Tab']) {
+    await cover(view);
+    await page.keyboard.press(keys);
+    current = current === 'a1' ? 'b1' : 'a1';
+    await expect(root).toHaveAttribute('data-stage-view', 'sessions');
+    await expect(page.locator(`[data-pane-session="${current}"]`)).toBeVisible();
+    await expect(launcher).toHaveCount(0);
+  }
+  // Going back without choosing a session returns to the new conversation.
+  await cover('team');
+  await teamPage(page).locator('[data-stage-back]').click();
+  await expect(launcher).toBeVisible();
+
+  // Another host shows its own sessions.
+  await openers.team();
+  await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
+  await page.getByRole('option', { name: /SSH fixture/ }).click();
+  await expect(page.locator('.sidebar-host').getByRole('button', { name: /SSH fixture/ })).toBeVisible();
+  await expect(root).toHaveAttribute('data-stage-view', 'sessions');
+  await page.locator('.sidebar-host').getByRole('button', { name: /SSH fixture/ }).click();
+  await page.getByRole('option', { name: /本机/ }).click();
+  await expect(page.locator(`[data-pane-session="${current}"]`)).toBeVisible();
+  await expect(launcher).toHaveCount(0);
 });
 
 test('a system notification and a switch of the host leave the team', async ({ page }) => {

@@ -928,9 +928,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     return remoteProjects.find((item) => item.id === remoteId)?.targetId ?? activeTargetId;
   }
   const [stageViewState, setStageView] = useState<StageView>(SESSIONS_VIEW);
-  /** Every way a user reaches a session ends here: whatever covers the panes gives way to them. */
+  /** Every way a user reaches a session ends here: whatever covers the panes gives way to them,
+   *  also a new conversation that was left open behind another view. */
   function showSession(id: string) {
     setStageView(SESSIONS_VIEW);
+    setNewDialogOpen(false);
     setSelectedId(id);
   }
   function selectPendingSession(id: string, projectId?: string | null) {
@@ -1400,11 +1402,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     if (restored) return restored.id;
     return rows.find((item) => item.running)?.id ?? rows[0]?.id ?? null;
   }
+  /** Another host shows its sessions. A new conversation in front stays, since it chooses the host itself;
+   *  one left behind another view does not come forward in their place. */
+  function showSessionsOfHost() {
+    if (!sessionsShownRef.current) setNewDialogOpen(false);
+    setStageView(SESSIONS_VIEW);
+  }
   // Select an already loaded pane in the same commit as the host. An empty frame
   // in between would evict the returning terminal from the single warm WebGL slot.
   function switchHost(targetId: string) {
     if (targetId !== selectionTarget.current) {
-      setStageView(SESSIONS_VIEW);
+      showSessionsOfHost();
       setSelectedId(preferredSessionId(targetId, sessionsForTarget(targetId)));
     }
     setActiveTargetId(targetId);
@@ -1415,7 +1423,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     selectionTarget.current = activeTargetId;
     if (targetChanged) {
       pendingSelectionId.current = null;
-      setStageView(SESSIONS_VIEW);
+      showSessionsOfHost();
     }
     const takePendingFocus = !!focusSessionId
       && appliedFocusToken.current !== focusToken
