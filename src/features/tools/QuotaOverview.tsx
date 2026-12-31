@@ -69,6 +69,7 @@ export function QuotaOverview({
   const quotaRefreshRef = useRef(quota?.refresh);
   quotaRefreshRef.current = quota?.refresh;
   const mountedRef = useRef(true);
+  const alertReqSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -84,6 +85,7 @@ export function QuotaOverview({
 
   const loadStandalone = useCallback(async () => {
     if (!nativeAvailable) return;
+    const alertSeq = ++alertReqSeqRef.current;
     try {
       const [q, c, alertList] = await Promise.all([
         hasQuota ? Promise.resolve(null) : native.listUsageQueries(),
@@ -91,7 +93,7 @@ export function QuotaOverview({
         native.listQuotaAlerts().catch(() => [] as QuotaAlert[]),
       ]);
       if (!mountedRef.current) return;
-      if (Array.isArray(alertList)) setAlerts(alertList);
+      if (Array.isArray(alertList) && alertReqSeqRef.current === alertSeq) setAlerts(alertList);
       if (!hasQuota && Array.isArray(q) && Array.isArray(c)) {
         setOwnQueries(q);
         setOwnCache(c);
@@ -144,6 +146,7 @@ export function QuotaOverview({
     let unlisten: (() => void) | null = null;
     void onQuotaAlert((alert) => {
       if (disposed || !mountedRef.current || !alert?.key) return;
+      const reqSeq = ++alertReqSeqRef.current;
       setAlerts((prev) => {
         const idx = prev.findIndex((item) => item.key === alert.key);
         if (idx >= 0) {
@@ -155,7 +158,7 @@ export function QuotaOverview({
       });
       if (nativeAvailable) {
         void native.listQuotaAlerts().then((list) => {
-          if (disposed || !mountedRef.current || !Array.isArray(list)) return;
+          if (disposed || !mountedRef.current || alertReqSeqRef.current !== reqSeq || !Array.isArray(list)) return;
           setAlerts(list.some((item) => item.key === alert.key) ? list : [alert, ...list]);
         }).catch(() => {});
       }

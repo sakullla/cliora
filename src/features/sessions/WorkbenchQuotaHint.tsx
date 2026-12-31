@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
-import { native, nativeAvailable, onUsageUpdated } from '../../lib/native';
+import { native, nativeAvailable, onQuotaAlert, onUsageUpdated } from '../../lib/native';
 import type { AdapterDescriptor } from '../../types/native';
 import type { QuotaAlert, UsageCache, UsageQuery } from '../../types/usage';
 import { quotaPreview, usageLevel, usagePercent, usageResetShort } from '../tools/usageDisplay';
@@ -13,19 +13,21 @@ export type WorkbenchQuotaHintProps = {
   tools: AdapterDescriptor[];
   active: boolean;
   onOpenTool?: (toolId: string) => void;
+  onOpenUsage?: () => void;
 };
 
 /**
  * Lightweight, non-intrusive quota indicator for the workbench auxiliary area (R8).
  * Reads cached quota once when active and updates passively on `cliora:usage-updated`
- * (zero idle polling). Never fabricates 0% for missing or failed readings.
+ * and `cliora:quota-alert` (zero idle polling). Never fabricates 0% for missing or failed readings.
  */
-export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: WorkbenchQuotaHintProps) {
+export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool, onOpenUsage }: WorkbenchQuotaHintProps) {
   const { t } = useTranslation();
   const [queries, setQueries] = useState<UsageQuery[]>([]);
   const [cache, setCache] = useState<UsageCache[]>([]);
   const [alerts, setAlerts] = useState<QuotaAlert[]>([]);
   const mountedRef = useRef(true);
+  const alertReqSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -34,6 +36,7 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
 
   const loadPassive = useCallback(async () => {
     if (!nativeAvailable) return;
+    const alertSeq = ++alertReqSeqRef.current;
     try {
       const [q, c, a] = await Promise.all([
         native.listUsageQueries().catch(() => [] as UsageQuery[]),
@@ -43,7 +46,7 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
       if (!mountedRef.current) return;
       if (Array.isArray(q)) setQueries(q);
       if (Array.isArray(c)) setCache(c);
-      if (Array.isArray(a)) setAlerts(a);
+      if (Array.isArray(a) && alertReqSeqRef.current === alertSeq) setAlerts(a);
     } catch {
       /* Passive indicator: keep last valid state. */
     }
@@ -70,6 +73,38 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
     };
   }, [loadPassive]);
 
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onQuotaAlert((alert) => {
+      if (disposed || !mountedRef.current || !alert?.key) return;
+      const reqSeq = ++alertReqSeqRef.current;
+      setAlerts((prev) => {
+        const idx = prev.findIndex((item) => item.key === alert.key);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = alert;
+          return next;
+        }
+        return [alert, ...prev];
+      });
+      if (nativeAvailable) {
+        void native.listQuotaAlerts().then((list) => {
+          if (disposed || !mountedRef.current || alertReqSeqRef.current !== reqSeq || !Array.isArray(list)) return;
+          setAlerts(list.some((item) => item.key === alert.key) ? list : [alert, ...list]);
+        }).catch(() => {});
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+  }, []);
+
   const indicator = useMemo(() => {
     const enabled = queries.filter((item) => item.config.enabled);
     if (!enabled.length && !alerts.length) return null;
@@ -82,8 +117,10 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
     const activeAlert = alerts.find((item) => activeToolId && item.toolId === activeToolId) ?? alerts[0] ?? null;
     if (activeAlert) {
       const tone: 'danger' | 'warning' = activeAlert.severity === 'critical' ? 'danger' : 'warning';
+      const isBudgetAlert = activeAlert.kind === 'daily_budget' || activeAlert.kind === 'monthly_budget';
       return {
-        toolId: activeAlert.toolId ?? activeToolId ?? null,
+        target: isBudgetAlert ? 'usage' as const : 'tool' as const,
+        toolId: isBudgetAlert ? null : (activeAlert.toolId ?? activeToolId ?? tools[0]?.id ?? null),
         tone,
         label: activeAlert.title,
         detail: activeAlert.detail,
@@ -102,7 +139,8 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
 
     if (entry?.authPaused) {
       return {
-        toolId,
+        target: 'tool' as const,
+        toolId: toolId ?? activeToolId ?? tools[0]?.id ?? null,
         tone: 'danger' as const,
         label: t('sessions.quotaHintAuthError', { name: title }),
         detail: entry.errors[0]?.message ?? t('tools.quotaOverview.authError'),
@@ -127,7 +165,8 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
           : 'ok';
 
     return {
-      toolId,
+      target: 'tool' as const,
+      toolId: toolId ?? activeToolId ?? tools[0]?.id ?? null,
       tone,
       label: t('sessions.quotaHintRemaining', { name: title, pct: remainingPct }),
       detail: [primary.label, resetShort ? t('tools.quotaOverview.resetsIn', { text: resetShort }) : '']
@@ -138,7 +177,17 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
 
   if (!indicator) return null;
 
-  const clickable = Boolean(indicator.toolId && onOpenTool);
+  const canOpenUsage = indicator.target === 'usage' && Boolean(onOpenUsage);
+  const canOpenTool = indicator.target === 'tool' && Boolean(indicator.toolId && onOpenTool);
+  const fallbackOpenUsage = indicator.target === 'tool' && !indicator.toolId && Boolean(onOpenUsage);
+  const clickable = canOpenUsage || canOpenTool || fallbackOpenUsage;
+  const handleClick = () => {
+    if (canOpenUsage || fallbackOpenUsage) {
+      onOpenUsage?.();
+    } else if (indicator.toolId) {
+      onOpenTool?.(indicator.toolId);
+    }
+  };
   const content = (
     <>
       <span className={styles.dot} data-tone={indicator.tone} aria-hidden="true" />
@@ -155,7 +204,7 @@ export function WorkbenchQuotaHint({ activeToolId, tools, active, onOpenTool }: 
         data-workbench-quota-hint=""
         data-tone={indicator.tone}
         title={[indicator.label, indicator.detail].filter(Boolean).join('\n')}
-        onClick={() => indicator.toolId && onOpenTool?.(indicator.toolId)}
+        onClick={handleClick}
       >
         {content}
       </button>

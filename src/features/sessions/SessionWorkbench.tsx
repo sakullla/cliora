@@ -713,7 +713,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
 const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenUsage, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -769,8 +769,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   onOpenHome: () => void;
   onManageTools: () => void;
   onOpenRecords?: () => void;
+  onOpenUsage?: () => void;
   onOpenLibrary?: () => void;
-  onOpenTool?: (toolId: string, resource?: 'config' | 'skills') => void;
+  onOpenTool?: (toolId: string, resource?: 'config' | 'skills' | 'quota') => void;
   /** Opens the lightweight "Continue on phone" handoff dialog targeting the given session. */
   onOpenMobileHandoff?: (target?: MobileHandoffTarget) => void;
   /** Optional handoff hook invoked when a Compare Group candidate is adopted (connects to R1 Git merge/commit/PR). */
@@ -8191,6 +8192,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   async function launchTeamMember(team: TeamRecord, member: TeamMemberRecord): Promise<string | null> {
     const trimmedModel = member.model?.trim() || '';
+    const trimmedRolePrompt = member.rolePrompt?.trim() || '';
     const launched = await agentTeam.launchMember(team.id, member.id, {
       toolId: member.toolId,
       projectId: team.projectId,
@@ -8202,6 +8204,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       taskText: `${team.name} · ${member.name}`,
       ...(member.launchMode === 'acp' && trimmedModel
         ? { acpInitialSettings: [{ selector: 'model' as const, value: trimmedModel }] }
+        : {}),
+      ...(member.launchMode === 'acp' && trimmedRolePrompt
+        ? { systemPrompt: { mode: 'append' as const, text: trimmedRolePrompt } }
         : {}),
     });
     const sessionId = launched.launch.sessionId ?? null;
@@ -9100,7 +9105,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         activeToolId={selected?.toolId ?? null}
         tools={tools}
         active={active}
-        onOpenTool={onOpenTool ? (toolId) => onOpenTool(toolId) : undefined}
+        onOpenTool={onOpenTool ? (toolId) => onOpenTool(toolId, 'quota') : undefined}
+        onOpenUsage={onOpenUsage}
       />
     </div>
   );

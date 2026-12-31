@@ -7,7 +7,11 @@ import {
   snapshot,
   toolItem,
 } from './acpMock';
-import { installDesktopFeatureStubs } from './fixtures';
+import {
+  emitSyntheticQuotaAlert,
+  emitSyntheticTrayRepair,
+  installDesktopFeatureStubs,
+} from './fixtures';
 
 test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates, Quota & Host RTT', () => {
   test('R1/R2: Agent Team zero chrome when empty, Launch Dialog cycle check, Mission Control DAG/Mailbox/Pause/Resume (1360px & 720px, dark & light)', async ({ page }) => {
@@ -601,7 +605,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(memberCards.first().locator('[data-team-member-model-badge]')).toContainText('gpt-5.4');
     await expect(memberCards.first().locator('[data-team-member-status="idle"]')).toHaveAttribute('data-tone', 'neutral');
 
-    // Manually launch ACP member #0 -> sends acpInitialSettings model + acp_set_permission_profile('workspace_safe').
+    // Manually launch ACP member #0 -> sends acpInitialSettings model, systemPrompt rolePrompt, + acp_set_permission_profile('workspace_safe').
     await memberCards.nth(0).locator('[data-team-launch-member]').click();
     await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamPermissionProfiles.length)).toBe(1);
     const launchState = await page.evaluate(() => ({
@@ -609,13 +613,579 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
       profiles: (window as any).__featureStubState.teamPermissionProfiles,
     }));
     expect(launchState.requests[0].request.acpInitialSettings).toEqual([{ selector: 'model', value: 'gpt-5.4' }]);
+    expect(launchState.requests[0].request.systemPrompt).toEqual({ mode: 'append', text: 'Lead architect' });
     expect(launchState.profiles[0][1]).toBe('workspace_safe');
     await expect(memberCards.nth(0).locator('[data-team-inspect-diff]')).toBeVisible();
 
-    // Manually launch terminal member #1 -> terminal member hides Inspect Diff (no dead button) and keeps Twiglane review.
+    // Manually launch terminal member #1 -> terminal member omits systemPrompt, hides Inspect Diff (no dead button) and keeps Twiglane review.
     await memberCards.nth(1).locator('[data-team-launch-member]').click();
+    await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests.length)).toBe(2);
+    const terminalLaunchReq = await page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests[1].request);
+    expect(terminalLaunchReq.systemPrompt).toBeUndefined();
     await expect(memberCards.nth(1).locator('[data-team-review-twiglane]')).toBeVisible();
     await expect(memberCards.nth(1).locator('[data-team-inspect-diff]')).toHaveCount(0);
+  });
+
+  test('R1: Agent Team launchMember forwards trimmed rolePrompt as append systemPrompt for ACP only', async ({ page }) => {
+    const teamDetail = {
+      team: {
+        id: 'team-role-1',
+        name: 'Role Prompt Squad',
+        goal: 'Verify rolePrompt forwarding',
+        projectId: null,
+        workspaceDir: '/tmp/cliora-repo',
+        status: 'active',
+        maxConcurrency: 3,
+        maxAutoRounds: 6,
+        maxGateRetries: 2,
+        costBudgetUsd: null,
+        autoWakeCount: 0,
+        retryCount: 0,
+        estimatedCostUsd: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      members: [
+        {
+          id: 'mem-acp-role',
+          teamId: 'team-role-1',
+          name: 'ACP Reviewer',
+          role: 'reviewer',
+          toolId: 'codex',
+          launchMode: 'acp',
+          model: null,
+          rolePrompt: '  Focus strictly on security boundaries and regressions.  ',
+          permissionProfile: 'manual',
+          sharedDirectory: true,
+          worktreePath: '/tmp/cliora-repo',
+          sessionId: null,
+          status: 'idle',
+          tokensUsed: 0,
+          estimatedCostUsd: 0,
+          lastActiveAt: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'mem-acp-blank',
+          teamId: 'team-role-1',
+          name: 'ACP Blank Role',
+          role: 'worker',
+          toolId: 'codex',
+          launchMode: 'acp',
+          model: null,
+          rolePrompt: '   ',
+          permissionProfile: 'manual',
+          sharedDirectory: true,
+          worktreePath: '/tmp/cliora-repo',
+          sessionId: null,
+          status: 'idle',
+          tokensUsed: 0,
+          estimatedCostUsd: 0,
+          lastActiveAt: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'mem-term-role',
+          teamId: 'team-role-1',
+          name: 'Terminal Worker',
+          role: 'worker',
+          toolId: 'codex',
+          launchMode: 'terminal',
+          model: null,
+          rolePrompt: 'Should not become ACP systemPrompt',
+          permissionProfile: 'manual',
+          sharedDirectory: true,
+          worktreePath: '/tmp/cliora-repo',
+          sessionId: null,
+          status: 'idle',
+          tokensUsed: 0,
+          estimatedCostUsd: 0,
+          lastActiveAt: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      tasks: [],
+      mailbox: [],
+      activeLeases: [],
+      metrics: {
+        autoWakeCount: 0,
+        mailboxCount: 0,
+        retryCount: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        totalTasks: 0,
+        readyTasks: 0,
+        blockedTasks: 0,
+        activeTasks: 0,
+        waitingHumanTasks: 0,
+        completedTasks: 0,
+        failedTasks: 0,
+        activeLeases: 0,
+      },
+    };
+    await installAcpMock(page, {
+      conversations: [snapshot({ id: 's-role', info: { title: 'Role Test', updatedAt: null, usage: null }, timeline: [agentMessage('m1', 'Ready.')] })],
+    });
+    await installDesktopFeatureStubs(page, { teams: [teamDetail as any] });
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await openWorkbench(page);
+
+    await page.locator('[data-workbench-team-trigger]').click();
+    const mc = page.locator('[data-team-mission-control]');
+    await expect(mc).toBeVisible();
+    await mc.getByRole('radio', { name: /成员/ }).click();
+
+    const cards = mc.locator('[data-team-member-card]');
+    await expect(cards).toHaveCount(3);
+    await cards.nth(0).locator('[data-team-launch-member]').click();
+    await cards.nth(1).locator('[data-team-launch-member]').click();
+    await cards.nth(2).locator('[data-team-launch-member]').click();
+
+    await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests.length)).toBe(3);
+    const reqs = await page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests);
+    expect(reqs[0].request.systemPrompt).toEqual({
+      mode: 'append',
+      text: 'Focus strictly on security boundaries and regressions.',
+    });
+    expect(reqs[1].request.systemPrompt).toBeUndefined();
+    expect(reqs[2].request.systemPrompt).toBeUndefined();
+  });
+
+  test('R8: cliora:quota-alert deduplicates banner, suppresses after dismiss, updates WorkbenchQuotaHint live & routes daily_budget/tool alerts', async ({ page }) => {
+    await page.addInitScript(() => {
+      const workspaceCalls: string[] = [];
+      const tools = [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          interfaceFormats: ['anthropic_messages'],
+          yoloAvailable: true,
+          resumeLatestAvailable: false,
+          projectModelOverride: false,
+          launchForm: 'terminal',
+          launch: { state: 'available', reason: '' },
+          history: { state: 'available', reason: '' },
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          interfaceFormats: ['openai_responses'],
+          yoloAvailable: true,
+          resumeLatestAvailable: false,
+          projectModelOverride: false,
+          launchForm: 'terminal',
+          launch: { state: 'available', reason: '' },
+          history: { state: 'available', reason: '' },
+        },
+      ];
+      const quotaQueries = [
+        {
+          id: 'q-codex',
+          version: 1,
+          generation: 1,
+          config: {
+            schemaVersion: 1,
+            label: 'Codex Plus',
+            site: 'https://chatgpt.com',
+            identity: { profileId: null, accountId: null, contextId: null, subject: 'plan', subjectId: null },
+            program: { kind: 'official', tool: 'codex', adapterVersion: 1 },
+            parameters: {},
+            targets: [],
+            enabled: true,
+            refreshIntervalSeconds: 0,
+          },
+          credentials: [],
+        },
+        {
+          id: 'q-glm',
+          version: 1,
+          generation: 1,
+          config: {
+            schemaVersion: 1,
+            label: 'GLM Coding Plan',
+            site: 'https://quota.example',
+            identity: { profileId: null, accountId: null, contextId: null, subject: 'plan', subjectId: null },
+            program: { kind: 'builtin', provider: 'glm', templateVersion: 1 },
+            parameters: {},
+            targets: [],
+            enabled: true,
+            refreshIntervalSeconds: 0,
+          },
+          credentials: [],
+        },
+      ];
+      const quotaCache = [
+        {
+          queryId: 'q-codex',
+          generation: 1,
+          attemptedAt: '2026-12-31T00:00:00Z',
+          authPaused: false,
+          refreshing: false,
+          failures: 0,
+          nextAllowedAt: 0,
+          nextAutoAt: 0,
+          errors: [],
+          success: {
+            source: 'official:codex:1',
+            attemptedAt: '2026-12-31T00:00:00Z',
+            measuredAt: '2026-12-31T00:00:00Z',
+            result: {
+              schemaVersion: 1,
+              status: 'success',
+              errors: [],
+              metrics: [
+                {
+                  id: 'm-codex',
+                  label: '5h Window',
+                  subject: 'plan',
+                  subjectId: null,
+                  used: 85,
+                  total: 100,
+                  remaining: 15,
+                  sourcePercent: 85,
+                  unit: { kind: 'credits' },
+                  unlimited: false,
+                  neverExpires: true,
+                  expiresAt: null,
+                  window: null,
+                  missingReason: null,
+                },
+              ],
+            },
+          },
+        },
+      ];
+      Object.assign(window, {
+        isTauri: true,
+        __r8WorkspaceCalls: workspaceCalls,
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+        __TAURI_INTERNALS__: {
+          transformCallback: () => 0,
+          invoke: async (command: string, args: Record<string, unknown> = {}) => {
+            if (command === 'get_bootstrap') {
+              return {
+                preferences: {
+                  schema_version: 1,
+                  managed_tools: ['claude', 'codex'],
+                  theme: 'light',
+                  language: 'zh',
+                  remote_ssh_enabled: false,
+                  onboarding_completed: true,
+                },
+                tools: tools.map((item) => ({ id: item.id, name: item.name })),
+              };
+            }
+            if (command === 'list_cli_adapters') return { registered: tools, managedIds: ['claude', 'codex'], preservedUnknown: [] };
+            if (command === 'get_registered_tool_workspace') {
+              const toolId = String(args.toolId ?? 'claude');
+              workspaceCalls.push(toolId);
+              return {
+                probe: {
+                  tool: toolId,
+                  selectedPath: `/usr/local/bin/${toolId}`,
+                  installations: [{ path: `/usr/local/bin/${toolId}`, version: '1.0.0', status: 'available', source: 'path', detail: null }],
+                  nativeFiles: [],
+                  nativeWrites: { state: 'supported', reason: '' },
+                  interfaceFormats: ['openai_responses'],
+                  providerPresets: [],
+                  dependencies: [],
+                  installUrl: '',
+                  upgradeHint: '',
+                  installCommand: null,
+                  upgradeCommand: null,
+                  nativeInstallCommand: null,
+                },
+                profiles: [],
+                common: null,
+                binding: null,
+                snapshots: [],
+                recoveryNeeded: [],
+                customPath: null,
+              };
+            }
+            if (command === 'list_usage_queries') return structuredClone(quotaQueries);
+            if (command === 'list_usage_cache') return structuredClone(quotaCache);
+            if (command === 'list_usage_samples') return [];
+            if (command === 'list_workbench_sessions') {
+              return [{ id: 'sess-claude', toolId: 'claude', projectId: null, directory: '/tmp/repo', mode: 'normal', running: true, exitCode: null, startedAt: 1 }];
+            }
+            if (command === 'get_usage_report') {
+              return {
+                from: Date.now() - 86400_000,
+                to: Date.now(),
+                bucket: 'day',
+                currency: 'USD',
+                mixedCurrency: false,
+                partialSessions: 0,
+                staleSessions: 0,
+                untimedRequests: 0,
+                duplicateRequests: 0,
+                latestEventAt: Date.now(),
+                models: [],
+                priceSources: [],
+                scans: [],
+                totals: {
+                  input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, total: 1500,
+                  cost: 12.5, unpricedTokens: 0, requests: 4, sessions: 1,
+                  usageRecords: 4, unknownTokenRecords: 0, unknownRequestRecords: 0,
+                },
+                generatedAt: Date.now(),
+                previous: null,
+                timeline: [],
+                byModel: [],
+                byTool: [],
+                byProject: [],
+                topSessions: [],
+              };
+            }
+            if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: 'Workbench', available: true }], cliMode: 'normal', projectMode: 'normal' };
+            if (command === 'get_tray_status') return { available: false, error: null };
+            if (command === 'query_prompts') return { items: [], total: 0, tags: [], nextOffset: null };
+            if (command === 'list_history_sessions' || command === 'list_history_prices' || command === 'list_projects' || command === 'list_accounts' || command === 'account_capabilities' || command === 'list_mcp_definitions' || command === 'list_skill_packages' || command === 'list_skill_recovery_issues' || command === 'scan_native_skills' || command === 'list_native_mcp') return [];
+            if (command === 'discover_native_logins') return { toolId: args.toolId, checkedAt: 0, logins: [] };
+            if (command === 'list_history_scans' || command === 'refresh_history') return [{ toolId: 'codex', scannedAt: Date.now(), sourceCount: 1, failedCount: 0, incomplete: false, detail: '' }];
+            return [];
+          },
+        },
+      });
+    });
+    await installDesktopFeatureStubs(page, { quotaAlerts: [] });
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.goto('/');
+
+    // 1) Emit live daily_budget alert (does not emit cliora:usage-updated).
+    const dailyAlert = {
+      key: 'budget:day:2026-12-31',
+      kind: 'daily_budget' as const,
+      severity: 'warning' as const,
+      title: '今日估算花费已达预算上限',
+      detail: '今日 $12.50 / 上限 $10.00',
+      toolId: null,
+      queryId: null,
+      remainingPct: null,
+      createdAt: Date.now(),
+    };
+    await emitSyntheticQuotaAlert(page, dailyAlert);
+
+    // Banner appears once, and WorkbenchQuotaHint updates live on cliora:quota-alert!
+    const dailyBanner = page.locator('[data-quota-alert-banner="budget:day:2026-12-31"]');
+    await expect(dailyBanner).toBeVisible();
+    await expect(dailyBanner).toContainText('今日估算花费已达预算上限');
+    const hint = page.locator('[data-workbench-quota-hint]');
+    await expect(hint).toBeVisible();
+    await expect(hint).toContainText('今日估算花费已达预算上限');
+
+    // Duplicate alert with same key does not create a second banner.
+    await emitSyntheticQuotaAlert(page, { ...dailyAlert, detail: '重复事件不应重复渲染' });
+    await expect(page.locator('[data-quota-alert-banner="budget:day:2026-12-31"]')).toHaveCount(1);
+
+    // Clicking daily_budget alert in WorkbenchQuotaHint routes to Records -> Usage (not Tools!).
+    await hint.click();
+    await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('[data-quota-overview]')).toBeVisible();
+
+    // Return to Workbench, then click daily_budget banner CTA -> also jumps to Records -> Usage.
+    await page.getByRole('navigation').getByRole('button', { name: '工作台', exact: true }).click();
+    await dailyBanner.getByRole('button', { name: '查看用量' }).click();
+    await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveAttribute('aria-selected', 'true');
+
+    // Dismiss daily_budget banner -> re-emitting same key stays suppressed.
+    await dailyBanner.getByRole('button', { name: '关闭额度提醒' }).click();
+    await expect(dailyBanner).toHaveCount(0);
+    await emitSyntheticQuotaAlert(page, dailyAlert);
+    await expect(dailyBanner).toHaveCount(0);
+
+    // 2) Emit tool quota alert -> click banner CTA -> navigates to Tools (codex) with QuotaOverview auto-expanded.
+    const toolAlert = {
+      key: 'quota:codex:low',
+      kind: 'low_remaining' as const,
+      severity: 'critical' as const,
+      title: 'Codex 订阅剩余不足 15%',
+      detail: '5h Window 剩余 15%',
+      toolId: 'codex',
+      queryId: 'q-codex',
+      remainingPct: 15,
+      createdAt: Date.now(),
+    };
+    await emitSyntheticQuotaAlert(page, toolAlert);
+    const toolBanner = page.locator('[data-quota-alert-banner="quota:codex:low"]');
+    await expect(toolBanner).toBeVisible();
+    await toolBanner.getByRole('button', { name: '查看额度' }).click();
+
+    const overview = page.locator('[data-quota-overview]:visible');
+    await expect(overview).toBeVisible();
+    await expect(overview.locator('[data-quota-card="q-codex"]')).toBeVisible();
+    await expect(overview.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(() => page.evaluate(() => (window as any).__r8WorkspaceCalls)).toContain('codex');
+  });
+
+  test('R8: cliora:tray-repair resourceView=quota navigates to Tools and auto-expands QuotaOverview for toolId=null and toolId=codex', async ({ page }) => {
+    await page.addInitScript(() => {
+      const workspaceCalls: string[] = [];
+      const tools = [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          interfaceFormats: ['anthropic_messages'],
+          yoloAvailable: true,
+          resumeLatestAvailable: false,
+          projectModelOverride: false,
+          launchForm: 'terminal',
+          launch: { state: 'available', reason: '' },
+          history: { state: 'available', reason: '' },
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          interfaceFormats: ['openai_responses'],
+          yoloAvailable: true,
+          resumeLatestAvailable: false,
+          projectModelOverride: false,
+          launchForm: 'terminal',
+          launch: { state: 'available', reason: '' },
+          history: { state: 'available', reason: '' },
+        },
+      ];
+      const quotaQueries = [
+        {
+          id: 'q-third-party',
+          version: 1,
+          generation: 1,
+          config: {
+            schemaVersion: 1,
+            label: '第三方套餐',
+            site: 'https://quota.example',
+            identity: { profileId: null, accountId: null, contextId: null, subject: 'plan', subjectId: null },
+            program: { kind: 'builtin', provider: 'glm', templateVersion: 1 },
+            parameters: {},
+            targets: [],
+            enabled: true,
+            refreshIntervalSeconds: 0,
+          },
+          credentials: [],
+        },
+        {
+          id: 'q-codex',
+          version: 1,
+          generation: 1,
+          config: {
+            schemaVersion: 1,
+            label: 'Codex 官方订阅',
+            site: 'https://chatgpt.com',
+            identity: { profileId: null, accountId: null, contextId: null, subject: 'plan', subjectId: null },
+            program: { kind: 'official', tool: 'codex', adapterVersion: 1 },
+            parameters: {},
+            targets: [],
+            enabled: true,
+            refreshIntervalSeconds: 0,
+          },
+          credentials: [],
+        },
+      ];
+      Object.assign(window, {
+        isTauri: true,
+        __trayWorkspaceCalls: workspaceCalls,
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+        __TAURI_INTERNALS__: {
+          transformCallback: () => 0,
+          invoke: async (command: string, args: Record<string, unknown> = {}) => {
+            if (command === 'get_bootstrap') {
+              return {
+                preferences: {
+                  schema_version: 1,
+                  managed_tools: ['claude', 'codex'],
+                  theme: 'light',
+                  language: 'zh',
+                  remote_ssh_enabled: false,
+                  onboarding_completed: true,
+                },
+                tools: tools.map((item) => ({ id: item.id, name: item.name })),
+              };
+            }
+            if (command === 'list_cli_adapters') return { registered: tools, managedIds: ['claude', 'codex'], preservedUnknown: [] };
+            if (command === 'get_registered_tool_workspace') {
+              const toolId = String(args.toolId ?? 'claude');
+              workspaceCalls.push(toolId);
+              return {
+                probe: {
+                  tool: toolId,
+                  selectedPath: `/usr/local/bin/${toolId}`,
+                  installations: [{ path: `/usr/local/bin/${toolId}`, version: '1.0.0', status: 'available', source: 'path', detail: null }],
+                  nativeFiles: [],
+                  nativeWrites: { state: 'supported', reason: '' },
+                  interfaceFormats: ['openai_responses'],
+                  providerPresets: [],
+                  dependencies: [],
+                  installUrl: '',
+                  upgradeHint: '',
+                  installCommand: null,
+                  upgradeCommand: null,
+                  nativeInstallCommand: null,
+                },
+                profiles: [],
+                common: null,
+                binding: null,
+                snapshots: [],
+                recoveryNeeded: [],
+                customPath: null,
+              };
+            }
+            if (command === 'list_usage_queries') return structuredClone(quotaQueries);
+            if (command === 'list_usage_cache') return [];
+            if (command === 'list_usage_samples') return [];
+            if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: 'Workbench', available: true }], cliMode: 'normal', projectMode: 'normal' };
+            if (command === 'get_tray_status') return { available: false, error: null };
+            if (command === 'query_prompts') return { items: [], total: 0, tags: [], nextOffset: null };
+            if (command === 'discover_native_logins') return { toolId: args.toolId, checkedAt: 0, logins: [] };
+            return [];
+          },
+        },
+      });
+    });
+    await installDesktopFeatureStubs(page, { quotaAlerts: [] });
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.goto('/');
+    await page.getByRole('navigation').getByRole('button', { name: '首页', exact: true }).click();
+
+    // 1) Third-party quota tray-repair (toolId: null) must NOT early-return; navigates to Tools and auto-expands QuotaOverview.
+    await emitSyntheticTrayRepair(page, {
+      page: 'connections',
+      resourceView: 'quota',
+      toolId: null,
+      scope: null,
+      projectId: null,
+      projectPath: null,
+      profileId: null,
+    });
+
+    const overview = page.locator('[data-quota-overview]');
+    await expect(overview).toBeVisible();
+    await expect(overview.locator('[data-quota-card="q-third-party"]')).toBeVisible();
+    await expect(overview.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+
+    // Collapse QuotaOverview and switch away to Home before testing toolId='codex'.
+    await overview.getByRole('button', { name: '收起' }).click();
+    await expect(overview.locator('[data-quota-card="q-codex"]')).toHaveCount(0);
+    await page.getByRole('navigation').getByRole('button', { name: '首页', exact: true }).click();
+
+    // 2) Tool-specific quota tray-repair (toolId: 'codex') navigates to Tools (codex) and auto-expands QuotaOverview.
+    await emitSyntheticTrayRepair(page, {
+      page: 'connections',
+      resourceView: 'quota',
+      toolId: 'codex',
+      scope: 'global',
+      projectId: null,
+      projectPath: null,
+      profileId: null,
+    });
+
+    await expect(overview).toBeVisible();
+    await expect(overview.locator('[data-quota-card="q-codex"]')).toBeVisible();
+    await expect(overview.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(() => page.evaluate(() => (window as any).__trayWorkspaceCalls)).toContain('codex');
   });
 
   test('R2: HomeComposer Compare button keeps worktree mode for workspace-backed projects so basePreview loads', async ({ page }) => {
