@@ -187,7 +187,13 @@ pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
         protocol: plan.protocol,
         additional_directories,
         system_prompt: plan.session_environment.system_prompt.clone(),
-        mcp_servers: plan.session_environment.mcp_servers.iter().map(SavedMcpServer::from_spec).collect(),
+        mcp_servers: plan
+            .session_environment
+            .mcp_servers
+            .iter()
+            .filter(|spec| !crate::team::is_ephemeral_team_mcp(spec))
+            .map(SavedMcpServer::from_spec)
+            .collect(),
         env_group_ids: plan.env_group_ids.clone(),
     })
 }

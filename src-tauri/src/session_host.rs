@@ -227,6 +227,10 @@ struct Session {
     user_environment: Vec<(String, String)>,
     connection: AtomicU8,
     state_revision: AtomicU64,
+    /// Lightweight monotonic epoch-ms timestamps for Agent Team safe PTY wake checks.
+    /// Zero overhead on ordinary sessions (single atomic store per write/output flush).
+    last_input_ms: AtomicU64,
+    last_output_ms: AtomicU64,
     remote_end_result: Mutex<Option<RemoteEndResult>>,
     operation: Mutex<()>,
     /// The local CLI's process group; none for a remote session, whose processes are not here.
@@ -370,6 +374,8 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         user_environment: if remote { Vec::new() } else { plan.user_environment.clone() },
         connection: AtomicU8::new(if remote { CONNECTING } else { CONNECTED }),
         state_revision: AtomicU64::new(0),
+        last_input_ms: AtomicU64::new(started_at),
+        last_output_ms: AtomicU64::new(started_at),
         remote_end_result: Mutex::new(None),
         operation: Mutex::new(()),
         #[cfg(unix)]
@@ -567,6 +573,7 @@ fn open_companion_with_command_and_env(
         if !key.eq_ignore_ascii_case("NO_COLOR")
             && !key.eq_ignore_ascii_case(crate::secrets::session::ENV)
             && !key.eq_ignore_ascii_case(terminal_program_resume::ENV)
+            && !crate::team::is_team_env_key(key)
         {
             command.env(key, value);
         }
@@ -580,6 +587,11 @@ fn open_companion_with_command_and_env(
     }
     command.env_remove(crate::secrets::session::ENV);
     command.env_remove(terminal_program_resume::ENV);
+    command.env_remove(crate::team::ENV_TEAM_SOCKET);
+    command.env_remove(crate::team::ENV_TEAM_TOKEN);
+    command.env_remove(crate::team::ENV_TEAM_ID);
+    command.env_remove(crate::team::ENV_TEAM_MEMBER_ID);
+    command.env_remove(crate::team::ENV_TEAM_HELPER);
 
     let mut child = pair
         .slave
@@ -639,6 +651,8 @@ fn open_companion_with_command_and_env(
         user_environment: Vec::new(),
         connection: AtomicU8::new(CONNECTED),
         state_revision: AtomicU64::new(0),
+        last_input_ms: AtomicU64::new(started_at),
+        last_output_ms: AtomicU64::new(started_at),
         remote_end_result: Mutex::new(None),
         operation: Mutex::new(()),
         #[cfg(unix)]
@@ -1015,6 +1029,31 @@ fn emit_grid_state(state: &mobile_protocol::PtyGridState) {
     crate::mobile_remote::events::publish_pty_grid(state.clone());
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SessionActivity {
+    pub running: bool,
+    pub started_at_ms: u64,
+    pub last_input_ms: u64,
+    pub last_output_ms: u64,
+}
+
+pub(crate) fn activity_state(id: &str) -> Option<SessionActivity> {
+    let session = sessions().get(id)?.clone();
+    Some(SessionActivity {
+        running: session.running.load(Ordering::SeqCst),
+        started_at_ms: session.started_at,
+        last_input_ms: session.last_input_ms.load(Ordering::Relaxed),
+        last_output_ms: session.last_output_ms.load(Ordering::Relaxed),
+    })
+}
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub fn write(id: &str, data_base64: &str) -> Result<(), String> {
     write_bytes(id, &decode_input(data_base64)?)
 }
@@ -1031,6 +1070,7 @@ pub(crate) fn write_bytes(id: &str, bytes: &[u8]) -> Result<(), String> {
     let writer = writer.as_mut().ok_or("会话连接已关闭")?;
     writer.write_all(bytes).map_err(|error| format!("无法写入会话：{error}"))?;
     writer.flush().map_err(|error| format!("无法写入会话：{error}"))?;
+    session.last_input_ms.store(current_epoch_ms(), Ordering::Relaxed);
     Ok(())
 }
 
@@ -1163,6 +1203,7 @@ pub fn close_with_cleanup(id: &str, cleanup: impl FnOnce() -> Result<(), String>
     crate::session_baseline::forget(id);
     if session.companion_owner.is_none() {
         emit_closed(id);
+        crate::team::on_session_ended(id);
     }
     end_child(&session);
     session.paste_files.lock().map_err(|_| "会话状态不可用")?.clear();
@@ -1257,6 +1298,11 @@ pub fn reattach(id: &str, requested_size: Option<(u16, u16)>) -> Result<(), Stri
     }
     command.env_remove(crate::secrets::session::ENV);
     command.env_remove(terminal_program_resume::ENV);
+    command.env_remove(crate::team::ENV_TEAM_SOCKET);
+    command.env_remove(crate::team::ENV_TEAM_TOKEN);
+    command.env_remove(crate::team::ENV_TEAM_ID);
+    command.env_remove(crate::team::ENV_TEAM_MEMBER_ID);
+    command.env_remove(crate::team::ENV_TEAM_HELPER);
     let mut child = pair.slave.spawn_command(command).map_err(|error| format!("无法重新附着远程会话：{error}"))?;
     let reader = pair.master.try_clone_reader().map_err(|error| { let _ = child.kill(); format!("无法读取重新附着输出：{error}") })?;
     let writer = pair.master.take_writer().map_err(|error| { let _ = child.kill(); format!("无法写入重新附着会话：{error}") })?;
@@ -1432,6 +1478,7 @@ fn coalesce_output(receiver: Receiver<(String, Vec<u8>)>) {
 
 fn flush_output(id: &str, bytes: &[u8]) {
     let Ok(session) = lookup(id) else { return };
+    session.last_output_ms.store(current_epoch_ms(), Ordering::Relaxed);
     let offset = {
         let Ok(mut replay) = session.replay.lock() else { return };
         replay.push(bytes)
@@ -1541,6 +1588,7 @@ fn read_output(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
             Err(_) => break,
             Ok(size) => {
                 if session.transport_generation.load(Ordering::SeqCst) != generation { return; }
+                session.last_output_ms.store(current_epoch_ms(), Ordering::Relaxed);
                 if !session.remote {
                     if let Some(resume) = &session.program_resume {
                         let mut resume = resume.lock().unwrap_or_else(|error| error.into_inner());
@@ -1592,6 +1640,9 @@ fn read_output(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
     }
     let revision = session.notify_state();
     emit_exit(&session.id, code, revision, session.companion_owner.is_some());
+    if session.companion_owner.is_none() {
+        crate::team::on_session_ended(&session.id);
+    }
 }
 
 fn emit_exit(id: &str, exit_code: Option<i32>, state_revision: u64, is_companion: bool) {

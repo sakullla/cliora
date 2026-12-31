@@ -25,5 +25,15 @@ fn main() {
     if cliora_lib::secrets::mcp::helper_entry() {
         return;
     }
+    // Agent Team thin CLI helper (Terminal PTY & non-MCP ACP fallback); reaches the
+    // running per-user Team IPC broker and never opens SQLite itself.
+    if cliora_lib::team::cli::helper_entry() {
+        return;
+    }
+    // Agent Team thin stdio MCP server injected into ACP session/new.mcpServers;
+    // forwards tool calls over the per-user Team IPC broker without opening SQLite.
+    if cliora_lib::team::mcp::helper_entry() {
+        return;
+    }
     cliora_lib::run();
 }

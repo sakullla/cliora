@@ -7802,6 +7802,82 @@ pub(crate) fn is_held(id: &str) -> bool {
     sessions().contains_key(id)
 }
 
+/// Lightweight runtime activity snapshot for Agent Team scheduling.
+/// Never touches `OUTBOX` and never bypasses pending approvals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AcpTeamActivity {
+    pub state: &'static str,
+    pub has_pending_approval: bool,
+    pub mcp_stdio_supported: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AcpWakeOutcome {
+    Sent,
+    Queued,
+    Deferred(String),
+}
+
+pub(crate) fn team_session_activity(id: &str) -> Option<AcpTeamActivity> {
+    let session = lookup(id).ok()?;
+    let state = *guard(&session.state);
+    let has_pending_approval =
+        !session.pending_ids().is_empty() || state == "waiting_permission" || state == "auth_required";
+    let mcp_stdio_supported = guard(&session.environment_support).mcp_stdio;
+    Some(AcpTeamActivity {
+        state,
+        has_pending_approval,
+        mcp_stdio_supported,
+    })
+}
+
+/// Safely deliver a team wake prompt to an ACP session:
+/// - If any permission/access/elicitation/auth approval is pending -> ALWAYS defer,
+///   never cancel, steer, or bypass.
+/// - If `ready` -> start a normal turn via `begin_turn`.
+/// - If `running` -> append to the existing non-steer ACP queue.
+/// - Otherwise (`starting`, `closed`, `failed`, `stopping`) -> defer to Mailbox.
+pub(crate) fn team_enqueue_wake(id: &str, text: String) -> Result<AcpWakeOutcome, String> {
+    let session = lookup(id)?;
+    let state = *guard(&session.state);
+    let has_pending = !session.pending_ids().is_empty() || state == "waiting_permission";
+    if has_pending {
+        return Ok(AcpWakeOutcome::Deferred(
+            "会话存在待处理的权限或确认审批，严禁绕过；消息已暂存收件箱".into(),
+        ));
+    }
+    match state {
+        "ready" => match session.begin_turn(&text, &[], None) {
+            Ok(()) => Ok(AcpWakeOutcome::Sent),
+            Err(_) => {
+                // Race with a turn that just began: fall back to the non-steer queue.
+                session.queue_apply(queue::QueueOp::Add {
+                    text,
+                    attachments: Vec::new(),
+                    labels: Vec::new(),
+                    immediate: false,
+                })?;
+                Ok(AcpWakeOutcome::Queued)
+            }
+        },
+        "running" => {
+            session.queue_apply(queue::QueueOp::Add {
+                text,
+                attachments: Vec::new(),
+                labels: Vec::new(),
+                immediate: false,
+            })?;
+            Ok(AcpWakeOutcome::Queued)
+        }
+        "auth_required" => Ok(AcpWakeOutcome::Deferred(
+            "会话等待登录授权，消息已暂存收件箱".into(),
+        )),
+        other => Ok(AcpWakeOutcome::Deferred(format!(
+            "会话当前状态（{other}）暂不可唤醒，消息已暂存收件箱"
+        ))),
+    }
+}
+
 pub fn snapshot(id: &str) -> Result<AcpSessionSnapshot, String> {
     Ok(lookup(id)?.snapshot())
 }
@@ -8415,6 +8491,7 @@ pub fn close(id: &str) -> Result<(), String> {
     }
     let _ = crate::session_host::close_for_owner(id);
     crate::session_host::emit_closed(id);
+    crate::team::on_session_ended(id);
     Ok(())
 }
 

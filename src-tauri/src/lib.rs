@@ -130,6 +130,7 @@ pub mod resources;
 pub(crate) use cliora_core::safe_fs;
 pub mod session_host;
 mod session_baseline;
+pub mod team;
 pub mod workbench_restore;
 pub use cliora_core::terminal_replay;
 mod terminal_program_resume;
@@ -181,6 +182,7 @@ pub fn run() {
             app.manage(commands::AppState::default());
             session_host::install(app.handle().clone());
             acp::install(app.handle().clone());
+            team::install(app.handle().clone());
             {
                 // A local conversation's waiting prompts are kept with its restore record.
                 let handle = app.handle().clone();
@@ -818,12 +820,14 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         }
         acp::shutdown();
         session_host::shutdown();
+        team::shutdown();
         remote::agent_pool::shutdown_all();
     } else if matches!(event, tauri::RunEvent::Exit) {
         // Quitting from the macOS application menu or Dock skips ExitRequested.
         window_state::flush(app);
         // Double-cleanup safety net to guarantee quick-tunnel and remote listeners never leak.
         mobile_remote::shutdown();
+        team::shutdown();
     }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {

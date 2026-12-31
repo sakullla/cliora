@@ -3612,6 +3612,38 @@ fn encoded_powershell(script: &str) -> String {
 /// A copyable resume command runs outside Cliora's credential injection, so
 /// it never embeds a stored connection key or secret user environment values;
 /// only a real spawn does.
+/// Inject ephemeral session-scoped Agent Team coordination wiring into a `LaunchPlan`.
+///
+/// - Both ACP and Terminal members receive single-session environment variables
+///   (`CLIORA_TEAM_SOCKET`, `CLIORA_TEAM_TOKEN`, `CLIORA_TEAM_ID`, `CLIORA_TEAM_MEMBER_ID`,
+///   `CLIORA_TEAM_HELPER`) so Terminal sessions and non-MCP ACP bridges can talk to
+///   the same per-user local IPC via the thin CLI helper.
+/// - ACP members additionally receive an ephemeral stdio `cliora-team` MCP server via
+///   `SessionEnvironment.mcp_servers` (filtered out of `workbench_restore` so nothing
+///   ephemeral persists across restarts).
+/// - Neither the user's Git repository nor any CLI global native config is touched.
+pub fn inject_team_member_context(
+    plan: &mut LaunchPlan,
+    context: &crate::team::MemberLaunchContext,
+) {
+    plan.environment
+        .retain(|(key, _)| !crate::team::is_team_env_key(key));
+    plan.environment.extend(context.environment_pairs());
+
+    if plan.interaction == InteractionMode::Acp {
+        plan.session_environment
+            .mcp_servers
+            .retain(|spec| !crate::team::is_ephemeral_team_mcp(spec));
+        // Respect cliora-acp-core's MAX_MCP_SERVERS (32); if full, the member
+        // automatically falls back to session env vars + thin CLI helper.
+        if plan.session_environment.mcp_servers.len() < 32 {
+            plan.session_environment
+                .mcp_servers
+                .push(context.mcp_server_spec());
+        }
+    }
+}
+
 pub fn native_command(plan: &LaunchPlan) -> Result<String, String> {
     native_script(plan, None, false)
 }
@@ -3655,7 +3687,16 @@ fn context_script(
             });
         }
     }
-    for (key, value) in &plan.environment { parts.push(if windows {format!("$env:{key} = {}",quote_powershell(value))} else {format!("export {key}={}",quote_shell(value))}); }
+    for (key, value) in &plan.environment {
+        if !include_user_secrets && key.eq_ignore_ascii_case(crate::team::ENV_TEAM_TOKEN) {
+            continue;
+        }
+        parts.push(if windows {
+            format!("$env:{key} = {}", quote_powershell(value))
+        } else {
+            format!("export {key}={}", quote_shell(value))
+        });
+    }
     if let Some((_,context))=&plan.account_context {
         for key in &context.remove_environment { parts.push(if windows {format!("Remove-Item -LiteralPath 'Env:{key}' -ErrorAction SilentlyContinue")} else {format!("unset {key}")}); }
         for (key,value) in &context.environment { parts.push(if windows {format!("$env:{key} = {}",quote_powershell(value))} else {format!("export {key}={}",quote_shell(value))}); }
