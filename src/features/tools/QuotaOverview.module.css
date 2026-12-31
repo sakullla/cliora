@@ -1,0 +1,210 @@
+.overview {
+  display: grid;
+  gap: var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.headCopy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.headCopy strong {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.headActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.alertList {
+  display: grid;
+  gap: var(--space-1_5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.alertRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2_5);
+  border-radius: var(--radius);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--fs-caption);
+}
+
+.alertRow[data-severity="critical"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.alertRow > svg {
+  flex: none;
+}
+
+.alertCopy {
+  display: grid;
+  gap: var(--space-0_5);
+  flex: 1;
+  min-width: 0;
+}
+
+.alertCopy strong {
+  font-weight: var(--fw-semibold);
+}
+
+.alertCopy span {
+  overflow-wrap: anywhere;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-2);
+}
+
+.card {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2_5) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cardTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.cardTitle strong {
+  overflow: hidden;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardStatus {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.metrics {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.metric {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.metricTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-caption);
+}
+
+.metricLabel {
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metricValue {
+  flex: none;
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.metricValue[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.metricValue[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.barTrack {
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.barFill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--live);
+}
+
+.barFill[data-tone="warning"] {
+  background: var(--wait);
+}
+
+.barFill[data-tone="danger"] {
+  background: var(--danger);
+}
+
+.metricFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-caption);
+}
+
+.warnNote {
+  color: var(--warning);
+  font-weight: var(--fw-medium);
+}
+
+.mutedNote,
+.unknownLine,
+.empty {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

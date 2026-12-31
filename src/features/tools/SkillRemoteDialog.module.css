@@ -1,0 +1,251 @@
+.stack {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.section {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.field {
+  display: grid;
+  gap: var(--space-1_5);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+
+.inputRow {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.inputRow input {
+  flex: 1;
+  min-width: 0;
+}
+
+.advancedIndex {
+  display: grid;
+  gap: var(--space-1_5);
+}
+
+.advancedIndex summary {
+  cursor: pointer;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.advancedIndex input {
+  width: 100%;
+  margin-top: var(--space-1_5);
+}
+
+.muted {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.results {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.resultsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-control);
+  color: var(--text);
+}
+
+.list {
+  display: grid;
+  gap: var(--space-1_5);
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item,
+.dirRow {
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: var(--space-2_5) var(--space-3);
+}
+
+.dirRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.checkRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2_5);
+  cursor: pointer;
+}
+
+.checkRow input {
+  margin-top: var(--space-0_5);
+}
+
+.itemCopy {
+  display: grid;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+
+.itemTitleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.itemTitleRow strong {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.itemDesc {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.itemPath {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+
+.metaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.previewTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.previewTab {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-2_5);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.previewTab:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.previewTab[aria-selected="true"] {
+  background: var(--selected);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.diffList {
+  display: grid;
+  gap: var(--space-2);
+  max-height: 360px;
+  overflow: auto;
+}
+
+.fileChange {
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: var(--space-2) var(--space-2_5);
+}
+
+.fileSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+.filePath {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.fileDiff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.diffCol {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  align-content: start;
+}
+
+.diffCol strong {
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+
+.diffPre {
+  margin: 0;
+  padding: var(--space-2);
+  max-height: 220px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diffMeta {
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .fileDiff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dirRow {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

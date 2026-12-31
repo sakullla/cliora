@@ -13,7 +13,10 @@ import type { RemoteTarget } from '../../types/remote';
 import type { PasswordStatus } from './RemoteHosts';
 import styles from './RemoteHostList.module.css';
 
-export type HostTest = { state: 'running' } | { state: 'ok'; detail: string } | { state: 'failed'; detail: string; error?: unknown };
+export type HostTest =
+  | { state: 'running' }
+  | { state: 'ok'; detail: string; rttMs?: number | null }
+  | { state: 'failed'; detail: string; stage?: string | null; error?: unknown };
 type HostState = 'running' | 'ok' | 'failed' | 'untested' | 'disabled';
 type Filter = 'all' | Exclude<HostState, 'running'>;
 
@@ -217,7 +220,11 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, removing,
                 </span>
               </div>
               <span className={styles.state} data-state={state}>
-                {stateIcon[state] && <Icon name={stateIcon[state]} size={12} />}{t(`settings.remoteSsh.${stateKey[state]}`)}
+                {stateIcon[state] && <Icon name={stateIcon[state]} size={12} />}
+                {t(`settings.remoteSsh.${stateKey[state]}`)}
+                {test?.state === 'ok' && typeof test.rttMs === 'number' && (
+                  <span className={styles.rtt}>{t('settings.sshImport.rttMs', { ms: test.rttMs })}</span>
+                )}
               </span>
               <span className={styles.tail}>
                 <span className={styles.auth} data-missing={target.authMethod === 'password' && (passwordSaved === false || passwordSaved === 'failed') || undefined}>
@@ -235,7 +242,32 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, removing,
                 </span>
               </span>
             </div>
-            {test && test.state !== 'running' && !agentFailure && <p className={styles.result} data-tone={test.state} role="status"><Icon name={test.state === 'ok' ? 'check' : 'alert'} size={12} />{test.state === 'ok' ? `${t('settings.remoteSsh.testOk')} · ${test.detail}` : test.detail}</p>}
+            {test && test.state !== 'running' && !agentFailure && (
+              <p className={styles.result} data-tone={test.state} role="status">
+                <Icon name={test.state === 'ok' ? 'check' : 'alert'} size={12} />
+                <span className={styles.resultText}>
+                  {test.state === 'ok'
+                    ? [t('settings.remoteSsh.testOk'), typeof test.rttMs === 'number' ? t('settings.sshImport.rttMs', { ms: test.rttMs }) : '', test.detail].filter(Boolean).join(' · ')
+                    : [
+                        test.stage === 'auth_failed'
+                          ? t('settings.sshImport.stageAuthFailed')
+                          : test.stage === 'timeout'
+                            ? t('settings.sshImport.stageTimeout')
+                            : test.stage === 'unreachable'
+                              ? t('settings.sshImport.stageUnreachable')
+                              : test.stage === 'remote_path'
+                                ? t('settings.sshImport.stageRemotePath')
+                                : '',
+                        test.detail,
+                      ].filter(Boolean).join(' · ')}
+                </span>
+                {test.state === 'failed' && (
+                  <Button size="sm" variant="ghost" onClick={() => onTest(target)}>
+                    {t('settings.sshImport.quickRetry')}
+                  </Button>
+                )}
+              </p>
+            )}
             {test?.state === 'failed' && agentFailure && <div className={styles.agentRecovery}><RemoteAgentRecovery compact error={test.error} onRetry={() => onTest(target)} onImported={onAgentImported} /></div>}
           </li>;
         })}

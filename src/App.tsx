@@ -321,6 +321,7 @@ export default function App() {
   const [paletteLiveSessions, setPaletteLiveSessions] = useState<WorkbenchSession[]>([]);
   const [paletteSessions, setPaletteSessions] = useState<HistorySession[]>([]);
   const [paletteLibrary, setPaletteLibrary] = useState<Array<{ item: LibraryTitle; searchOnly: boolean }>>([]);
+  const [paletteProfiles, setPaletteProfiles] = useState<Array<{ toolId: string; toolName: string; profileId: string; profileName: string; active: boolean; model: string }>>([]);
   const [paletteSourceFailed, setPaletteSourceFailed] = useState(false);
   const [paletteReload, setPaletteReload] = useState(0);
   const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
@@ -471,6 +472,7 @@ export default function App() {
       setPaletteLiveSessions([]);
       setPaletteSessions([]);
       setPaletteLibrary([]);
+      setPaletteProfiles([]);
       return;
     }
     if (!nativeAvailable) return;
@@ -506,8 +508,30 @@ export default function App() {
         });
       }).catch(markFailed);
     }
+    // Named profiles of enabled local CLIs for Cmd+K quick configuration switch (R4).
+    const enabledTools = (catalog?.registered ?? []).filter((toolItem) => (catalog?.managedIds ?? []).includes(toolItem.id));
+    if (remoteTargetId === 'local' && enabledTools.length > 0) {
+      void Promise.allSettled(
+        enabledTools.map(async (toolItem) => {
+          const ws = await native.getRegisteredToolWorkspace(toolItem.id, 'global', undefined, true);
+          const activeId = ws.binding?.profileId ?? null;
+          return (ws.profiles ?? []).map((profile) => ({
+            toolId: toolItem.id,
+            toolName: toolItem.name,
+            profileId: profile.id,
+            profileName: profile.name,
+            active: activeId === profile.id,
+            model: ws.profileModelSummaries?.[profile.id]?.model ?? profile.connection?.model ?? '',
+          }));
+        }),
+      ).then((settled) => {
+        if (!live) return;
+        const rows = settled.flatMap((entry) => (entry.status === 'fulfilled' ? entry.value : []));
+        setPaletteProfiles(rows);
+      });
+    }
     return () => { live = false; };
-  }, [paletteOpen, paletteReload]);
+  }, [paletteOpen, paletteReload, remoteTargetId, catalog]);
 
   useEffect(() => {
     if (!nativeAvailable) return;
@@ -1050,11 +1074,23 @@ export default function App() {
     }
   }
 
-  // Decide checklist visibility once per launch: only a fully fresh state (no managed
-  // tool, no named profile, no project, no completion marker) counts as a first run.
+  // Decide checklist visibility once per launch: SQLite onboarding_completed=false marks a
+  // fresh install (upgraded DBs default to true so existing users are never disturbed).
   useEffect(() => {
-    if (!nativeAvailable || !loaded || onboardingComplete || onboardingEvaluated.current) return;
+    if (!nativeAvailable || !loaded || onboardingEvaluated.current) return;
     onboardingEvaluated.current = true;
+    const prefCompleted = bootstrap.preferences.onboarding_completed;
+    if (prefCompleted === true || onboardingComplete) {
+      if (prefCompleted === true && !onboardingComplete) {
+        completeOnboarding();
+        setOnboardingComplete(true);
+      }
+      return;
+    }
+    if (prefCompleted === false) {
+      setOnboardingVisible(true);
+      return;
+    }
     let active = true;
     void (async () => {
       if (managed.length > 0) return;
@@ -1067,7 +1103,7 @@ export default function App() {
       } catch { /* Keep the checklist hidden when the fresh state cannot be confirmed. */ }
     })();
     return () => { active = false; };
-  }, [loaded, onboardingComplete, managed.length]);
+  }, [loaded, onboardingComplete, managed.length, bootstrap.preferences.onboarding_completed]);
 
   // While the checklist is open, re-reading the named-profile list on every return to
   // Home keeps step 2 in sync with profiles created on the tools page.
@@ -1094,6 +1130,7 @@ export default function App() {
       completeOnboarding();
       setOnboardingComplete(true);
       setOnboardingVisible(false);
+      if (nativeAvailable) void native.setOnboardingCompleted(true).catch(() => {});
     }
   }, [onboardingVisible, managed.length, onboardingHasConfig, onboardingLaunched]);
 
@@ -1101,6 +1138,7 @@ export default function App() {
     completeOnboarding();
     setOnboardingComplete(true);
     setOnboardingVisible(false);
+    if (nativeAvailable) void native.setOnboardingCompleted(true).catch(() => {});
   }
 
   function reopenOnboardingGuide() {
@@ -1108,7 +1146,16 @@ export default function App() {
     reopenOnboarding();
     setOnboardingComplete(false);
     setOnboardingVisible(true);
+    if (nativeAvailable) void native.setOnboardingCompleted(false).catch(() => {});
     void go('home');
+  }
+
+  async function batchEnableManagedTools(ids: string[]) {
+    if (!nativeAvailable || !ids.length) return;
+    const next = [...new Set([...managed, ...ids])];
+    const saved = await native.setRegisteredManagedTools(next);
+    pendingCatalog.current = null;
+    setCatalog(saved);
   }
 
   // Checklist step entries: the managed-CLI checkboxes, profile creation, and the launch area.
@@ -1300,6 +1347,43 @@ export default function App() {
       } : undefined,
     };
   });
+  async function switchPaletteProfile(item: { toolId: string; toolName: string; profileId: string; profileName: string }) {
+    if (!nativeAvailable) return;
+    try {
+      const outcome = await native.applyRegisteredNativeProfile(item.toolId, item.profileId, 'global', undefined, false);
+      if (outcome.status === 'already_matching') {
+        toasts.showNotice(t('common.paletteSwitch.alreadyMatching', { tool: item.toolName, profile: item.profileName }));
+      } else {
+        toasts.showNotice(t('common.paletteSwitch.switched', { tool: item.toolName, profile: item.profileName }));
+      }
+      window.dispatchEvent(new CustomEvent('cliora:profile-switched', { detail: { toolId: item.toolId } }));
+    } catch (err) {
+      const apiErr = err as { code?: string; message?: string } | null;
+      const code = apiErr?.code ?? '';
+      const message = apiErr?.message ?? '';
+      const isConflict = /conflict|takeover|external|modified|changed|recovery/i.test(`${code} ${message}`);
+      if (isConflict) {
+        toasts.showWarning(t('common.paletteSwitch.conflictWarning', { tool: item.toolName, profile: item.profileName }));
+      } else {
+        toasts.showError(t('common.paletteSwitch.failed', { tool: item.toolName, detail: message || t('common.operationFailed') }));
+      }
+      openTool(item.toolId);
+    }
+  }
+
+  const profileSwitchCommands: CommandItem[] = paletteProfiles.map((item) => ({
+    id: `profile-switch-${item.toolId}-${item.profileId}`,
+    group: t('common.paletteSwitch.group'),
+    label: t('common.paletteSwitch.label', { tool: item.toolName, profile: item.profileName }),
+    subtitle: item.model || undefined,
+    hint: item.active ? t('common.paletteSwitch.hintActive') : t('common.paletteSwitch.hintApply'),
+    keywords: `${item.profileName} ${item.toolName} ${item.toolId} ${item.model} switch config profile 切换 配置`,
+    toolId: item.toolId,
+    contextBoost: 1,
+    searchOnly: true,
+    run: () => { void switchPaletteProfile(item); },
+  }));
+
   // Starting a session is the most common action, so it leads the palette instead of trailing the actions.
   const startCommands: CommandItem[] = canStartSession ? [
     { id: 'new-session', group: t('common.palette.groupStart'), label: t('home.hero.newSession'), hint: `${altLabel}+N`, keywords: 'new session terminal 新建 会话 终端', icon: 'plus', contextBoost: 4, run: startNewSession },
@@ -1323,6 +1407,7 @@ export default function App() {
       ...wbSessionCommands,
       ...pageCommands,
       ...toolCommands,
+      ...profileSwitchCommands,
       ...wbProjectCommands,
       ...sessionCommands,
       ...libraryCommands,
@@ -1339,6 +1424,7 @@ export default function App() {
         ...sessionCommands,
         ...pageCommands,
         ...toolCommands,
+        ...profileSwitchCommands,
         ...libraryCommands,
         ...deepSectionCommands,
         ...settingsSectionCommands,
@@ -1349,6 +1435,7 @@ export default function App() {
         ...startCommands,
         ...pageCommands,
         ...toolCommands,
+        ...profileSwitchCommands,
         ...libraryCommands,
         ...deepSectionCommands,
         ...settingsSectionCommands,
@@ -1622,6 +1709,7 @@ export default function App() {
             onManageTools: openOnboardingToolSetup,
             onCreateConfig: openOnboardingConfigCreate,
             onClose: closeOnboarding,
+            onBatchEnableTools: batchEnableManagedTools,
           } : null}
           onNewSession={canStartSession ? startNewSession : undefined}
           onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}

@@ -21,10 +21,11 @@ import { useFeedback } from '../../lib/toast';
 import { searchShortcutHint } from '../../lib/shortcut';
 import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
-import type { NativeSkillEntry, SkillImportPreview, SkillInstallation, SkillPackage } from '../../types/resources';
+import type { NativeSkillEntry, SkillImportPreview, SkillInstallation, SkillPackage, SkillUpdateCheck } from '../../types/resources';
 import type { LibrarySkillSpotlight } from './LibraryPage';
 import { SkillDistribution } from './SkillDistribution';
 import { SkillManifestView, isSkillManifest } from '../tools/SkillManifestView';
+import { SkillRemoteDialog, SkillUpdateConfirmDialog } from '../tools/SkillRemoteDialog';
 import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
 
@@ -101,6 +102,11 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   const [installTools, setInstallTools] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [outcomes, setOutcomes] = useState<OutcomeReport | null>(null);
+  const [remoteImportOpen, setRemoteImportOpen] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [checkingSingleId, setCheckingSingleId] = useState<string | null>(null);
+  const [updateChecks, setUpdateChecks] = useState<Record<string, SkillUpdateCheck>>({});
+  const [activeUpdate, setActiveUpdate] = useState<SkillUpdateCheck | null>(null);
 
   const reloadSequence = useRef(0);
   const skillContext = JSON.stringify([remoteTargetId, remoteReads.identity, remoteToolIds]);
@@ -465,8 +471,58 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     if (place.state === 'conflict' || place.state === 'update_available') return { pressed: true, state: 'drifted', status: installStateLabel(place.state) };
     return { pressed: true, state: 'unavailable', status: installStateLabel(place.state) };
   }} />;
+  async function checkSingleUpdate(item: SkillPackage) {
+    if (remoteTargetId || checkingSingleId || checkingUpdates) return;
+    setCheckingSingleId(item.id);
+    setError('');
+    try {
+      const check = await native.checkSkillUpdates(item.id);
+      setUpdateChecks((current) => ({ ...current, [item.id]: check }));
+      if (check.status === 'update_available' && check.preview) {
+        setActiveUpdate(check);
+      } else if (check.status === 'up_to_date') {
+        setNotice(t('tools.skillRemote.upToDate'));
+      } else if (check.status === 'unsupported_source') {
+        setNotice(t('tools.skillRemote.unsupportedSource'));
+      } else {
+        setError(t('tools.skillRemote.updateCheckError', { detail: check.error || t('tools.workspace.operationFailed') }));
+      }
+    } catch (err) {
+      setError(t('tools.skillRemote.updateCheckError', { detail: failure(err) }));
+    } finally {
+      setCheckingSingleId(null);
+    }
+  }
+
+  async function checkAllUpdates() {
+    if (remoteTargetId || checkingUpdates) return;
+    setCheckingUpdates(true);
+    setError('');
+    try {
+      const checks = await native.checkAllSkillUpdates();
+      const map: Record<string, SkillUpdateCheck> = {};
+      for (const check of checks) map[check.packageId] = check;
+      setUpdateChecks((current) => ({ ...current, ...map }));
+      const available = checks.filter((check) => check.status === 'update_available' && check.preview);
+      if (available.length > 0) {
+        setNotice(t('tools.skillRemote.updatesFound', { count: available.length }));
+        setActiveUpdate(available[0]);
+      } else {
+        setNotice(t('tools.skillRemote.allUpToDate'));
+      }
+    } catch (err) {
+      setError(t('tools.skillRemote.updateCheckError', { detail: failure(err) }));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
   const editButton = (item: SkillPackage, variant: 'ghost' | 'secondary') => <Button variant={variant} size="sm" disabled={editLocked} title={editReason} icon={variant === 'secondary' ? <Icon name="pencil" size={14} /> : undefined} onClick={() => openSkill(item)}>{t('tools.workspace.edit')}</Button>;
-  const menuOf = (item: SkillPackage, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>{inList && <button type="button" role="menuitem" disabled={editLocked} title={editReason} onClick={() => openSkill(item)}><Icon name="pencil" size={14} /><span>{t('tools.workspace.edit')}</span></button>}<button type="button" role="menuitem" data-danger="true" disabled={busy || !packageWritable(item)} onClick={() => void removePackage(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button></RowMenu>;
+  const menuOf = (item: SkillPackage, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>
+    {!remoteTargetId && item.upstreamRepo && <button type="button" role="menuitem" disabled={busy || !!checkingSingleId || checkingUpdates} onClick={() => void checkSingleUpdate(item)}><Icon name="refresh" size={14} /><span>{t('tools.skillRemote.checkUpdate')}</span></button>}
+    {inList && <button type="button" role="menuitem" disabled={editLocked} title={editReason} onClick={() => openSkill(item)}><Icon name="pencil" size={14} /><span>{t('tools.workspace.edit')}</span></button>}
+    <button type="button" role="menuitem" data-danger="true" disabled={busy || !packageWritable(item)} onClick={() => void removePackage(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button>
+  </RowMenu>;
   const locale = i18n.language === 'en' ? 'en-US' : 'zh-CN';
   const placed = (entry: SkillPackage) => installations.filter((place) => place.packageId === entry.id).length;
   return <>{!stale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={retryLoad} />
@@ -484,14 +540,57 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
         title: entry.name,
         leading: <Icon name="package" size={16} />,
         meta: <InlineMeta items={[sourceOf(entry) !== 'managed' && { content: sourceLabel(entry), keep: true }, installsKnown && placed(entry) > 0 && { content: t('library.resources.placedCount', { count: placed(entry) }), keep: true }, { content: <MatchedText text={entry.description || t('library.resources.fullPackage')} query={search} />, shrink: true }]} />,
-        trailing: (entry.issues?.length ?? 0) > 0 ? <Badge tone="warning">{t('tools.skills.specIssues')}</Badge> : undefined,
+        trailing: updateChecks[entry.id]?.status === 'update_available'
+          ? <Badge tone="warning" dot>{t('tools.skillRemote.updateAvailable')}</Badge>
+          : (entry.issues?.length ?? 0) > 0 ? <Badge tone="warning">{t('tools.skills.specIssues')}</Badge> : undefined,
         actions: menuOf(entry, true),
         data: { 'data-skill-id': entry.id, 'data-source': sourceOf(entry) },
       }))}
-      tools={<SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchSkillPlaceholder')} />}
+      tools={<div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-1_5)', width: '100%' }}>
+        <SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchSkillPlaceholder')} />
+        {!remoteTargetId && (
+          <>
+            <Button size="sm" variant="ghost" disabled={busy} icon={<Icon name="globe" size={14} />} onClick={() => setRemoteImportOpen(true)}>
+              {t('tools.skillRemote.openButton')}
+            </Button>
+            {packages.some((item) => !!item.upstreamRepo) && (
+              <Button size="sm" variant="ghost" loading={checkingUpdates} disabled={busy || checkingUpdates} icon={<Icon name="refresh" size={14} />} onClick={() => void checkAllUpdates()}>
+                {checkingUpdates ? t('tools.skillRemote.checkingUpdate') : t('tools.skillRemote.checkAllUpdates')}
+              </Button>
+            )}
+          </>
+        )}
+      </div>}
       footer={onOpenConnections && <Button variant="ghost" size="sm" title={t('library.resources.skillScopeHint')} icon={<Icon name={spotlight?.source === 'connections' ? 'arrowLeft' : 'connections'} size={14} />} onClick={onOpenConnections}>{spotlight?.source === 'connections' ? t('tools.mcp.returnConnections') : t('library.resources.openInTools')}</Button>}>
-      {current && <LibraryDetail key={current.id} title={current.name} badges={(current.issues?.length ?? 0) > 0 && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
-        actions={<>{editButton(current, 'secondary')}{menuOf(current)}</>}
+      {current && <LibraryDetail key={current.id} title={current.name} badges={<>
+          {current.upstreamRepo && <Badge>{t('tools.skillRemote.upstreamBadge', { repo: current.upstreamRepo })}</Badge>}
+          {updateChecks[current.id]?.status === 'update_available' && <Badge tone="warning" dot>{t('tools.skillRemote.updateAvailable')}</Badge>}
+          {(current.issues?.length ?? 0) > 0 && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}
+        </>}
+        actions={<>
+          {!remoteTargetId && current.upstreamRepo && (
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={checkingSingleId === current.id}
+              disabled={busy || !!checkingSingleId || checkingUpdates}
+              icon={<Icon name="refresh" size={14} />}
+              onClick={() => {
+                const known = updateChecks[current.id];
+                if (known?.status === 'update_available' && known.preview) setActiveUpdate(known);
+                else void checkSingleUpdate(current);
+              }}
+            >
+              {checkingSingleId === current.id
+                ? t('tools.skillRemote.checkingUpdate')
+                : updateChecks[current.id]?.status === 'update_available'
+                  ? t('tools.skillRemote.updateAvailable')
+                  : t('tools.skillRemote.checkUpdate')}
+            </Button>
+          )}
+          {editButton(current, 'secondary')}
+          {menuOf(current)}
+        </>}
         meta={<InlineMeta items={[{ content: sourceLabel(current), keep: true }, t('tools.skills.fileCount', { count: current.fileCount }), !!current.updatedAt && { content: new Date(current.updatedAt * 1000).toLocaleString(locale), keep: true }]} />}
         facts={[packageWritable(current) && { label: t('library.detail.targets'), value: marksOf(current) }]}>
         <p className={styles.detailCopy}><MatchedText text={current.description || t('library.resources.fullPackage')} query={search} /></p>
@@ -510,6 +609,13 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
             <div className={styles.sources}>
               <button type="button" aria-label={t('tools.skills.pickFolder')} disabled={busy} onClick={() => void addFolder()}><Icon name="folder" size={18} /><strong>{t('tools.skills.pickFolder')}</strong><span>{t('tools.skills.pickFolderHint')}</span></button>
               <button type="button" aria-label={t('tools.skills.importZip')} disabled={busy || !!remoteTargetId} onClick={() => void addZip()}><Icon name="archive" size={18} /><strong>{t('tools.skills.importZip')}</strong><span>{t('tools.skills.importZipHint')}</span></button>
+              {!remoteTargetId && (
+                <button type="button" aria-label={t('tools.skillRemote.openButton')} disabled={busy} onClick={() => { setSkillOpen(false); setRemoteImportOpen(true); }}>
+                  <Icon name="globe" size={18} />
+                  <strong>{t('tools.skillRemote.openButton')}</strong>
+                  <span>{t('tools.skillRemote.tabGithub')} / {t('tools.skillRemote.tabDirectory')}</span>
+                </button>
+              )}
             </div>
             <label>{t('tools.skills.zipUrl')}<span className={styles.urlRow}><input aria-label={t('tools.skills.zipUrlAria')} disabled={!!remoteTargetId} value={skillUrl} onChange={(event) => setSkillUrl(event.target.value)} placeholder="https://example.com/skill.zip" /><Button disabled={busy || !!remoteTargetId || !skillUrl.trim()} onClick={() => void addArchive(skillUrl.trim(), false)}>{t('tools.skills.importUrl')}</Button></span></label>
           </section>
@@ -532,5 +638,35 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     <GuideDialog open={!!skillTarget} title={t('library.resources.editSkillTitle')} hint={t('library.resources.editSkillHint')} onClose={() => { setSkillTarget(null); setSkillSeed([]); }}>
       {!remoteTargetId && skillTarget && <SkillDistribution item={skillTarget} tools={tools} projects={projects} installations={installations} initialTools={skillSeed} autoRun={skillSeed.length > 0} onChanged={reloadSkills} />}
     </GuideDialog>
+    {!remoteTargetId && (
+      <>
+        <SkillRemoteDialog
+          open={remoteImportOpen}
+          onClose={() => setRemoteImportOpen(false)}
+          onImported={(imported) => {
+            setNotice(
+              imported.length === 1
+                ? t('tools.skillRemote.importedOne', { name: imported[0].name })
+                : t('tools.skillRemote.importedBatch', { ok: imported.length, failed: '' }),
+            );
+            void reloadSkills();
+            if (imported[0]) pickCurrent(imported[0].id);
+          }}
+        />
+        <SkillUpdateConfirmDialog
+          update={activeUpdate}
+          onClose={() => setActiveUpdate(null)}
+          onUpdated={(pkg) => {
+            setUpdateChecks((current) => {
+              const next = { ...current };
+              delete next[pkg.id];
+              return next;
+            });
+            setNotice(t('tools.skillRemote.updatedNotice', { name: pkg.name }));
+            void reloadSkills();
+          }}
+        />
+      </>
+    )}
   </>;
 }

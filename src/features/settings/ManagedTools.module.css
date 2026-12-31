@@ -20,7 +20,8 @@
   gap: var(--space-1);
   min-width: 0;
 }
-.toolbar > button { margin-left: auto; }
+.toolbar > button,
+.toolbarRight { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 .managed :global(.managed-description) {
   margin: 0;
   padding: 0 var(--setting-pad-x) var(--space-1_5);
@@ -107,21 +108,17 @@
 }
 .managed :global(.managed-tool-main) { min-height: var(--row-h); cursor: pointer; }
 .managed :global(.managed-tool-copy) {
-  display: grid;
-  grid-template-columns: minmax(min(140px, 100%), max-content) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   column-gap: var(--space-2);
-  justify-content: start;
-  row-gap: 0;
+  row-gap: var(--space-1);
+  padding-block: var(--setting-pad-y);
   max-width: 100%;
   min-width: 0;
 }
 .managed :global(.managed-tool-copy) strong { min-width: 0; max-width: 100%; }
-.managed :global(.managed-tool-copy):has(.identifier) { padding-block: var(--setting-pad-y); min-height: var(--row-h-detail); align-content: center; }
-.managed :global(.managed-tool-copy):has(.identifier) strong { align-self: end; }
 .identifier {
-  grid-column: 1 / -1;
-  grid-row: 2;
   min-width: 0;
   overflow: hidden;
   color: var(--text-3);
@@ -129,7 +126,28 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.custom { grid-column: 2; grid-row: 1; }
+.installBadge { flex: none; }
+.metaLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.notInstalled {
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+.capPill {
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  line-height: 1.65;
+}
+.custom { flex: none; }
 .error {
   grid-column: 1 / -1;
   display: flex;

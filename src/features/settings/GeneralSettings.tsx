@@ -252,6 +252,9 @@ function NotificationSettings({ value, disabled, onChange }: {
   const [dndStart, setDndStart] = useState(value.dndStart);
   const [dndEnd, setDndEnd] = useState(value.dndEnd);
   const [shortcut, setShortcut] = useState(value.shortcut);
+  const [lowThresholdInput, setLowThresholdInput] = useState(String(value.quotaLowThresholdPct ?? 20));
+  const [dailyBudgetInput, setDailyBudgetInput] = useState(value.dailyCostBudgetUsd != null ? String(value.dailyCostBudgetUsd) : '');
+  const [monthlyBudgetInput, setMonthlyBudgetInput] = useState(value.monthlyCostBudgetUsd != null ? String(value.monthlyCostBudgetUsd) : '');
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [saving, setSaving] = useState(false);
@@ -260,7 +263,10 @@ function NotificationSettings({ value, disabled, onChange }: {
     setDndStart(value.dndStart);
     setDndEnd(value.dndEnd);
     setShortcut(value.shortcut);
-  }, [value.dndStart, value.dndEnd, value.shortcut]);
+    setLowThresholdInput(String(value.quotaLowThresholdPct ?? 20));
+    setDailyBudgetInput(value.dailyCostBudgetUsd != null ? String(value.dailyCostBudgetUsd) : '');
+    setMonthlyBudgetInput(value.monthlyCostBudgetUsd != null ? String(value.monthlyCostBudgetUsd) : '');
+  }, [value.dndStart, value.dndEnd, value.shortcut, value.quotaLowThresholdPct, value.dailyCostBudgetUsd, value.monthlyCostBudgetUsd]);
 
   useEffect(() => {
     if (!savedNotice) return;
@@ -305,6 +311,36 @@ function NotificationSettings({ value, disabled, onChange }: {
     }
     void save({ ...value, shortcut });
   }
+
+  function applyLowThreshold() {
+    const parsed = Number(lowThresholdInput.trim());
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      setError(t('settings.quotaAlerts.invalidNumber'));
+      return;
+    }
+    const clamped = Math.round(parsed);
+    if (clamped === (value.quotaLowThresholdPct ?? 20)) return;
+    void save({ ...value, quotaLowThresholdPct: clamped });
+  }
+
+  function applyBudget(kind: 'daily' | 'monthly') {
+    const raw = (kind === 'daily' ? dailyBudgetInput : monthlyBudgetInput).trim();
+    const current = kind === 'daily' ? (value.dailyCostBudgetUsd ?? null) : (value.monthlyCostBudgetUsd ?? null);
+    if (!raw) {
+      if (current === null) return;
+      void save(kind === 'daily' ? { ...value, dailyCostBudgetUsd: null } : { ...value, monthlyCostBudgetUsd: null });
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setError(t('settings.quotaAlerts.invalidNumber'));
+      return;
+    }
+    if (current === parsed) return;
+    void save(kind === 'daily' ? { ...value, dailyCostBudgetUsd: parsed } : { ...value, monthlyCostBudgetUsd: parsed });
+  }
+
+  const quotaAlertsOn = value.quotaAlertsEnabled !== false;
 
   const busy = disabled || saving;
   const permission = status?.permission ?? 'unknown';
@@ -376,6 +412,84 @@ function NotificationSettings({ value, disabled, onChange }: {
         onKeyDown={(event) => { if (event.key === 'Enter') applyShortcut(); }}
       />
     </div>}
+    <div className={styles.quotaDivider} id="settings-quota-alerts">
+      <div className="setting-row">
+        <span><strong>{t('settings.quotaAlerts.enabled')}</strong><small>{t('settings.quotaAlerts.enabledHint')}</small></span>
+        <Switch
+          aria-label={t('settings.quotaAlerts.enabled')}
+          checked={quotaAlertsOn}
+          disabled={busy || !value.enabled}
+          onChange={(checked) => void save({ ...value, quotaAlertsEnabled: checked })}
+        />
+      </div>
+      {quotaAlertsOn && value.enabled && (
+        <>
+          <div className="setting-row">
+            <span><strong>{t('settings.quotaAlerts.lowThreshold')}</strong><small>{t('settings.quotaAlerts.lowThresholdHint')}</small></span>
+            <span className={styles.numberField}>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                aria-label={t('settings.quotaAlerts.lowThreshold')}
+                value={lowThresholdInput}
+                disabled={busy}
+                onChange={(event) => setLowThresholdInput(event.target.value)}
+                onBlur={applyLowThreshold}
+                onKeyDown={(event) => { if (event.key === 'Enter') applyLowThreshold(); }}
+              />
+              <span aria-hidden="true">%</span>
+            </span>
+          </div>
+          <div className="setting-row">
+            <span><strong>{t('settings.quotaAlerts.depletion')}</strong><small>{t('settings.quotaAlerts.depletionHint')}</small></span>
+            <Switch
+              aria-label={t('settings.quotaAlerts.depletion')}
+              checked={value.quotaDepletionAlert !== false}
+              disabled={busy}
+              onChange={(checked) => void save({ ...value, quotaDepletionAlert: checked })}
+            />
+          </div>
+          <div className="setting-row">
+            <span><strong>{t('settings.quotaAlerts.dailyBudget')}</strong><small>{t('settings.quotaAlerts.dailyBudgetHint')}</small></span>
+            <span className={styles.numberField}>
+              <span aria-hidden="true">$</span>
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                aria-label={t('settings.quotaAlerts.dailyBudget')}
+                placeholder={t('settings.quotaAlerts.budgetPlaceholder')}
+                value={dailyBudgetInput}
+                disabled={busy}
+                onChange={(event) => setDailyBudgetInput(event.target.value)}
+                onBlur={() => applyBudget('daily')}
+                onKeyDown={(event) => { if (event.key === 'Enter') applyBudget('daily'); }}
+              />
+            </span>
+          </div>
+          <div className="setting-row">
+            <span><strong>{t('settings.quotaAlerts.monthlyBudget')}</strong><small>{t('settings.quotaAlerts.monthlyBudgetHint')}</small></span>
+            <span className={styles.numberField}>
+              <span aria-hidden="true">$</span>
+              <input
+                type="number"
+                min={0}
+                step="1"
+                aria-label={t('settings.quotaAlerts.monthlyBudget')}
+                placeholder={t('settings.quotaAlerts.budgetPlaceholder')}
+                value={monthlyBudgetInput}
+                disabled={busy}
+                onChange={(event) => setMonthlyBudgetInput(event.target.value)}
+                onBlur={() => applyBudget('monthly')}
+                onKeyDown={(event) => { if (event.key === 'Enter') applyBudget('monthly'); }}
+              />
+            </span>
+          </div>
+        </>
+      )}
+    </div>
     <div className={styles.notifyStatus} role="status">
       <span>{t('settings.notifications.statusPermission', { state: permissionText })}</span>
       <span>{t('settings.notifications.statusBadge', { state: badgeText })}</span>

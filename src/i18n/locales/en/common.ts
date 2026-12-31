@@ -558,4 +558,14 @@ export default {
     emptyAll: 'No memory entries are on disk yet. Entries appear here once the CLI records memory.',
     emptyFailed: 'Some sources could not be read; refresh after fixing them to see their entries.',
   },
+  paletteSwitch: {
+    group: 'Switch Configuration',
+    label: 'Switch config · {{tool}} → {{profile}}',
+    hintApply: 'Apply now',
+    hintActive: 'Active',
+    switched: 'Switched {{tool}} to “{{profile}}”',
+    alreadyMatching: '{{tool}} already uses “{{profile}}”',
+    conflictWarning: 'Did not overwrite native files for “{{profile}}” (external changes or conflict detected). Opened Tools to review.',
+    failed: 'Failed to switch {{tool}} configuration: {{detail}}',
+  },
 };

@@ -187,3 +187,7 @@
 }
 .rulesItem > svg { flex: none; }
 .rulesScope { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
+
+.quotaDivider { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px solid var(--line); }
+.numberField { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-control); }
+.numberField input { width: 108px; text-align: right; font-variant-numeric: tabular-nums; }

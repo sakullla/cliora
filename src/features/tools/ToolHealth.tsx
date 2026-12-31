@@ -1,13 +1,21 @@
-import { useEffect, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
-import { Button, IconButton } from '../../components/ui';
+import { StatusBanner } from '../../components/StatusBanner';
+import { Badge, Button, FilterChip, IconButton, Segmented } from '../../components/ui';
 import { writeClipboard } from '../../lib/clipboard';
 import { native, nativeAvailable } from '../../lib/native';
 import { displayPath } from '../../lib/paths';
 import { versionInRange } from '../../types/launch';
-import type { AdapterDescriptor, RegisteredToolWorkspace } from '../../types/native';
+import type {
+  AdapterDescriptor,
+  DoctorCheckItem,
+  DoctorFixAction,
+  DoctorReport,
+  DoctorSeverity,
+  RegisteredToolWorkspace,
+} from '../../types/native';
 import styles from './ToolHealth.module.css';
 
 type Props = {
@@ -17,11 +25,31 @@ type Props = {
   workspace: RegisteredToolWorkspace;
   remote: boolean;
   source: string;
+  projectPath?: string;
   loading: boolean;
   retry: () => void;
   openConfig: () => void;
   openAccounts?: () => void;
+  openMcp?: () => void;
   openInstall: () => void;
+  onSelectTool?: (toolId: string, resource?: 'config' | 'accounts' | 'mcp') => void;
+};
+
+type DoctorScope = 'current' | 'all';
+type DoctorFilter = 'all' | 'issues' | 'ok';
+
+const severityOrder: Record<DoctorSeverity, number> = {
+  error: 0,
+  warning: 1,
+  info: 2,
+  ok: 3,
+};
+
+const severityTone: Record<DoctorSeverity, 'danger' | 'warning' | 'neutral' | 'success'> = {
+  error: 'danger',
+  warning: 'warning',
+  info: 'neutral',
+  ok: 'success',
 };
 
 /** Something about this CLI needs a person: its files, its record or what it depends on. */
@@ -49,23 +77,82 @@ export function ToolHealthTrigger({ ref, attention, labelled = false, onOpen }: 
   >{labelled && title}</Button>;
 }
 
-/** The dialog alone: its button changes places with the state of the CLI, which must not close it. */
-export function ToolHealth({ open, onClose, tool, workspace, remote, source, loading, retry, openConfig, openAccounts, openInstall }: Props) {
+/** Active cross-CLI / single-CLI read-only Doctor view + static inspection details (R5). */
+export function ToolHealth({
+  open,
+  onClose,
+  tool,
+  workspace,
+  remote,
+  source,
+  projectPath,
+  loading,
+  retry,
+  openConfig,
+  openAccounts,
+  openMcp,
+  openInstall,
+  onSelectTool,
+}: Props) {
   const { t } = useTranslation();
   const [restoreDialogFocus, setRestoreDialogFocus] = useState(true);
   const [loginBusy, setLoginBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
   const copyTimer = useRef<number | null>(null);
+
+  const [doctorScope, setDoctorScope] = useState<DoctorScope>('current');
+  const [doctorFilter, setDoctorFilter] = useState<DoctorFilter>('all');
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [doctorLoading, setDoctorLoading] = useState(false);
+  const [doctorError, setDoctorError] = useState('');
+  const doctorRequest = useRef(0);
+
   useEffect(() => { if (open) setRestoreDialogFocus(true); }, [open]);
   useEffect(() => () => { if (copyTimer.current) window.clearTimeout(copyTimer.current); }, []);
+
+  const runDoctorCheck = useCallback(async (targetScope: DoctorScope) => {
+    if (remote || !nativeAvailable) return;
+    const seq = ++doctorRequest.current;
+    setDoctorLoading(true);
+    setDoctorError('');
+    try {
+      const report = await native.runDoctor(
+        targetScope === 'all' ? null : tool.id,
+        projectPath || null,
+      );
+      if (seq !== doctorRequest.current) return;
+      setDoctorReport(report);
+    } catch (err) {
+      if (seq !== doctorRequest.current) return;
+      const detail = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
+      setDoctorError(t('tools.doctor.loadFailed', { detail }));
+    } finally {
+      if (seq === doctorRequest.current) setDoctorLoading(false);
+    }
+  }, [remote, tool.id, projectPath, t]);
+
+  useEffect(() => {
+    if (!open || remote || !nativeAvailable) return;
+    void runDoctorCheck(doctorScope);
+  }, [open, remote, doctorScope, runDoctorCheck]);
+
+  const filteredDoctorItems = useMemo(() => {
+    const items = doctorReport?.items ?? [];
+    const sorted = [...items].sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
+    if (doctorFilter === 'issues') return sorted.filter(item => item.severity === 'error' || item.severity === 'warning');
+    if (doctorFilter === 'ok') return sorted.filter(item => item.severity === 'ok' || item.severity === 'info');
+    return sorted;
+  }, [doctorReport, doctorFilter]);
+
+  const issueCount = (doctorReport?.summary.errors ?? 0) + (doctorReport?.summary.warnings ?? 0);
 
   const { probe } = workspace;
   const selected = probe.installations.find(item => item.path === probe.selectedPath);
   const missing = !selected || selected.status !== 'available';
   const issues = (probe.dependencies ?? []).filter(item => item.status !== 'found');
   const changed = workspace.appliedFileState === 'changed';
-  const title = t('tools.health.title');
+  const title = !remote ? t('tools.doctor.title') : t('tools.health.title');
   const acp = tool.acp;
   const version = selected?.version;
   const inRange = (range?: [string, string]) => !missing && versionInRange(version, range?.[0], range?.[1]);
@@ -104,7 +191,7 @@ export function ToolHealth({ open, onClose, tool, workspace, remote, source, loa
     } finally { setLoginBusy(false); }
   }
 
-  async function copyPath(key: string, value: string) {
+  async function copyValue(key: string, value: string) {
     const ok = await writeClipboard(value);
     if (!ok) return;
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
@@ -123,14 +210,165 @@ export function ToolHealth({ open, onClose, tool, workspace, remote, source, loa
     requestAnimationFrame(() => requestAnimationFrame(openInstall));
   }
 
+  function runFixAction(item: DoctorCheckItem, action: DoctorFixAction, actionIndex: number) {
+    const targetToolId = action.toolId || item.toolId || tool.id;
+    const isOtherTool = targetToolId && targetToolId !== tool.id;
+    switch (action.kind) {
+      case 'copy_command':
+        if (action.command) void copyValue(`fix:${item.id}:${actionIndex}`, action.command);
+        break;
+      case 'open_url':
+        if (action.url) void native.openExternalUrl(action.url).catch(() => {});
+        break;
+      case 'open_install':
+      case 'open_acp_bridge':
+        if (isOtherTool && onSelectTool) {
+          onClose();
+          onSelectTool(targetToolId, 'config');
+        } else {
+          openInstallPanel();
+        }
+        break;
+      case 'open_config':
+      case 'open_recovery':
+        if (isOtherTool && onSelectTool) {
+          onClose();
+          onSelectTool(targetToolId, 'config');
+        } else {
+          go(openConfig);
+        }
+        break;
+      case 'open_accounts':
+        if (isOtherTool && onSelectTool) {
+          onClose();
+          onSelectTool(targetToolId, 'accounts');
+        } else if (openAccounts) {
+          go(openAccounts);
+        }
+        break;
+      case 'open_mcp':
+        if (isOtherTool && onSelectTool) {
+          onClose();
+          onSelectTool(targetToolId, 'mcp');
+        } else if (openMcp) {
+          go(openMcp);
+        }
+        break;
+      default:
+        if (isOtherTool && onSelectTool) {
+          onClose();
+          onSelectTool(targetToolId, 'config');
+        } else {
+          go(openConfig);
+        }
+        break;
+    }
+  }
+
   return <GuideDialog
+    wide={!remote}
     open={open}
     title={title}
-    hint={`${remote ? 'SSH' : t('tools.health.local')} · ${tool.name}`}
+    hint={remote ? `SSH · ${tool.name}` : doctorScope === 'all' ? t('tools.doctor.scopeAll') : `${t('tools.health.local')} · ${tool.name}`}
     restoreFocus={restoreDialogFocus}
     onClose={onClose}
   >
     <div className={styles.body}>
+      {!remote && nativeAvailable && (
+        <section className={styles.doctorSection} aria-label={t('tools.doctor.title')} data-doctor-view="">
+          <div className={styles.doctorToolbar}>
+            <Segmented<DoctorScope>
+              size="sm"
+              label={t('tools.doctor.title')}
+              value={doctorScope}
+              onChange={(next) => setDoctorScope(next)}
+              options={[
+                { value: 'current', label: `${t('tools.doctor.scopeCurrent')} (${tool.name})` },
+                { value: 'all', label: t('tools.doctor.scopeAll') },
+              ]}
+            />
+            <Button
+              size="sm"
+              loading={doctorLoading}
+              disabled={doctorLoading}
+              icon={<Icon name="refresh" size={14} />}
+              onClick={() => void runDoctorCheck(doctorScope)}
+            >
+              {doctorLoading ? t('tools.doctor.running') : t('tools.doctor.runNow')}
+            </Button>
+          </div>
+
+          <p className={styles.muted}>{t('tools.doctor.readOnlyNote')}</p>
+
+          {doctorError && <StatusBanner tone="error">{doctorError}</StatusBanner>}
+
+          {doctorReport && (
+            <>
+              <div className={styles.doctorSummary}>
+                <div className={styles.summaryBadges}>
+                  {doctorReport.summary.errors > 0 && <Badge tone="danger" dot>{t('tools.doctor.summaryErrors', { count: doctorReport.summary.errors })}</Badge>}
+                  {doctorReport.summary.warnings > 0 && <Badge tone="warning" dot>{t('tools.doctor.summaryWarnings', { count: doctorReport.summary.warnings })}</Badge>}
+                  <Badge tone="success">{t('tools.doctor.summaryOk', { count: doctorReport.summary.ok })}</Badge>
+                  {doctorReport.summary.info > 0 && <Badge>{t('tools.doctor.summaryInfo', { count: doctorReport.summary.info })}</Badge>}
+                </div>
+                <div className={styles.filterGroup} role="group" aria-label={t('tools.doctor.title')}>
+                  <FilterChip size="sm" active={doctorFilter === 'all'} count={doctorReport.summary.total} onClick={() => setDoctorFilter('all')}>
+                    {t('tools.doctor.filterAll')}
+                  </FilterChip>
+                  <FilterChip size="sm" active={doctorFilter === 'issues'} count={issueCount} onClick={() => setDoctorFilter('issues')}>
+                    {t('tools.doctor.filterIssues')}
+                  </FilterChip>
+                  <FilterChip size="sm" active={doctorFilter === 'ok'} count={doctorReport.summary.ok + doctorReport.summary.info} onClick={() => setDoctorFilter('ok')}>
+                    {t('tools.doctor.filterOk')}
+                  </FilterChip>
+                </div>
+              </div>
+
+              {filteredDoctorItems.length === 0 ? (
+                <p className={styles.muted}>
+                  {doctorFilter === 'issues' ? t('tools.doctor.emptyIssues') : t('tools.doctor.emptyAll')}
+                </p>
+              ) : (
+                <ul className={styles.doctorList}>
+                  {filteredDoctorItems.map((item) => (
+                    <li key={item.id} className={styles.doctorItem} data-severity={item.severity}>
+                      <div className={styles.doctorItemHead}>
+                        <Badge tone={severityTone[item.severity]} dot={item.severity === 'warning' || item.severity === 'error'}>
+                          {t(`tools.doctor.severity.${item.severity}`)}
+                        </Badge>
+                        <Badge>{t(`tools.doctor.categories.${item.category}`, { defaultValue: item.category })}</Badge>
+                        {item.toolName && doctorScope === 'all' && <Badge>{item.toolName}</Badge>}
+                        <strong className={styles.doctorItemTitle}>{item.title}</strong>
+                      </div>
+                      {item.detail && <p className={styles.doctorItemDetail}>{item.detail}</p>}
+                      {!!item.actions?.length && (
+                        <div className={styles.actions}>
+                          {item.actions.map((action, actionIndex) => {
+                            const copyKey = `fix:${item.id}:${actionIndex}`;
+                            const isCopied = copiedKey === copyKey;
+                            return (
+                              <Button
+                                key={`${action.kind}:${actionIndex}`}
+                                size="sm"
+                                variant={item.severity === 'error' && actionIndex === 0 ? 'secondary' : 'ghost'}
+                                icon={<Icon name={action.kind === 'copy_command' ? (isCopied ? 'check' : 'copy') : action.kind === 'open_url' ? 'arrowUpRight' : 'arrowRight'} size={13} />}
+                                onClick={() => runFixAction(item, action, actionIndex)}
+                              >
+                                {isCopied ? t('tools.doctor.copiedCommand') : action.label}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
       <section className={styles.section} data-status={missing ? 'warning' : 'ok'}>
         <h4>{missing ? t('tools.health.noUsableInstall') : selected?.version || t('tools.health.versionUnknown')}</h4>
         {probe.selectedPath ? (
@@ -142,7 +380,7 @@ export function ToolHealth({ open, onClose, tool, workspace, remote, source, loa
               aria-label={copiedKey === 'selectedPath' ? t('tools.health.copiedPath') : t('tools.health.copyPath')}
               title={copiedKey === 'selectedPath' ? t('tools.health.copiedPath') : t('tools.health.copyPath')}
               icon={<Icon name={copiedKey === 'selectedPath' ? 'check' : 'copy'} size={13} />}
-              onClick={() => void copyPath('selectedPath', displayPath(probe.selectedPath!))}
+              onClick={() => void copyValue('selectedPath', displayPath(probe.selectedPath!))}
             />
           </div>
         ) : (
@@ -171,7 +409,7 @@ export function ToolHealth({ open, onClose, tool, workspace, remote, source, loa
                 aria-label={copiedKey === key ? t('tools.health.copiedPath') : t('tools.health.copyPath')}
                 title={copiedKey === key ? t('tools.health.copiedPath') : t('tools.health.copyPath')}
                 icon={<Icon name={copiedKey === key ? 'check' : 'copy'} size={13} />}
-                onClick={() => void copyPath(key, fullPath)}
+                onClick={() => void copyValue(key, fullPath)}
               />
             </div>
           );
@@ -210,8 +448,8 @@ export function ToolHealth({ open, onClose, tool, workspace, remote, source, loa
       </section>
 
       <footer className={styles.footer}>
-        <Button size="sm" disabled={loading} icon={<Icon name="refresh" size={14} />} onClick={retry}>
-          {loading ? t('tools.health.checking') : t('tools.health.checkAgain')}
+        <Button size="sm" disabled={loading || doctorLoading} icon={<Icon name="refresh" size={14} />} onClick={() => { retry(); if (!remote) void runDoctorCheck(doctorScope); }}>
+          {loading || doctorLoading ? t('tools.health.checking') : t('tools.health.checkAgain')}
         </Button>
       </footer>
     </div>

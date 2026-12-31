@@ -21,7 +21,8 @@ import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteA
 import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
 import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
-import type { McpDefinition, McpDraft, McpDraftTargetRequest, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpEntry } from '../../types/resources';
+import type { McpDefinition, McpDraft, McpDraftTargetRequest, McpPlacement, McpProbeResult, McpTargetRequest, McpTargetResult, NativeMcpEntry } from '../../types/resources';
+import { McpProbeResultPanel } from '../tools/McpProbeResultPanel';
 import { McpDistribution, type McpConfirmation, type McpDistributeHandle } from './McpDistribution';
 import { Button, IconButton, InlineMeta, StatePanel } from '../../components/ui';
 import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
@@ -83,6 +84,8 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   const [importSource, setImportSource] = useState('');
   const [removalConflict, setRemovalConflict] = useState<{ draft: McpDraft; target: McpDraftTargetRequest; result: McpTargetResult } | null>(null);
   const [writeConflict, setWriteConflict] = useState<{ definitionId: string; name: string; target: McpTargetRequest; result: McpTargetResult } | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, McpProbeResult>>({});
+  const [probingId, setProbingId] = useState<string | null>(null);
 
   async function readRemoteMcpStore(targetToolId: string) {
     if (remoteStoresRef.current?.context === mcpContext && remoteStoresRef.current.stores[targetToolId]) {
@@ -545,7 +548,35 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     if (!place.enabled) return { pressed: true, state: 'unavailable', status: t('library.resources.markDisabled') };
     return { pressed: true, state: 'current', status: t('library.page.markCurrent') };
   }} />;
+  async function probeDefinition(item: McpDefinition) {
+    if (remoteTargetId || probingId) return;
+    setProbingId(item.id);
+    try {
+      const result = await native.probeMcpServer({ kind: 'definition', definitionId: item.id });
+      setProbeResults(current => ({ ...current, [item.id]: result }));
+    } catch (err) {
+      setProbeResults(current => ({
+        ...current,
+        [item.id]: {
+          ok: false,
+          transport: item.transport,
+          latencyMs: 0,
+          tools: [],
+          estimatedContextTokens: 0,
+          estimatedContextIsApproximate: true,
+          errorCategory: 'probe_error',
+          error: failure(err),
+          stderrExcerpt: null,
+          checkedAt: Math.floor(Date.now() / 1000),
+        },
+      }));
+    } finally {
+      setProbingId(current => (current === item.id ? null : current));
+    }
+  }
+
   const menuOf = (item: McpDefinition, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>
+    {!remoteTargetId && <button type="button" role="menuitem" disabled={busy || !!probingId} onClick={() => { pickCurrent(item.id); void probeDefinition(item); }}><Icon name="plug" size={14} /><span>{t('tools.mcpProbe.action')}</span></button>}
     {inList && <button type="button" role="menuitem" disabled={busy} onClick={() => editMcp(item)}><Icon name="pencil" size={14} /><span>{t('library.resources.edit')}</span></button>}
     <button type="button" role="menuitem" disabled={busy} onClick={() => void duplicateMcp(item)}><Icon name="copy" size={14} /><span>{t('library.resources.duplicate')}</span></button>
     <button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button>
@@ -560,16 +591,43 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     const remote = isRemoteMcp(item.transport);
     const env = namesOf(item.env);
     const headers = namesOf(item.headers);
+    const places = placementsByDefinition.get(item.id) ?? [];
+    const hasGlobalPlacement = places.some(place => place.scope === 'global' && place.enabled);
     return <LibraryDetail key={item.id} title={item.name} badges={<span className={styles.transport}>{mcpTransportBadge(item.transport)}</span>}
-      actions={<><Button size="sm" disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => editMcp(item)}>{t('library.resources.edit')}</Button>{menuOf(item)}</>}
+      actions={<>
+        {!remoteTargetId && (
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={probingId === item.id}
+            disabled={busy || !!probingId}
+            icon={<Icon name="plug" size={14} />}
+            onClick={() => void probeDefinition(item)}
+          >
+            {probingId === item.id ? t('tools.mcpProbe.probing') : t('tools.mcpProbe.action')}
+          </Button>
+        )}
+        <Button size="sm" disabled={busy} icon={<Icon name="pencil" size={14} />} onClick={() => editMcp(item)}>{t('library.resources.edit')}</Button>
+        {menuOf(item)}
+      </>}
       facts={[
-        { label: t('library.detail.targets'), value: marksOf(item, placementsByDefinition.get(item.id) ?? []) },
+        { label: t('library.detail.targets'), value: marksOf(item, places) },
         remote ? { label: t('library.detail.url'), value: <code>{marked(maskMcpUrl(item.url ?? '') || t('library.resources.noUrl'))}</code> } : { label: t('library.detail.command'), value: <code>{marked(maskMcpCommand(item.command) || t('library.resources.noCommand'))}</code> },
         !remote && item.args.length > 0 && { label: t('library.detail.args'), value: <code>{marked(maskMcpArgs(item.args).join('\n'))}</code> },
         !remote && !!item.cwd && { label: t('library.detail.cwd'), value: marked(item.cwd) },
         !!env && { label: t('library.detail.env'), value: env },
         !!headers && { label: t('library.detail.headers'), value: headers },
-      ]} />;
+      ]}>
+      {!remoteTargetId && (probingId === item.id || probeResults[item.id]) && (
+        <McpProbeResultPanel
+          result={probeResults[item.id] ?? null}
+          loading={probingId === item.id}
+          isGlobalScope={hasGlobalPlacement}
+          onReprobe={() => void probeDefinition(item)}
+          onDismiss={() => setProbeResults(current => { const next = { ...current }; delete next[item.id]; return next; })}
+        />
+      )}
+    </LibraryDetail>;
   }
 
   const empty = loading && !loaded

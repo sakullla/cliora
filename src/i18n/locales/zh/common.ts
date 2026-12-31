@@ -558,4 +558,14 @@ export default {
     emptyAll: '本机还没有已落盘的记忆条目。对应 CLI 产生记忆后会出现在这里。',
     emptyFailed: '部分来源暂时无法读取，修复后刷新即可看到其中的记忆。',
   },
+  paletteSwitch: {
+    group: '快速切换配置',
+    label: '切换配置 · {{tool}} → {{profile}}',
+    hintApply: '立即应用',
+    hintActive: '当前已启用',
+    switched: '已切换 {{tool}} 配置为「{{profile}}」',
+    alreadyMatching: '{{tool}} 当前已使用「{{profile}}」',
+    conflictWarning: '「{{profile}}」未覆盖原生文件（检测到外部修改或冲突），已为你打开工具页核对恢复。',
+    failed: '切换 {{tool}} 配置失败：{{detail}}',
+  },
 };

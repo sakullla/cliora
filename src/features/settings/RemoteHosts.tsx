@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { open as pickFile } from '@tauri-apps/plugin-dialog';
+import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { confirmAction } from '../../lib/confirm';
 import { formatFailure } from '../../lib/feedback';
 import { native, nativeAvailable } from '../../lib/native';
-import type { LocalRemoteAgentInfo, RemoteTarget } from '../../types/remote';
+import type { LocalRemoteAgentInfo, RemoteTarget, SshConfigImportPreview, SshConfigImportSelection } from '../../types/remote';
 import { Badge, Button, IconButton, StatePanel } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
 import { REMOTE_AGENTS_CHANGED_EVENT, pickAndImportLocalRemoteAgent } from '../remote/RemoteAgentRecovery';
@@ -55,11 +57,27 @@ export function RemoteHosts() {
   const [agentNotice, setAgentNotice] = useState('');
   const [importingAgent, setImportingAgent] = useState(false);
   const [recoveryState, setRecoveryState] = useState<{ target: RemoteTarget; token: number } | null>(null);
+  const [sshImportOpen, setSshImportOpen] = useState(false);
+  const [sshImportPath, setSshImportPath] = useState<string | null>(null);
+  const [sshPreview, setSshPreview] = useState<SshConfigImportPreview | null>(null);
+  const [sshLoading, setSshLoading] = useState(false);
+  const [sshImporting, setSshImporting] = useState(false);
+  const [sshError, setSshError] = useState('');
+  const [sshSelected, setSshSelected] = useState<Set<string>>(() => new Set());
+  const [sshOverwrite, setSshOverwrite] = useState<Set<string>>(() => new Set());
+  const [checkingAll, setCheckingAll] = useState<{ done: number; total: number } | null>(null);
+  const batchCheckSeq = useRef(0);
   const testRequests = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; clearTimeout(visibleTimer.current); for (const request of testRequests.current.values()) request.abort(); testRequests.current.clear(); };
+    return () => {
+      mounted.current = false;
+      batchCheckSeq.current += 1;
+      clearTimeout(visibleTimer.current);
+      for (const request of testRequests.current.values()) request.abort();
+      testRequests.current.clear();
+    };
   }, []);
   function cancelTest(id: string) {
     testRequests.current.get(id)?.abort();
@@ -187,10 +205,159 @@ export function RemoteHosts() {
       }
       const result = await native.testRemoteTarget(target, null, { signal: controller.signal });
       if (!current()) return;
-      setTests((old) => ({ ...old, [target.id]: { state: 'ok', detail: result.system?.trim() || t('settings.remoteSsh.ready') } }));
+      if (result.reachable || result.stage === 'remote_path') {
+        setTests((old) => ({
+          ...old,
+          [target.id]: {
+            state: 'ok',
+            rttMs: result.rttMs ?? null,
+            detail: result.system?.trim() || t('settings.remoteSsh.ready'),
+          },
+        }));
+      } else {
+        setTests((old) => ({
+          ...old,
+          [target.id]: {
+            state: 'failed',
+            stage: result.stage || null,
+            detail: result.detail?.trim() || t('settings.remoteSsh.testFailed'),
+          },
+        }));
+      }
     } catch (error) {
-      if (current()) setTests((old) => ({ ...old, [target.id]: { state: 'failed', detail: errorText(error, t('settings.remoteSsh.testFailed')), error } }));
+      const stage = error && typeof error === 'object' && 'remote' in error
+        ? String((error as { remote?: { stage?: string } }).remote?.stage ?? '') || null
+        : null;
+      if (current()) setTests((old) => ({ ...old, [target.id]: { state: 'failed', stage, detail: errorText(error, t('settings.remoteSsh.testFailed')), error } }));
     } finally { if (testRequests.current.get(target.id) === controller) testRequests.current.delete(target.id); }
+  }
+
+  async function checkAllHealth(subset?: RemoteTarget[]) {
+    if (!nativeAvailable || checkingAll) return;
+    const candidates = (subset ?? targetsRef.current).filter((item) => item.enabled !== false);
+    if (!candidates.length) return;
+    const seq = ++batchCheckSeq.current;
+    let done = 0;
+    setCheckingAll({ done: 0, total: candidates.length });
+    for (const item of candidates) {
+      setTests((old) => ({ ...old, [item.id]: { state: 'running' } }));
+    }
+    const queue = [...candidates];
+    const concurrency = Math.min(3, queue.length);
+    const worker = async () => {
+      while (queue.length > 0 && mounted.current && batchCheckSeq.current === seq) {
+        const target = queue.shift();
+        if (!target) break;
+        try {
+          const probe = await native.probeRemoteTargetHealth(target.id);
+          if (!mounted.current || batchCheckSeq.current !== seq) return;
+          if (probe.reachable) {
+            setTests((old) => ({
+              ...old,
+              [target.id]: {
+                state: 'ok',
+                rttMs: probe.rttMs ?? null,
+                detail: probe.system?.trim() || t('settings.remoteSsh.ready'),
+              },
+            }));
+          } else {
+            setTests((old) => ({
+              ...old,
+              [target.id]: {
+                state: 'failed',
+                stage: probe.stage || null,
+                detail: probe.detail?.trim() || t('settings.remoteSsh.testFailed'),
+              },
+            }));
+          }
+        } catch (error) {
+          if (!mounted.current || batchCheckSeq.current !== seq) return;
+          setTests((old) => ({
+            ...old,
+            [target.id]: {
+              state: 'failed',
+              stage: null,
+              detail: errorText(error, t('settings.remoteSsh.testFailed')),
+              error,
+            },
+          }));
+        } finally {
+          done += 1;
+          if (mounted.current && batchCheckSeq.current === seq) {
+            setCheckingAll({ done, total: candidates.length });
+          }
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    } finally {
+      if (mounted.current && batchCheckSeq.current === seq) setCheckingAll(null);
+    }
+  }
+
+  async function loadSshPreview(path: string | null) {
+    if (!nativeAvailable) return;
+    setSshLoading(true);
+    setSshError('');
+    setSshPreview(null);
+    setSshSelected(new Set());
+    setSshOverwrite(new Set());
+    try {
+      const preview = await native.previewSshConfigImport(path);
+      if (!mounted.current) return;
+      setSshPreview(preview);
+      setSshSelected(new Set(preview.candidates.filter((item) => !item.duplicate).map((item) => item.alias)));
+    } catch (err) {
+      if (!mounted.current) return;
+      setSshError(t('settings.sshImport.loadFailed', { detail: errorText(err, t('settings.remoteSsh.loadFailed')) }));
+    } finally {
+      if (mounted.current) setSshLoading(false);
+    }
+  }
+
+  function openSshImport() {
+    setSshImportPath(null);
+    setSshImportOpen(true);
+    void loadSshPreview(null);
+  }
+
+  async function chooseSshConfigFile() {
+    try {
+      const picked = await pickFile({ directory: false, multiple: false, title: t('settings.sshImport.chooseFile') });
+      if (typeof picked === 'string' && mounted.current) {
+        setSshImportPath(picked);
+        await loadSshPreview(picked);
+      }
+    } catch { /* User cancelled file picker. */ }
+  }
+
+  async function confirmSshImport() {
+    if (!sshPreview || !sshSelected.size || sshImporting) return;
+    setSshImporting(true);
+    setSshError('');
+    try {
+      const selections: SshConfigImportSelection[] = sshPreview.candidates
+        .filter((item) => sshSelected.has(item.alias))
+        .map((item) => ({
+          alias: item.alias,
+          overwriteDuplicate: item.duplicate ? sshOverwrite.has(item.alias) : false,
+        }));
+      const result = await native.importSshConfigHosts(selections, sshImportPath);
+      if (!mounted.current) return;
+      setSshImportOpen(false);
+      setNotice(t('settings.sshImport.importDone', {
+        imported: result.imported.length,
+        skipped: result.skipped.length > 0 ? t('settings.sshImport.importSkipped', { count: result.skipped.length }) : '',
+      }));
+      await reload();
+      notifyTargetsChanged();
+    } catch (err) {
+      if (!mounted.current) return;
+      setSshError(t('settings.sshImport.importFailed', { detail: errorText(err, t('settings.remoteSsh.saveFailed')) }));
+    } finally {
+      if (mounted.current) setSshImporting(false);
+    }
   }
 
   async function remove(target: RemoteTarget): Promise<boolean> {
@@ -228,6 +395,18 @@ export function RemoteHosts() {
     notifyTargetsChanged();
   }
 
+  const importSshBtn = nativeAvailable && (
+    <Button size="sm" variant="ghost" icon={<Icon name="download" size={14} />} disabled={!!removing} onClick={openSshImport}>
+      {t('settings.sshImport.button')}
+    </Button>
+  );
+  const checkAllBtn = nativeAvailable && targets.length > 0 && (
+    <Button size="sm" variant="ghost" loading={!!checkingAll} disabled={!!removing || !!checkingAll} icon={<Icon name="refresh" size={14} />} onClick={() => void checkAllHealth()}>
+      {checkingAll
+        ? t('settings.sshImport.checkingAll', { done: checkingAll.done, total: checkingAll.total })
+        : t('settings.sshImport.checkAll')}
+    </Button>
+  );
   const add = <Button variant="primary" size="sm" icon={<Icon name="plus" size={14} />} disabled={!!removing} onClick={() => setEditing('new')}>
     {t('settings.remoteSsh.addHost')}
   </Button>;
@@ -237,13 +416,17 @@ export function RemoteHosts() {
         <h2 id="remote-hosts-title">{t('settings.remoteSsh.hostsTitle')}</h2>
         {targets.length > 0 && <span className={styles.hostCount}>{t('settings.remoteSsh.hostCount', { count: targets.length })}</span>}
       </div>
-      {targets.length > 0 && add}
+      <div className={styles.headActions}>
+        {checkAllBtn}
+        {importSshBtn}
+        {targets.length > 0 && add}
+      </div>
     </header>
     {notice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setNotice('')}>{notice}</StatusBanner>}
     {loadError && <StatePanel layout="inline" state="error" title={loadError} action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void reload()}>{t('settings.remoteSsh.retry')}</Button>} />}
     {!loaded && !loadError && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
     {loaded && !loadError && !targets.length && <StatePanel layout="inline" state="empty"
-      icon="server" title={t('settings.remoteSsh.emptyTitle')} detail={t('settings.remoteSsh.emptyDetail')} action={add} />}
+      icon="server" title={t('settings.remoteSsh.emptyTitle')} detail={t('settings.remoteSsh.emptyDetail')} action={<div className={styles.emptyActions}>{add}{importSshBtn}</div>} />}
     {editing && <RemoteHostEditor target={editing === 'new' ? null : editing}
       passwordSaved={editing !== 'new' && editing.authMethod === 'password' ? passwords.get(editing.id) : false}
       onRetry={() => { if (editing !== 'new') void retryPassword(editing); }}
@@ -331,5 +514,138 @@ export function RemoteHosts() {
       listenGlobalEvents={false}
       onCloseRequest={() => setRecoveryState(null)}
     />
+    <GuideDialog
+      wide
+      open={sshImportOpen}
+      title={t('settings.sshImport.dialogTitle')}
+      hint={t('settings.sshImport.dialogHint')}
+      onClose={() => { if (!sshImporting) setSshImportOpen(false); }}
+    >
+      <div className={styles.sshDialog}>
+        <div className={styles.sshToolbar}>
+          <span className={styles.sshPath}>
+            {sshPreview?.sourcePath
+              ? t('settings.sshImport.sourcePath', { path: sshPreview.sourcePath })
+              : sshImportPath
+                ? t('settings.sshImport.sourcePath', { path: sshImportPath })
+                : ''}
+          </span>
+          <Button size="sm" variant="ghost" disabled={sshLoading || sshImporting} icon={<Icon name="folder" size={14} />} onClick={() => void chooseSshConfigFile()}>
+            {t('settings.sshImport.chooseFile')}
+          </Button>
+        </div>
+
+        {sshError && <StatusBanner tone="error">{sshError}</StatusBanner>}
+
+        {sshLoading && <StatePanel layout="inline" state="loading" title={t('settings.sshImport.loading')} rows={3} />}
+
+        {!sshLoading && sshPreview && (
+          <>
+            {sshPreview.warnings.length > 0 && (
+              <StatusBanner tone="warning">{sshPreview.warnings.join(' · ')}</StatusBanner>
+            )}
+            {sshPreview.skippedPatterns.length > 0 && (
+              <p className={styles.sshMuted}>
+                {t('settings.sshImport.skippedPatterns', { patterns: sshPreview.skippedPatterns.join(', ') })}
+              </p>
+            )}
+            {sshPreview.candidates.length === 0 ? (
+              <StatePanel layout="inline" state="empty" icon="server" title={t('settings.sshImport.empty')} />
+            ) : (
+              <>
+                <div className={styles.sshListHead}>
+                  <span className={styles.sshMuted}>{t('settings.sshImport.selectedCount', { count: sshSelected.size })}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      const newAliases = sshPreview.candidates.filter((item) => !item.duplicate).map((item) => item.alias);
+                      setSshSelected(new Set(newAliases));
+                    }}
+                  >
+                    {t('settings.sshImport.selectAll')}
+                  </Button>
+                </div>
+                <ul className={styles.sshList}>
+                  {sshPreview.candidates.map((candidate) => {
+                    const checked = sshSelected.has(candidate.alias);
+                    const overwrite = sshOverwrite.has(candidate.alias);
+                    return (
+                      <li key={`${candidate.sourceFile}:${candidate.alias}`} className={styles.sshItem} data-duplicate={candidate.duplicate || undefined}>
+                        <label className={styles.sshCheckRow}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={sshImporting}
+                            onChange={(event) => {
+                              setSshSelected((current) => {
+                                const next = new Set(current);
+                                if (event.target.checked) next.add(candidate.alias);
+                                else next.delete(candidate.alias);
+                                return next;
+                              });
+                              if (event.target.checked && candidate.duplicate) {
+                                setSshOverwrite((current) => new Set([...current, candidate.alias]));
+                              }
+                            }}
+                          />
+                          <div className={styles.sshCopy}>
+                            <div className={styles.sshTitleRow}>
+                              <strong>{candidate.alias}</strong>
+                              <code>{`${candidate.user}@${candidate.hostName}:${candidate.port}`}</code>
+                              {candidate.userInferred && <Badge>{t('settings.sshImport.userInferred')}</Badge>}
+                              {candidate.duplicate && <Badge tone="warning">{t('settings.sshImport.duplicateBadge')}</Badge>}
+                            </div>
+                            {candidate.duplicateReason && <span className={styles.sshWarn}>{candidate.duplicateReason}</span>}
+                            {candidate.identityFile && <span className={styles.sshMeta}>{t('settings.sshImport.identityFile', { path: candidate.identityFile })}</span>}
+                            {candidate.proxyJump && <span className={styles.sshMeta}>{t('settings.sshImport.proxyJump', { jump: candidate.proxyJump })}</span>}
+                            {candidate.unsupportedDirectives.length > 0 && (
+                              <span className={styles.sshMeta}>
+                                {t('settings.sshImport.unsupportedDirectives', { list: candidate.unsupportedDirectives.join(', ') })}
+                              </span>
+                            )}
+                            {candidate.duplicate && checked && (
+                              <label className={styles.sshOverwrite}>
+                                <input
+                                  type="checkbox"
+                                  checked={overwrite}
+                                  disabled={sshImporting}
+                                  onChange={(event) => {
+                                    setSshOverwrite((current) => {
+                                      const next = new Set(current);
+                                      if (event.target.checked) next.add(candidate.alias);
+                                      else next.delete(candidate.alias);
+                                      return next;
+                                    });
+                                  }}
+                                />
+                                <span>{t('settings.sshImport.overwriteDuplicate')}</span>
+                              </label>
+                            )}
+                          </div>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </>
+        )}
+
+        <div className="dialog-footer">
+          <Button disabled={sshImporting} onClick={() => setSshImportOpen(false)}>{t('common.dialog.cancel')}</Button>
+          <span className="dialog-footer-gap" />
+          <Button
+            variant="primary"
+            loading={sshImporting}
+            disabled={sshLoading || sshImporting || sshSelected.size === 0}
+            onClick={() => void confirmSshImport()}
+          >
+            {sshImporting ? t('settings.sshImport.importing') : t('settings.sshImport.importAction', { count: sshSelected.size })}
+          </Button>
+        </div>
+      </div>
+    </GuideDialog>
   </section>;
 }

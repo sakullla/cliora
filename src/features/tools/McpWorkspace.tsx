@@ -4,7 +4,7 @@ import { MatchedText, matchesWords, searchWords } from '../../components/Matched
 import { useTranslation } from 'react-i18next';
 import { confirmAction } from '../../lib/confirm';
 import type { Scope } from '../../types/native';
-import type { McpCommitResult, McpDefinition, McpDraft, McpDraftPreview, McpTargetRequest, NativeMcpEntry } from '../../types/resources';
+import type { McpCommitResult, McpDefinition, McpDraft, McpDraftPreview, McpProbeResult, McpProbeTarget, McpTargetRequest, NativeMcpEntry } from '../../types/resources';
 import { mcpComparisonText } from '../../lib/mcpMask';
 import { SearchField } from '../../components/SearchField';
 import { modLabel, saveShortcutHint, searchShortcutHint, withMod } from '../../lib/shortcut';
@@ -20,6 +20,7 @@ import { McpBatchImport, type McpBatchItem } from '../../components/mcp/McpBatch
 import { SkeletonRows } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
 import { SecretMcpPanel } from './SecretMcpPanel';
+import { McpProbeResultPanel } from './McpProbeResultPanel';
 import i18n from '../../i18n';
 import { DocumentFoot, DocumentHeader, DocumentWorkspace, ModeSwitch, Toggle, documentStyles as doc, type DocumentMode } from './DocumentWorkspace';
 import styles from './McpWorkspace.module.css';
@@ -90,6 +91,8 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
+  const [probeResults, setProbeResults] = useState<Record<string, McpProbeResult>>({});
+  const [probingName, setProbingName] = useState<string | null>(null);
   const project = scope === 'project' ? projectPath || null : null;
   const target = useMemo<McpTargetRequest>(() => ({ toolId, scope, projectPath: project, enabled, contextId }), [toolId, scope, project, enabled, contextId]);
   const readTarget = useMemo<McpTargetRequest>(() => ({ toolId, scope, projectPath: project, contextId, enabled: true }), [toolId, scope, project, contextId]);
@@ -427,11 +430,13 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
     const summary = mcpSummary(item);
     const inLibrary = libraryFor(item.name);
     const remote = isRemoteMcp(item.transport);
+    const probe = probeResults[item.name];
     return <li key={item.name}>
       <button type="button" className={doc.row} aria-current={!creating && selected?.name === item.name ? 'true' : undefined} data-disabled={!item.enabled || undefined} aria-label={t('tools.mcp.rowOpen', { name: item.name })} title={t('tools.mcp.doubleClickHint')} disabled={busy} onClick={() => void openEntry(item)} onDoubleClick={() => void openEntry(item, true)}>
         <span className={doc.rowTitle}><strong title={item.name}><MatchedText text={item.name} query={search} /></strong></span>
         <span className={doc.rowSummary} title={summary || undefined}>{summary ? <MatchedText text={summary} query={search} /> : t(remote ? 'library.resources.noUrl' : 'library.resources.noCommand')}</span>
         <span className={doc.rowMeta}>
+          {probe && <Badge tone={probe.ok ? 'success' : 'danger'} dot={probe.ok}>{probe.ok ? t('tools.mcpProbe.latency', { ms: probe.latencyMs }) : t('tools.mcpProbe.statusFailed')}</Badge>}
           {inLibrary && <Badge data-minor="">{t('tools.mcp.inLibrary')}</Badge>}
           {item.protectedValues && <Badge data-minor=""><Icon name="lock" size={10} />{t('tools.mcp.detailProtected')}</Badge>}
           <Badge data-minor="">{mcpTransportBadge(item.transport)}</Badge>
@@ -497,6 +502,37 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       </DocumentFoot>
       : null;
 
+  async function probeEntry(entry: NativeMcpEntry) {
+    if (remoteTargetId || probingName) return;
+    const lib = libraryFor(entry.name);
+    const probeTarget: McpProbeTarget = lib && !entry.readOnly
+      ? { kind: 'definition', definitionId: lib.id }
+      : { kind: 'native', target: readTarget, name: entry.name };
+    setProbingName(entry.name);
+    try {
+      const result = await native.probeMcpServer(probeTarget);
+      setProbeResults(current => ({ ...current, [entry.name]: result }));
+    } catch (err) {
+      setProbeResults(current => ({
+        ...current,
+        [entry.name]: {
+          ok: false,
+          transport: entry.transport,
+          latencyMs: 0,
+          tools: [],
+          estimatedContextTokens: 0,
+          estimatedContextIsApproximate: true,
+          errorCategory: 'probe_error',
+          error: errorText(err),
+          stderrExcerpt: null,
+          checkedAt: Math.floor(Date.now() / 1000),
+        },
+      }));
+    } finally {
+      setProbingName(current => (current === entry.name ? null : current));
+    }
+  }
+
   const errorStrip = error ? <p className={doc.strip} data-tone="error" role="alert"><Icon name="alert" size={14} /><span>{error}</span></p> : null;
 
   const document = creating
@@ -517,6 +553,18 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
             {selected.protectedValues && <Badge><Icon name="lock" size={10} />{t('tools.mcp.detailProtected')}</Badge>}
           </>}
           tools={<>
+            {!remoteTargetId && !preview && (
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={probingName === selected.name}
+                disabled={busy || !!probingName}
+                icon={<Icon name="plug" size={14} />}
+                onClick={() => void probeEntry(selected)}
+              >
+                {probingName === selected.name ? t('tools.mcpProbe.probing') : t('tools.mcpProbe.action')}
+              </Button>
+            )}
             {!remoteTargetId && !preview && selected.readOnly && selected.switchable && <Toggle checked={enabled} label={t('tools.mcp.enabledLabel')} text={enabled ? t('tools.skills.enabledNote') : t('tools.skills.disabledNote')} disabled={busy || !!preview} onChange={value => void toggleExternal(value)} />}
             {!preview && !selected.readOnly && <ModeSwitch mode={mode} editable disabled={busy} onChange={setMode} />}
             {openedLibrary && onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.mcp.openLibrary')} title={t('tools.mcp.openLibrary')} onClick={() => onOpenLibrary(openedLibrary.id)} icon={<Icon name="library" size={15} />} />}
@@ -526,7 +574,18 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
         />
         {errorStrip}
         {review ?? (mode === 'read'
-          ? <div className={doc.body}><div className={doc.readColumn}><section aria-label={t('tools.mcp.detailsLabel')}><McpDetails key={selected.name} statusInHeader item={shownEntryOf(selected)} /></section></div></div>
+          ? <div className={doc.body}><div className={doc.readColumn}>
+              {!remoteTargetId && (probingName === selected.name || probeResults[selected.name]) && (
+                <McpProbeResultPanel
+                  result={probeResults[selected.name] ?? null}
+                  loading={probingName === selected.name}
+                  isGlobalScope={scope === 'global'}
+                  onReprobe={() => void probeEntry(selected)}
+                  onDismiss={() => setProbeResults(current => { const next = { ...current }; delete next[selected.name]; return next; })}
+                />
+              )}
+              <section aria-label={t('tools.mcp.detailsLabel')}><McpDetails key={selected.name} statusInHeader item={shownEntryOf(selected)} /></section>
+            </div></div>
           : editor)}
         {foot}
       </article>

@@ -102,3 +102,23 @@
 .agentTitleRow code { padding: 0; background: none; color: var(--text); font-family: inherit; font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .agentMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-3); color: var(--text-2); font-size: var(--fs-caption); }
 .agentMeta code { padding: 0; background: none; color: var(--text-2); font-family: inherit; font-size: var(--fs-caption); }
+
+.headActions,
+.emptyActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+
+.sshDialog { display: grid; gap: var(--space-3); min-width: 0; }
+.sshToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.sshPath { color: var(--text-2); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.sshMuted { margin: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
+.sshListHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.sshList { display: grid; gap: var(--space-1_5); max-height: 360px; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.sshItem { padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--surface-2); }
+.sshCheckRow { display: flex; align-items: flex-start; gap: var(--space-2_5); cursor: pointer; }
+.sshCheckRow input[type="checkbox"] { margin-top: var(--space-0_5); }
+.sshCopy { display: grid; gap: var(--space-1); flex: 1; min-width: 0; }
+.sshTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
+.sshTitleRow strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); color: var(--text); }
+.sshTitleRow code { padding: 0; background: none; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-caption); }
+.sshMeta { color: var(--text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.sshWarn { color: var(--warning); font-size: var(--fs-caption); }
+.sshOverwrite { display: inline-flex; align-items: center; gap: var(--space-1_5); color: var(--text-2); font-size: var(--fs-caption); cursor: pointer; }

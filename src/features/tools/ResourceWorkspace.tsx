@@ -5,8 +5,9 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Keyb
 import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { useTranslation } from 'react-i18next';
 import type { Scope } from '../../types/native';
-import type { NativeSkillEntry, SkillFileChange, SkillFileListing, SkillImportPreview, SkillInstallation, SkillManifest, SkillPackage, SkillRecoveryIssue, SkillTargetPreview, SkillTargetResult } from '../../types/resources';
+import type { NativeSkillEntry, SkillFileChange, SkillFileListing, SkillImportPreview, SkillInstallation, SkillManifest, SkillPackage, SkillRecoveryIssue, SkillTargetPreview, SkillTargetResult, SkillUpdateCheck } from '../../types/resources';
 import { SkillManifestView, isSkillManifest, skillBody } from './SkillManifestView';
+import { SkillRemoteDialog, SkillUpdateConfirmDialog } from './SkillRemoteDialog';
 import { fileFormat } from '../../lib/markdownLinks';
 import { SKILL_FILE, SkillFileTrail, SkillFileView, SkillFilesPanel, useSkillReferences, type SkillFileState } from './SkillReader';
 import { displayPath } from '../../lib/paths';
@@ -143,6 +144,10 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<SkillTargetResult | null>(null);
+  const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
+  const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<SkillUpdateCheck | null>(null);
+  const [updateNotice, setUpdateNotice] = useState('');
   useEffect(() => {
     if (!result || result.status === 'failed') return;
     const timer = window.setTimeout(() => setResult(null), 5000);
@@ -812,6 +817,13 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       <div className={styles.sources}>
         <button type="button" aria-label={t('tools.skills.pickFolder')} disabled={busy} onClick={() => void local()}><span className={styles.sourceIcon} aria-hidden="true"><Icon name="folder" size={18} /></span><strong>{t('tools.skills.pickFolder')}</strong><span>{t('tools.skills.pickFolderHint')}</span></button>
         <button type="button" aria-label={t('tools.skills.importZip')} disabled={busy} onClick={() => void localZip()}><span className={styles.sourceIcon} aria-hidden="true"><Icon name="archive" size={18} /></span><strong>{t('tools.skills.importZip')}</strong><span>{t('tools.skills.importZipHint')}</span></button>
+        {!remoteTargetId && (
+          <button type="button" aria-label={t('tools.skillRemote.openButton')} disabled={busy} onClick={() => setRemoteDialogOpen(true)}>
+            <span className={styles.sourceIcon} aria-hidden="true"><Icon name="globe" size={18} /></span>
+            <strong>{t('tools.skillRemote.openButton')}</strong>
+            <span>{t('tools.skillRemote.tabGithub')} / {t('tools.skillRemote.tabDirectory')}</span>
+          </button>
+        )}
       </div>
       <label className={styles.urlField}>{t('tools.skills.zipUrl')}<span className={styles.urlRow}><input aria-label={t('tools.skills.zipUrlAria')} value={url} onChange={event => setUrl(event.target.value)} placeholder="https://example.com/skill.zip" /><Button disabled={busy || !url.trim()} onClick={() => void archive(url.trim(), false)}>{t('tools.skills.importUrl')}</Button></span></label>
       <label className={styles.syncOption}><input type="checkbox" checked={syncLibrary} onChange={event => setSyncLibrary(event.target.checked)} /><span><strong>{t('tools.mcp.quickSync')}</strong><small>{t('tools.mcp.quickSyncHint')}</small></span></label>
@@ -859,16 +871,52 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     <SkillFileTrail trail={trail.map(item => item.path)} size={fileStates[openedFile.path]?.preview?.size ?? null} onBack={() => returnTo(trail.length - 2)} onCrumb={returnTo} />
     <SkillFileView key={`${trail.length}:${openedFile.path}`} path={openedFile.path} anchor={openedFile.anchor} state={fileStates[openedFile.path]} mode={mode} label={t('tools.skills.fileRegion', { path: openedFile.path })} links={fileLinks} regionRef={readerRef} onRetry={() => void loadFile(skillDoc.path, openedFile.path)} />
   </> : null;
+  async function checkSelectedSkillUpdate(pkg: SkillPackage) {
+    if (remoteTargetId || checkingUpdateId) return;
+    setCheckingUpdateId(pkg.id);
+    setError('');
+    setUpdateNotice('');
+    try {
+      const check = await native.checkSkillUpdates(pkg.id);
+      if (check.status === 'update_available' && check.preview) {
+        setPendingUpdate(check);
+      } else if (check.status === 'up_to_date') {
+        setUpdateNotice(t('tools.skillRemote.upToDate'));
+      } else if (check.status === 'unsupported_source') {
+        setUpdateNotice(t('tools.skillRemote.unsupportedSource'));
+      } else {
+        setError(t('tools.skillRemote.updateCheckError', { detail: check.error || t('tools.workspace.operationFailed') }));
+      }
+    } catch (err) {
+      setError(t('tools.skillRemote.updateCheckError', { detail: errorText(err) }));
+    } finally {
+      setCheckingUpdateId(null);
+    }
+  }
+
   const article = <article className={doc.doc} aria-label={docTitle}>
     <DocumentHeader
       title={docTitle}
       badges={<>
         {origin === 'read_only' && <Badge><Icon name="lock" size={11} />{t('tools.skills.stateReadOnly')}</Badge>}
         {subject?.issues?.includes('duplicate_name') && <Badge tone="warning"><Icon name="alert" size={11} />{t('tools.skills.stateDuplicate')}</Badge>}
+        {selected?.upstreamRepo && <Badge>{t('tools.skillRemote.upstreamBadge', { repo: selected.upstreamRepo })}</Badge>}
         {/* The enable switch already says "disabled"; the badge only adds install states the switch cannot. */}
         {selected && canEditSkill && installed?.state !== 'disabled' && installed?.state !== 'current' && <Badge tone={installState.tone}>{installState.label}</Badge>}
       </>}
       tools={<>
+        {!remoteTargetId && selected?.upstreamRepo && (
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={checkingUpdateId === selected.id}
+            disabled={busy || !!checkingUpdateId}
+            icon={<Icon name="refresh" size={13} />}
+            onClick={() => void checkSelectedSkillUpdate(selected)}
+          >
+            {checkingUpdateId === selected.id ? t('tools.skillRemote.checkingUpdate') : t('tools.skillRemote.checkUpdate')}
+          </Button>
+        )}
         {skillDoc && <ModeSwitch mode={mode} editable={canEditSkill && !openedFile} onChange={setMode} />}
         {selected && canEditSkill && <Toggle checked={skillEnabled} label={t('tools.skills.enableAria')} text={skillEnabled ? t('tools.skills.enabledNote') : t('tools.skills.disabledNote')} disabled={busy || (!installed && !entries.some(item => item.name === selected?.name) && !skillEnabled)} onChange={value => void toggleSkill(value)} />}
         {!selected && canSwitchObserved && <Toggle checked={externalEnabled} label={t('tools.skills.enableAria')} text={externalEnabled ? t('tools.skills.enabledNote') : t('tools.skills.disabledNote')} disabled={busy} onChange={value => void toggleObserved(value)} />}
@@ -891,7 +939,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     {subject?.issues?.includes('duplicate_name') && subject.state !== 'unreadable' && <p className={doc.strip} data-tone="warn"><Icon name="alert" size={14} /><span>{t('tools.skills.duplicateNote')}</span></p>}
     {selected && canEditSkill && selected.compatibility && <label className={doc.strip} data-tone="warn"><input type="checkbox" checked={dependencyChecked} onChange={event => setDependencyChecked(event.target.checked)} /><span>{t('tools.skills.compatibilityChecked', { requirement: selected.compatibility })}</span></label>}
     {subject?.state === 'unreadable' && subject.detail && subject.detail !== error && <p className={doc.strip} data-tone="warn"><Icon name="alert" size={14} /><span>{subject.detail}</span></p>}
-    {(outcome || error) && <div className={styles.docStatus}>{status}</div>}
+    {(outcome || error || updateNotice) && <div className={styles.docStatus}>{status}{updateNotice && <p role="status" className={styles.notice}>{updateNotice}</p>}</div>}
     {transient
       ? <div className={doc.scroll}>{targetPanel}{importPanel}</div>
       : skillLoading
@@ -909,11 +957,16 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     </DocumentFoot>}
   </article>;
 
-  return <DocumentWorkspace documentKey={adding ? 'new' : selectedId} label={t('tools.workspace.view.skills')} toolbarLabel={needsProject ? undefined : t('tools.skills.toolbar')} backLabel={t('tools.skills.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')} onKeyDown={onEditorKey}
+  return <><DocumentWorkspace documentKey={adding ? 'new' : selectedId} label={t('tools.workspace.view.skills')} toolbarLabel={needsProject ? undefined : t('tools.skills.toolbar')} backLabel={t('tools.skills.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')} onKeyDown={onEditorKey}
     heading={needsProject ? undefined : t('tools.workspace.view.skills')}
     subtitle={needsProject ? undefined : t('tools.skills.scopeHint')}
     count={needsProject || !entries.length ? undefined : t('tools.skills.count', { filtered: visible.length, total: entries.length })}
     actions={needsProject ? undefined : <>
+      {!remoteTargetId && (
+        <Button size="sm" variant="ghost" disabled={busy} icon={<Icon name="globe" size={14} />} onClick={() => setRemoteDialogOpen(true)}>
+          {t('tools.skillRemote.openButton')}
+        </Button>
+      )}
       {onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.skills.openLibraryAll')} title={t('tools.skills.openLibraryAll')} onClick={() => onOpenLibrary()} icon={<Icon name="library" size={15} />} />}
       {entries.length > 0 && (!remoteTargetId || remoteWritable) && <IconButton variant={documentOpen ? 'secondary' : 'primary'} size="sm" aria-label={t('tools.skills.add')} title={t('tools.skills.add')} disabled={busy} onClick={() => void openAdding()} icon={<Icon name="plus" size={16} />} />}
     </>}
@@ -950,5 +1003,32 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
               ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{words.length ? t('tools.skills.noMatchQuery', { query: query.trim() }) : t('tools.skills.noMatch')}</p><Button size="sm" onClick={clearFilters}>{t('tools.skills.clearFilters')}</Button></div>
               : <nav className={doc.rows} data-resources="" aria-label={t('tools.skills.listLabel')}>{groupedEntries()}</nav>}
     document={adding || archiveSelection ? addForm : reading ? article : null}
-  />;
+  />
+  {!remoteTargetId && (
+    <>
+      <SkillRemoteDialog
+        open={remoteDialogOpen}
+        onClose={() => setRemoteDialogOpen(false)}
+        onImported={(imported) => {
+          setUpdateNotice(
+            imported.length === 1
+              ? t('tools.skillRemote.importedOne', { name: imported[0].name })
+              : t('tools.skillRemote.importedBatch', { ok: imported.length, failed: '' }),
+          );
+          void native.listSkillPackages().then(setPackages).catch(() => {});
+          void loadNativeSkills().catch(() => {});
+        }}
+      />
+      <SkillUpdateConfirmDialog
+        update={pendingUpdate}
+        onClose={() => setPendingUpdate(null)}
+        onUpdated={(pkg) => {
+          setUpdateNotice(t('tools.skillRemote.updatedNotice', { name: pkg.name }));
+          void native.listSkillPackages().then(setPackages).catch(() => {});
+          void loadNativeSkills().catch(() => {});
+        }}
+      />
+    </>
+  )}
+  </>;
 }

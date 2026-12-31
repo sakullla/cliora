@@ -17,6 +17,8 @@
 .state { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
 .state[data-state="ok"] { color: var(--success); }
 .state[data-state="failed"] { color: var(--danger); }
+.rtt { padding: 0 var(--space-1_5); border-radius: var(--radius-sm); background: var(--live-soft); color: var(--success); font-variant-numeric: tabular-nums; }
+.resultText { flex: 1; min-width: 0; }
 .hostGlyph { display: grid; place-items: center; flex: none; width: 20px; color: var(--text-3); }
 .hostGlyph[data-pinned] { color: var(--accent); }
 .host[data-connection="disabled"] :is(strong, .address) { color: var(--text-3); }

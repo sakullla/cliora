@@ -404,4 +404,18 @@ export default {
     newWorktreeThread: 'New Worktree thread',
     newWorktreeThreadHint: 'Open Workbench launcher prefilled with a new Worktree for {{name}}',
   },
+  onboardingScan: {
+    title: 'Detected installed CLIs on this machine',
+    scanning: 'Scanning installed AI CLIs and capability tags…',
+    empty: 'No installed CLIs were detected automatically. Open Settings to enable or install tools.',
+    enableSelected: 'Enable selected ({{count}})',
+    enabling: 'Enabling…',
+    enabledNotice: 'Enabled {{count}} CLI tool(s)',
+    enableFailed: 'Failed to enable tools: {{detail}}',
+    rescan: 'Rescan',
+    showAll: 'Show all ({{count}})',
+    showDetected: 'Installed only',
+    alreadyEnabled: 'Enabled',
+    notInstalled: 'Not installed',
+  },
 };

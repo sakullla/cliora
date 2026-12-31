@@ -5,13 +5,14 @@ import { matchesWords, MatchedText, searchWords } from '../../components/Matched
 import { ToolIcon } from '../../components/ToolIcon';
 import { Badge, Button, SearchField, Segmented, StatePanel, Switch } from '../../components/ui';
 import { formatFailure } from '../../lib/feedback';
-import { nativeAvailable } from '../../lib/native';
+import { native, nativeAvailable } from '../../lib/native';
+import type { InstalledToolScanItem } from '../../types/native';
 import { useToastContext } from '../../lib/toast';
 import { ToolIconActions } from './ToolIconSettings';
 import styles from './ManagedTools.module.css';
 
 type Item = { id: string; name: string };
-type Filter = 'all' | 'enabled' | 'disabled';
+type Filter = 'all' | 'installed' | 'enabled' | 'disabled';
 
 export type ManagedToolsProps = {
   tools: Item[];
@@ -44,11 +45,36 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
   const [filter, setFilter] = useState<Filter>('all');
   const [writing, setWriting] = useState('');
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
+  const [scanMap, setScanMap] = useState<Record<string, InstalledToolScanItem>>({});
+  const [scanning, setScanning] = useState(false);
+
+  async function scanInstalled() {
+    if (!nativeAvailable || scanning) return;
+    setScanning(true);
+    try {
+      const items = await native.scanInstalledToolsFast(true);
+      if (Array.isArray(items)) {
+        setScanMap(Object.fromEntries(items.map(item => [item.toolId, item])));
+      }
+    } catch { /* Non-blocking capability/install scan. */ }
+    finally { setScanning(false); }
+  }
+
+  useEffect(() => {
+    if (nativeAvailable) void scanInstalled();
+  }, []);
+
   const words = searchWords(query);
   const enabled = new Set(managed);
   const matched = tools.filter(item => matchesWords(words, item.name, item.id));
   const on = matched.filter(item => enabled.has(item.id)).length;
-  const shown = filter === 'all' ? matched : matched.filter(item => enabled.has(item.id) === (filter === 'enabled'));
+  const installedCount = matched.filter(item => scanMap[item.id]?.installed).length;
+  const hasScan = Object.keys(scanMap).length > 0;
+  const shown = filter === 'all'
+    ? matched
+    : filter === 'installed'
+      ? matched.filter(item => scanMap[item.id]?.installed)
+      : matched.filter(item => enabled.has(item.id) === (filter === 'enabled'));
   const unknown = filter === 'all' ? preservedUnknown.filter(item => matchesWords(words, item.id)) : [];
   const disabled = busy || !!writing || !nativeAvailable;
 
@@ -145,12 +171,20 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
       {!!tools.length && <div className={styles.toolbar}>
         <Segmented<Filter> size="sm" label={t('settings.managed.filter')} value={filter} onChange={value => { setFilter(value); showMatches(); }} options={[
           { value: 'all', label: t('settings.managed.all'), count: matched.length },
+          ...(hasScan ? [{ value: 'installed' as const, label: t('settings.managedScan.installedOnly'), count: installedCount }] : []),
           { value: 'enabled', label: t('settings.managed.enabled'), count: on },
           { value: 'disabled', label: t('settings.managed.disabled'), count: matched.length - on },
         ]} />
-        {nativeAvailable && <Button size="sm" variant="ghost" onClick={focusAgents} aria-controls="acp-custom-agents-settings">
-          {t('settings.managed.agents')}<Icon name="arrowDown" size={13} />
-        </Button>}
+        {nativeAvailable && (
+          <div className={styles.toolbarRight}>
+            <Button size="sm" variant="ghost" loading={scanning} disabled={scanning} icon={<Icon name="refresh" size={13} />} onClick={() => void scanInstalled()}>
+              {scanning ? t('settings.managedScan.scanning') : t('settings.managedScan.rescan')}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={focusAgents} aria-controls="acp-custom-agents-settings">
+              {t('settings.managed.agents')}<Icon name="arrowDown" size={13} />
+            </Button>
+          </div>
+        )}
       </div>}
     </div>
     <p className="managed-description">{t('settings.managed.description')}</p>
@@ -159,6 +193,14 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
         const checked = enabled.has(item.id);
         const icon = !!icons[item.id];
         const showId = words.length && !matchesWords(words, item.name);
+        const scan = scanMap[item.id];
+        const caps = scan ? [
+          scan.capabilities.acp && t('settings.managedScan.capAcp'),
+          scan.capabilities.accounts && t('settings.managedScan.capAccounts'),
+          scan.capabilities.officialQuota && t('settings.managedScan.capQuota'),
+          scan.capabilities.mcp && t('settings.managedScan.capMcp'),
+          scan.capabilities.skills && t('settings.managedScan.capSkills'),
+        ].filter((tag): tag is string => Boolean(tag)) : [];
         const rowId = id + '-' + index;
         return <li key={item.id} data-managed-id={item.id} data-enabled={checked || undefined}
           className="managed-tool-row" aria-busy={item.id === writing}>
@@ -166,8 +208,19 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
             <ToolIcon toolId={item.id} size={20} />
             <span className="managed-tool-copy">
               <strong><MatchedText text={item.name} query={query} /></strong>
-              {!!showId && <small className={styles.identifier}><MatchedText text={item.id} query={query} /></small>}
+              {scan?.installed && (
+                <Badge tone="success" className={styles.installBadge}>
+                  {scan.version ? t('settings.managedScan.installedVersion', { version: scan.version.replace(/^v/i, '') }) : t('settings.managedScan.installed')}
+                </Badge>
+              )}
               {icon && <Badge tone="accent" className={styles.custom}>{t('settings.icons.customBadge')}</Badge>}
+              {(showId || caps.length > 0 || (scan && !scan.installed)) && (
+                <span className={styles.metaLine}>
+                  {!!showId && <small className={styles.identifier}><MatchedText text={item.id} query={query} /></small>}
+                  {scan && !scan.installed && <small className={styles.notInstalled}>{t('settings.managedScan.notInstalled')}</small>}
+                  {caps.map(tag => <span key={tag} className={styles.capPill}>{tag}</span>)}
+                </span>
+              )}
             </span>
           </label>
           <ToolIconActions

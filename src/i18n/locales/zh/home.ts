@@ -404,4 +404,18 @@ export default {
     newWorktreeThread: '新建 Worktree 线程',
     newWorktreeThreadHint: '为 {{name}} 创建独立 Worktree 并在工作台启动线程',
   },
+  onboardingScan: {
+    title: '自动探测到本机已安装的 CLI',
+    scanning: '正在探测本机已安装的 AI CLI 与能力标签…',
+    empty: '未自动检测到已安装的 CLI，可前往设置手动开启或安装。',
+    enableSelected: '一键启用所选 ({{count}})',
+    enabling: '正在启用…',
+    enabledNotice: '已启用 {{count}} 款 CLI 工具',
+    enableFailed: '批量启用失败：{{detail}}',
+    rescan: '重新探测',
+    showAll: '展开全部 ({{count}})',
+    showDetected: '仅看已安装',
+    alreadyEnabled: '已启用',
+    notInstalled: '未安装',
+  },
 };

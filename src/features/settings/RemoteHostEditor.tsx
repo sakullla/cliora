@@ -178,8 +178,11 @@ export function RemoteHostEditor({ target, passwordSaved, onCancel, onSaved, onR
     try {
       const probe = await native.testRemoteTarget(toTarget(), usingPassword ? draft.password || null : null, { signal: controller.signal });
       if (!current()) return;
-      setResult(probe.reachable ? { state: 'ok', detail: probe.system?.trim() || t('settings.remoteSsh.ready') }
-        : { state: 'failed', detail: t('settings.remoteSsh.testFailed') });
+      const rttPart = typeof probe.rttMs === 'number' ? t('settings.sshImport.rttMs', { ms: probe.rttMs }) : '';
+      const okDetail = [rttPart, probe.system?.trim() || t('settings.remoteSsh.ready')].filter(Boolean).join(' · ');
+      setResult(probe.reachable
+        ? { state: 'ok', detail: okDetail, rttMs: probe.rttMs ?? null }
+        : { state: 'failed', stage: probe.stage || null, detail: probe.detail?.trim() || t('settings.remoteSsh.testFailed') });
     } catch (error) {
       if (current()) setResult({ state: 'failed', detail: formatFailure(error, t('settings.remoteSsh.testFailed'), t('settings.remoteSsh.retryHint')), error });
     } finally {
