@@ -12849,6 +12849,7 @@ mod refinement_tests {
         let db = Arc::new(
             crate::database::Database::open(&directory.path().join("acp-team-exit.db")).unwrap(),
         );
+        db.update_preferences(|p| p.agent_teams_enabled = true).unwrap();
         let team_detail = crate::team::create_team(
             &db,
             crate::team::store::CreateTeamInput {
@@ -13011,6 +13012,7 @@ mod refinement_tests {
         let db = Arc::new(
             crate::database::Database::open(&directory.path().join("acp-team-idle.db")).unwrap(),
         );
+        db.update_preferences(|p| p.agent_teams_enabled = true).unwrap();
         let team_detail = crate::team::create_team(
             &db,
             crate::team::store::CreateTeamInput {
@@ -13183,6 +13185,7 @@ mod refinement_tests {
         let db = Arc::new(
             crate::database::Database::open(&directory.path().join("acp-team-kickoff.db")).unwrap(),
         );
+        db.update_preferences(|p| p.agent_teams_enabled = true).unwrap();
         let team_detail = crate::team::create_team(
             &db,
             crate::team::store::CreateTeamInput {
@@ -13326,6 +13329,7 @@ mod refinement_tests {
         let db = Arc::new(
             crate::database::Database::open(&directory.path().join("acp-team-usage.db")).unwrap(),
         );
+        db.update_preferences(|p| p.agent_teams_enabled = true).unwrap();
         let team_detail = crate::team::create_team(
             &db,
             crate::team::store::CreateTeamInput {

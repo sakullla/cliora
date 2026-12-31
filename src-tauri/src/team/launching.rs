@@ -18,7 +18,7 @@ pub(crate) fn validate_desktop_team(input: &CreateTeamInput) -> Result<(), Strin
         return Err("请选择存在的本机工作目录".into());
     }
     if input.members.iter().filter(|m| m.is_lead).count() != 1 {
-        return Err("团队需要指定一名 Lead".into());
+        return Err("团队需要指定一名负责人".into());
     }
     if input.tasks.is_empty() && input.goal.trim().is_empty() {
         return Err("请先填写团队目标或添加初始任务".into());

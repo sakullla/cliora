@@ -14,6 +14,7 @@
 
 pub mod cli;
 pub mod dag;
+pub mod feature;
 mod idle;
 pub mod ipc;
 pub(crate) mod launching;
@@ -26,7 +27,7 @@ pub(crate) use store::UsageDelta;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -133,6 +134,9 @@ struct RuntimeState {
     tokens: Arc<TokenRegistry>,
     idle: idle::IdleQueue,
     server: Mutex<Option<TeamIpcServer>>,
+    /// Held for writing while the feature is switched and for reading while the listener
+    /// starts. Always taken before the database and the server lock.
+    toggle: RwLock<()>,
     /// Active `session_id -> (team_id, member_id)` lookup table for O(1) runtime hooks
     /// (`on_session_idle`, `on_session_usage`, `on_session_ended`) without touching SQLite
     /// for non-team sessions.
@@ -149,6 +153,7 @@ impl RuntimeState {
             tokens: Arc::new(TokenRegistry::new()),
             idle: idle::IdleQueue::default(),
             server: Mutex::new(None),
+            toggle: RwLock::new(()),
             bound_sessions: Mutex::new(HashMap::new()),
             has_active_runtime: AtomicBool::new(false),
         }
@@ -289,6 +294,12 @@ pub fn is_ipc_running() -> bool {
 
 /// Lazily start the per-user Team IPC server if it is not already listening.
 pub fn ensure_ipc_running(db: &Arc<Database>) -> Result<String, String> {
+    let _toggle = runtime().toggle.read().unwrap_or_else(|e| e.into_inner());
+    feature::require(db)?;
+    start_listener(db)
+}
+
+fn start_listener(db: &Arc<Database>) -> Result<String, String> {
     *runtime().db.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(db));
     let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = guard.as_ref() {
@@ -438,8 +449,8 @@ pub fn create_team(db: &Arc<Database>, input: CreateTeamInput) -> Result<TeamDet
     Ok(detail)
 }
 
-pub fn list_teams(db: &Database) -> Result<Vec<TeamRecord>, String> {
-    store::list_teams(db)
+pub fn list_teams(db: &Database) -> Result<Vec<store::views::TeamListItem>, String> {
+    store::views::list(db)
 }
 
 pub fn get_team_detail(db: &Database, team_id: &str) -> Result<TeamDetail, String> {
@@ -463,6 +474,7 @@ pub fn prepare_member_launch(
     team_id: &str,
     member_id: &str,
 ) -> Result<MemberLaunchContext, String> {
+    feature::require(db)?;
     let member = store::get_member(db, member_id)?;
     if member.team_id != team_id {
         return Err("成员不属于指定团队".into());
@@ -609,6 +621,10 @@ pub fn pause_team(db: &Database, team_id: &str, reason: Option<&str>) -> Result<
 }
 
 pub fn resume_team(db: &Arc<Database>, team_id: &str) -> Result<(TeamRecord, Vec<String>), String> {
+    feature::require(db)?;
+    if runtime().tokens.has_team(team_id) && !is_ipc_running() {
+        ensure_ipc_running(db)?;
+    }
     store::update_team_status(db, team_id, TeamStatus::Active, None)?;
     let cycle = scheduler::dispatch_ready_or_kickoff(
         db,
@@ -661,6 +677,7 @@ pub fn update_task(
     task_id: &str,
     patch: UpdateTeamTaskInput,
 ) -> Result<TeamTaskRecord, String> {
+    feature::require(db)?;
     let updated = store::update_task(db, team_id, task_id, patch)?;
     if updated.status == TaskStatus::Ready {
         scheduler::try_auto_dispatch_ready_tasks(db, &LiveWakeTransport, team_id)?;
@@ -689,6 +706,7 @@ pub fn complete_task(
     reviewer_decision: Option<&str>,
     reviewer_notes: Option<&str>,
 ) -> Result<CompleteTaskResult, String> {
+    feature::require(db)?;
     let result = scheduler::handle_complete_task(
         db,
         &LiveWakeTransport,
@@ -711,6 +729,7 @@ pub fn approve_task_gate(
     note: Option<&str>,
     expected: scheduler::GateAttempt,
 ) -> Result<CompleteTaskResult, String> {
+    feature::require(db)?;
     let result = scheduler::approve_task_gate_human(
         db,
         &LiveWakeTransport,
@@ -729,6 +748,7 @@ pub fn retry_task(
     task_id: &str,
     reassign_member_id: Option<Option<&str>>,
 ) -> Result<(TeamTaskRecord, Vec<String>), String> {
+    feature::require(db)?;
     let (task, _) = store::transition_task_status(
         db,
         team_id,
@@ -756,6 +776,7 @@ pub fn reassign_task(
     task_id: &str,
     member_id: Option<&str>,
 ) -> Result<(TeamTaskRecord, Vec<String>), String> {
+    feature::require(db)?;
     let task = store::reassign_task(db, team_id, task_id, member_id)?;
     let dispatched = if task.status == TaskStatus::Ready {
         scheduler::try_auto_dispatch_ready_tasks(
@@ -809,6 +830,7 @@ pub fn post_message(db: &Database, mut input: store::InsertMailboxParams<'_>) ->
     if input.to_member_id.is_none() && input.kind == MailboxKind::Direct {
         input.kind = MailboxKind::Broadcast;
     }
+    feature::require(db)?;
     let message = store::insert_mailbox(db, input)?;
     let result = scheduler::deliver_message(db, &LiveWakeTransport, message)?;
     emit_mailbox_event(&result.message);
@@ -869,6 +891,9 @@ impl TeamIpcHandler for BrokerHandler {
     fn handle(&self, grant: MemberTokenGrant, operation: TeamIpcOperation) -> TeamIpcResponse {
         match self.dispatch(grant, operation) {
             Ok(data) => TeamIpcResponse::success(data),
+            Err(message) if message == feature::DISABLED => {
+                TeamIpcResponse::failure(ipc::CODE_ERROR, feature::MEMBER_PAUSED)
+            }
             Err(message) => TeamIpcResponse::failure(ipc::CODE_ERROR, message),
         }
     }
@@ -880,6 +905,7 @@ impl BrokerHandler {
         grant: MemberTokenGrant,
         operation: TeamIpcOperation,
     ) -> Result<Value, String> {
+        feature::require(&self.db)?;
         let team_id = &grant.team_id;
         let member_id = &grant.member_id;
         let request = store::Request::from_operation(&grant, &operation)?;
@@ -1047,7 +1073,9 @@ pub fn delivery_state_label(state: DeliveryState) -> &'static str {
 #[cfg(test)]
 mod tests {
     mod coordination;
+    mod feature_switch;
     mod long_run;
+    mod views;
 
     use super::*;
     use std::collections::HashMap;
@@ -1160,6 +1188,7 @@ mod tests {
     fn open_test_db() -> (tempfile::TempDir, Arc<Database>) {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(&dir.path().join("team-test.db")).unwrap());
+        db.update_preferences(|p| p.agent_teams_enabled = true).unwrap();
         (dir, db)
     }
 

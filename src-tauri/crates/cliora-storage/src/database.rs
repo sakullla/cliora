@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use cliora_core::domain::Preferences;
 
@@ -1540,19 +1540,51 @@ impl Database {
         &self,
         update: impl FnOnce(&mut Preferences),
     ) -> Result<Preferences, String> {
+        self.change_preferences(
+            |_, preferences| {
+                update(preferences);
+                Ok(())
+            },
+            |()| Ok(()),
+        )
+        .map(|(preferences, ())| preferences)
+    }
+
+    /// Save settings together with the rows that depend on them. `before_commit` runs once
+    /// everything is written. An error from either step leaves the database unchanged.
+    pub fn change_preferences<T>(
+        &self,
+        change: impl FnOnce(&Connection, &mut Preferences) -> Result<T, String>,
+        before_commit: impl FnOnce(&T) -> Result<(), String>,
+    ) -> Result<(Preferences, T), String> {
         let mut conn = self.writer()?;
-        let mut preferences = Self::read_preferences(&conn)?;
-        update(&mut preferences);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "无法保存本机设置")?;
+        let mut preferences = Self::read_preferences(&tx)?;
+        let outcome = change(&tx, &mut preferences)?;
         let json = serde_json::to_string(&preferences).map_err(|_| "无法整理设置")?;
-        let tx = conn.transaction().map_err(|_| "无法保存本机设置")?;
         tx.execute(
             "INSERT INTO app_settings (key, value) VALUES ('preferences', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
         )
         .map_err(|_| "无法保存本机设置")?;
+        before_commit(&outcome)?;
         tx.commit().map_err(|_| "无法完成本机设置保存")?;
-        Ok(preferences)
+        Ok((preferences, outcome))
+    }
+
+    /// Read the opt-in on the caller's connection, so a team write checks it inside its own
+    /// transaction. Settings that cannot be read count as an error, never as permission.
+    pub fn agent_teams_enabled(conn: &Connection) -> Result<bool, String> {
+        conn.prepare_cached(
+            "SELECT COALESCE(json_extract(value, '$.agent_teams_enabled'), 0)
+             FROM app_settings WHERE key = 'preferences'",
+        )
+        .and_then(|mut stmt| stmt.query_row([], |row| row.get(0)).optional())
+        .map(|enabled| enabled.unwrap_or(false))
+        .map_err(|_| "无法读取本机设置".into())
     }
 }
 
@@ -1875,6 +1907,52 @@ mod tests {
     }
     use super::*;
     use cliora_core::domain::{CliId, Theme};
+
+    #[test]
+    fn agent_teams_stay_off_in_new_and_existing_databases() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("teams.db");
+        let read = |db: &Database| {
+            let direct = db.with_connection(|conn| Database::agent_teams_enabled(conn)).unwrap();
+            assert_eq!(direct, db.preferences().unwrap().agent_teams_enabled);
+            direct
+        };
+        let version = |db: &Database| {
+            db.with_connection(|conn| {
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap()
+        };
+        let db = Database::open(&path).unwrap();
+        assert!(!read(&db));
+        // A database of the previous release: a running team and settings without the field.
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                r#"INSERT INTO app_settings (key, value) VALUES
+                     ('preferences', '{"schema_version":1,"managed_tools":["codex"],"theme":"dark"}');
+                   INSERT INTO agent_teams (id, name, created_at, updated_at) VALUES ('t', 'Team', 1, 1);"#,
+            )
+            .map_err(|error| error.to_string())
+        })
+        .unwrap();
+        let before = version(&db);
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert!(!read(&db));
+        assert_eq!((version(&db), before), (48, 48));
+        db.update_preferences(|p| p.agent_teams_enabled = true).unwrap();
+        assert!(read(&db));
+        // Neither a failed change nor a failed last step may save anything.
+        let off = |_: &Connection, p: &mut Preferences| {
+            p.agent_teams_enabled = false;
+            Ok(())
+        };
+        assert!(db.change_preferences(off, |()| Err("stop".into())).is_err());
+        assert!(read(&db));
+        drop(db);
+        assert!(read(&Database::open(&path).unwrap()));
+    }
 
     #[test]
     fn portable_tool_icons_survive_restart_theme_management_and_reset() {

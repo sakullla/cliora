@@ -330,18 +330,18 @@ impl VerificationGate {
         match self {
             Self::Command { command, timeout_secs, .. } => {
                 if command.trim().is_empty() {
-                    return Err("验证门禁命令不能为空".into());
+                    return Err("验证命令不能为空".into());
                 }
                 if let Some(secs) = timeout_secs {
                     if *secs == 0 || *secs > super::scheduler::MAX_GATE_TIMEOUT_SECS {
-                        return Err("验证门禁超时需在 1 至 300 秒之间".into());
+                        return Err("验证超时需在 1 至 300 秒之间".into());
                     }
                 }
                 Ok(())
             }
             Self::Reviewer { reviewer_member_id, .. } => {
                 if reviewer_member_id.trim().is_empty() {
-                    return Err("Reviewer 验证门禁必须指定复核成员 ID".into());
+                    return Err("请指定负责复核的成员".into());
                 }
                 Ok(())
             }
@@ -425,7 +425,7 @@ pub fn validate_dag_edges(
             return Err(format!("任务依赖不能形成自环：{task_id} -> {dep_id}"));
         }
         if !valid_task_ids.contains(task_id) {
-            return Err(format!("依赖边引用了不存在的任务：{task_id}"));
+            return Err(format!("任务关系引用了不存在的任务：{task_id}"));
         }
         if !valid_task_ids.contains(dep_id) {
             return Err(format!("前置依赖任务不存在或不属于当前团队：{dep_id}"));
@@ -493,7 +493,7 @@ pub fn resolve_task_readiness(current: TaskStatus, dep_statuses: &[TaskStatus]) 
 /// Validate and normalize declared `owned_paths` entries for a task.
 pub fn sanitize_owned_paths(raw_paths: &[String]) -> Result<Vec<String>, String> {
     if raw_paths.len() > MAX_OWNED_PATHS {
-        return Err(format!("单个任务最多声明 {MAX_OWNED_PATHS} 条 ownedPaths"));
+        return Err(format!("单个任务最多声明 {MAX_OWNED_PATHS} 条负责路径"));
     }
     let mut normalized = Vec::new();
     let mut total = 0;
@@ -506,7 +506,7 @@ pub fn sanitize_owned_paths(raw_paths: &[String]) -> Result<Vec<String>, String>
         if !normalized.contains(&clean) {
             total += clean.len();
             if total > MAX_SCOPE_BYTES {
-                return Err("单个任务的 ownedPaths 总长度不能超过 64 KiB".into());
+                return Err("单个任务的负责路径总长度不能超过 64 KiB".into());
             }
             normalized.push(clean);
         }
@@ -519,7 +519,7 @@ pub fn sanitize_owned_paths(raw_paths: &[String]) -> Result<Vec<String>, String>
 pub fn normalize_scope_path(raw: &str) -> Result<String, String> {
     let replaced = raw.trim().replace('\\', "/");
     if replaced.len() > MAX_PATH_BYTES || replaced.starts_with('/') || replaced.contains(['\0', '\n', '\r']) {
-        return Err("ownedPaths 必须是单行相对路径，每条不超过 4 KiB".into());
+        return Err("负责路径必须是单行相对路径，每条不超过 4 KiB".into());
     }
     let mut segments: Vec<&str> = Vec::new();
     for part in replaced.split('/') {
@@ -528,10 +528,10 @@ pub fn normalize_scope_path(raw: &str) -> Result<String, String> {
             continue;
         }
         if seg == ".." {
-            return Err(format!("ownedPaths 不允许包含上级目录穿越：{raw}"));
+            return Err(format!("负责路径不能包含上级目录（..）：{raw}"));
         }
         if segments.is_empty() && matches!(seg.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..]) {
-            return Err("ownedPaths 不能包含盘符".into());
+            return Err("负责路径不能包含盘符".into());
         }
         segments.push(seg);
     }
@@ -745,7 +745,7 @@ pub fn detect_lease_conflicts(
                     worktree_root: lease.worktree_root.clone(),
                     existing_pattern: lease.path_pattern.clone(),
                     requested_pattern: requested.clone(),
-                    suggestion: "同目录写路径存在重叠：请为并发成员分配独立 git_worktree，或为相关任务添加前置依赖边".into(),
+                    suggestion: "同一目录中的负责路径有重叠：请为同时工作的成员使用独立工作树，或为相关任务添加前置任务".into(),
                 });
             }
         }

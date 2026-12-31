@@ -58,7 +58,7 @@ pub(super) fn validate_config(config: &serde_json::Value) -> Result<(), String> 
         .get(LEAD_ONLY_PLANNING)
         .is_some_and(|value| !value.is_boolean())
     {
-        return Err("leadOnlyPlanning 必须为布尔值".into());
+        return Err("“仅负责人规划”设置必须为开或关".into());
     }
     if let Some(value) = config.get(TOTAL_WAKES).filter(|v| !v.is_null()) {
         if !matches!(value.as_u64(), Some(n) if n > 0 && n <= u32::MAX.into()) {
@@ -152,6 +152,9 @@ pub(super) fn reserve_tx(
     member_id: &str,
     task_id: Option<&str>,
 ) -> Result<bool, String> {
+    if !Database::agent_teams_enabled(tx)? {
+        return Ok(false);
+    }
     if let Some(limit) = team.max_total_wakes() {
         if team.auto_wake_count + pending_tx(tx, &team.id)? >= limit {
             return Ok(false);

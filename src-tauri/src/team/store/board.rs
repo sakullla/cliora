@@ -46,7 +46,7 @@ pub struct LeaseWarning {
     pub requested_pattern: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskReference {
     pub id: String,
@@ -61,7 +61,7 @@ pub struct TaskChoices {
     pub has_more: bool,
 }
 
-type Counts = Vec<(TaskStatus, usize)>;
+pub(super) type Counts = Vec<(TaskStatus, usize)>;
 
 fn read_counts(
     stmt: &mut rusqlite::Statement<'_>,
@@ -119,7 +119,7 @@ pub(super) fn metrics(
     Ok((metrics, counts))
 }
 
-fn read_references(
+pub(super) fn read_references(
     stmt: &mut rusqlite::Statement<'_>,
     params: impl rusqlite::Params,
 ) -> Result<Vec<TaskReference>, String> {
@@ -274,7 +274,7 @@ fn task_page(
     Ok(())
 }
 
-fn references(
+pub(super) fn references(
     conn: &Connection,
     team_id: &str,
     ids: &HashSet<String>,

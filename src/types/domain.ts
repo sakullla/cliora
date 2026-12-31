@@ -11,6 +11,8 @@ export type Preferences = {
   tool_icons?: Record<string, string>;
   language?: 'zh' | 'en';
   remote_ssh_enabled: boolean;
+  /** Agent teams are opt-in. Absent in older stubs and means off. */
+  agent_teams_enabled?: boolean;
   /** Absent in older stubs and browser defaults; read through notificationPreferences(). */
   notifications?: NotificationPreferences;
   /** Keep the system from idle sleep while an ACP turn generates (ADR-8). Absent means on. */
@@ -52,7 +54,7 @@ export const CLI_NAMES: Record<CliId, string> = {
 
 export function browserBootstrap(): Bootstrap {
   return {
-    preferences: { schema_version: 1, managed_tools: [...CLI_IDS], theme: 'system', tool_icons: {}, remote_ssh_enabled: false, notifications: DEFAULT_NOTIFICATION_PREFERENCES, keep_awake_while_generating: true, onboarding_completed: true },
+    preferences: { schema_version: 1, managed_tools: [...CLI_IDS], theme: 'system', tool_icons: {}, remote_ssh_enabled: false, agent_teams_enabled: false, notifications: DEFAULT_NOTIFICATION_PREFERENCES, keep_awake_while_generating: true, onboarding_completed: true },
     tools: CLI_IDS.map((id) => ({
       id,
       name: CLI_NAMES[id],

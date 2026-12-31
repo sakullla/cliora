@@ -184,6 +184,9 @@ pub struct Preferences {
     /// Remote SSH management is opt-in. Existing databases and browser mode
     /// must remain local-only until the user enables this preference.
     pub remote_ssh_enabled: bool,
+    /// Agent teams start several sessions on their own and use quota quickly.
+    /// They stay off, in old and new databases alike, until the user opts in.
+    pub agent_teams_enabled: bool,
     /// Out-of-window notifications, badge and tray policy. Defaults keep the
     /// feature on for waiting turns and failures.
     pub notifications: NotificationPreferences,
@@ -210,6 +213,8 @@ struct PreferencesWire {
     language: Option<String>,
     #[serde(default)]
     remote_ssh_enabled: bool,
+    #[serde(default)]
+    agent_teams_enabled: bool,
     #[serde(default)]
     notifications: NotificationPreferences,
     #[serde(default = "default_true")]
@@ -240,6 +245,7 @@ impl From<PreferencesWire> for Preferences {
                 .language
                 .filter(|value| matches!(value.as_str(), "zh" | "en")),
             remote_ssh_enabled: wire.remote_ssh_enabled,
+            agent_teams_enabled: wire.agent_teams_enabled,
             notifications: wire.notifications,
             keep_awake_while_generating: wire.keep_awake_while_generating,
             onboarding_completed: wire.onboarding_completed,
@@ -263,6 +269,7 @@ impl From<Preferences> for PreferencesWire {
             tool_icons: preferences.tool_icons,
             language: preferences.language,
             remote_ssh_enabled: preferences.remote_ssh_enabled,
+            agent_teams_enabled: preferences.agent_teams_enabled,
             notifications: preferences.notifications,
             keep_awake_while_generating: preferences.keep_awake_while_generating,
             onboarding_completed: preferences.onboarding_completed,
@@ -279,6 +286,7 @@ impl Default for Preferences {
             tool_icons: BTreeMap::new(),
             language: None,
             remote_ssh_enabled: false,
+            agent_teams_enabled: false,
             notifications: NotificationPreferences::default(),
             keep_awake_while_generating: true,
             onboarding_completed: false,
@@ -413,6 +421,18 @@ pub fn valid_tool_icons(icons: &BTreeMap<String, String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_teams_are_off_until_the_user_opts_in() {
+        assert!(!Preferences::default().agent_teams_enabled);
+        let old = r#"{"schema_version":1,"managed_tools":["codex"],"theme":"dark","remote_ssh_enabled":true}"#;
+        let mut preferences: Preferences = serde_json::from_str(old).unwrap();
+        assert!(!preferences.agent_teams_enabled && preferences.remote_ssh_enabled);
+        preferences.agent_teams_enabled = true;
+        let json = serde_json::to_string(&preferences).unwrap();
+        assert!(json.contains(r#""agent_teams_enabled":true"#));
+        assert_eq!(serde_json::from_str::<Preferences>(&json).unwrap(), preferences);
+    }
 
     #[test]
     fn preferences_icons_managed_tools_and_notification_policy_contract() {

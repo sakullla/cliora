@@ -177,7 +177,7 @@ pub fn run_command_gate(
                 exit_code: None,
                 timed_out: false,
                 diagnostic: redact_gate_output(
-                    &format!("无法启动验证门禁命令 `{command}`：{error}"),
+                    &format!("无法启动验证命令 `{command}`：{error}"),
                     extra_redactions,
                 ),
             };
@@ -240,10 +240,10 @@ pub fn run_command_gate(
 
     let mut raw_diag = String::new();
     if timed_out {
-        raw_diag.push_str(&format!("验证门禁命令超时（>{}s），已终止进程组。\n", timeout.as_secs()));
+        raw_diag.push_str(&format!("验证命令超时（>{}s），已终止进程组。\n", timeout.as_secs()));
     } else if !passed {
         raw_diag.push_str(&format!(
-            "验证门禁命令退出码：{}\n",
+            "验证命令退出码：{}\n",
             exit_code
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "terminated".to_owned())
@@ -392,7 +392,7 @@ pub fn handle_complete_task(
                     db,
                     &task,
                     None,
-                    Some("Reviewer 验证门禁已通过"),
+                    Some("复核已通过"),
                 )?;
                 let dispatched =
                     try_auto_dispatch_ready_tasks(db, transport, team_id)?;
@@ -412,7 +412,7 @@ pub fn handle_complete_task(
             "reject" | "rejected" | "fail" | "failed" => {
                 let diag = reviewer_notes
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Reviewer 未通过验证，请按验收标准修复");
+                    .unwrap_or("复核未通过，请按验收标准修复");
                 handle_gate_rejection(db, transport, team_id, &task, diag)
             }
             other => Err(format!("无效的 reviewerDecision：{other}（仅支持 approve 或 reject）")),
@@ -455,7 +455,7 @@ pub fn handle_complete_task(
                         db,
                         &verifying_task,
                         Some(result_summary),
-                        Some("命令验证门禁已通过"),
+                        Some("验证命令已通过"),
                     )?;
                     let dispatched =
                         try_auto_dispatch_ready_tasks(db, transport, team_id)?;
@@ -484,7 +484,7 @@ pub fn handle_complete_task(
                 let reviewer = store::get_member(db, reviewer_member_id)?;
                 if reviewer.team_id != team_id {
                     return Err(format!(
-                        "Reviewer 成员不存在于当前团队：{reviewer_member_id}"
+                        "复核成员不存在于当前团队：{reviewer_member_id}"
                     ));
                 }
                 let verifying_task =
@@ -578,7 +578,7 @@ pub fn approve_task_gate_human(
     note: Option<&str>,
     expected: GateAttempt,
 ) -> Result<CompleteTaskResult, String> {
-    let reason = note.unwrap_or("人工放行验证门禁");
+    let reason = note.unwrap_or("人工放行验证");
     let task = store::get_task(db, task_id)?;
     if task.started_at != Some(expected.started_at) || task.gate_retries != expected.gate_retries
         || task.status != expected.status

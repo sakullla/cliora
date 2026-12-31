@@ -246,6 +246,11 @@ impl TokenRegistry {
         map.retain(|_, grant| grant.team_id != team_id);
     }
 
+    pub(super) fn has_team(&self, team_id: &str) -> bool {
+        let map = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().any(|grant| grant.team_id == team_id)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.grants.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
@@ -347,9 +352,14 @@ impl TeamIpcServer {
     }
 
     pub fn stop(&self) {
+        let _ = self.try_stop();
+    }
+
+    pub(super) fn try_stop(&self) -> Result<(), String> {
         if self.stopped.swap(true, Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
+        let mut finished = true;
         // On Windows, `ConnectNamedPipe` blocks synchronously; a local probe wakes
         // the accept loop immediately instead of stalling for `STOP_TIMEOUT` and leaking.
         platform::wake_listener(&self.address);
@@ -363,11 +373,17 @@ impl TeamIpcServer {
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            if handle.is_finished() {
+            finished = handle.is_finished();
+            if finished {
                 let _ = handle.join();
             }
         }
         platform::remove(&self.address);
+        if finished {
+            Ok(())
+        } else {
+            Err("无法停止团队协调服务，请稍后重试".into())
+        }
     }
 }
 
@@ -501,7 +517,7 @@ pub fn call(
         _ => default_address()?,
     };
     let mut stream = platform::Stream::connect(&resolved)
-        .map_err(|_| "未找到正在运行的 Cliora 团队协调通道；请确认团队处于活跃状态".to_owned())?;
+        .map_err(|_| "团队已暂停：Cliora 未运行或团队协调已停止，请等待用户在桌面端继续".to_owned())?;
     // A command gate is synchronous and can run until its own deadline.
     let timeout = if matches!(operation, TeamIpcOperation::CompleteTask { .. }) {
         Duration::from_secs(super::scheduler::MAX_GATE_TIMEOUT_SECS + 15)

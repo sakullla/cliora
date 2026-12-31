@@ -99,6 +99,11 @@ export type TeamRecord = {
   updatedAt: number;
 };
 
+export type TeamMemberSummary = Pick<TeamMemberRecord, 'id' | 'name' | 'isLead' | 'toolId' | 'sessionId' | 'status'>;
+
+/** `members` is only part of `team_list`. */
+export type TeamListItem = TeamRecord & { members?: TeamMemberSummary[] };
+
 /** Turn-level reports are optional. A missing side differs from reporting zero. */
 export type TeamTokenUsage = {
   /** Positive changes in context occupancy, including after compaction. */
@@ -238,14 +243,75 @@ export type TeamBoardQuery = {
 };
 
 export type TaskReference = Pick<TeamTaskRecord, 'id' | 'title' | 'status'>;
+export type LeaseWarning = { conflictingTaskId: string; existingPattern: string; requestedPattern: string };
 export type TeamBoard = TeamDetail & {
-  leaseWarnings: Record<string, { conflictingTaskId: string; existingPattern: string; requestedPattern: string }>;
+  leaseWarnings: Record<string, LeaseWarning>;
   page: number;
   pageSize: number;
   matching: number;
   references: TaskReference[];
 };
 export type TeamTaskChoices = { tasks: TaskReference[]; hasMore: boolean };
+
+/** One unfinished task without its contract, which `team_get_task` reads. */
+export type TeamTaskRow = Pick<TeamTaskRecord,
+  'id' | 'title' | 'status' | 'priority' | 'assignedMemberId' | 'claimedByMemberId'
+  | 'statusReason' | 'gateRetries' | 'maxRetries' | 'startedAt' | 'updatedAt'
+> & {
+  /** Only a task with a gate can be released by the user. */
+  gateKind: VerificationGate['kind'] | null;
+  reviewerMemberId: string | null;
+  openDependencies: number;
+  /** Set when a ready task cannot start because a running task holds its paths. */
+  conflict: LeaseWarning | null;
+};
+
+export type TeamOverview = {
+  team: TeamRecord;
+  members: TeamMemberRecord[];
+  metrics: TeamMetrics;
+  /** Statuses without a task are absent. */
+  statusCounts: Partial<Record<TaskStatus, number>>;
+  /** What needs the user first, then running work, then what starts next. At most 200. */
+  tasks: TeamTaskRow[];
+  offset: number;
+  /** Unfinished tasks after this page. Continue at `offset + tasks.length`. */
+  remaining: number;
+};
+
+export type TeamGraphNode = Pick<TeamTaskRecord, 'id' | 'title' | 'status' | 'assignedMemberId' | 'claimedByMemberId'> & {
+  /** Direct prerequisites that did not fit into the graph. */
+  hiddenDependencies: number;
+};
+
+export type TeamGraph = {
+  teamId: string;
+  /** At most 500. Unfinished tasks and their direct prerequisites come first. */
+  nodes: TeamGraphNode[];
+  /** `from` has to finish before `to` can start. */
+  edges: Array<{ from: string; to: string }>;
+  totalTasks: number;
+  hiddenTasks: number;
+};
+
+export type TeamTaskView = {
+  task: TeamTaskRecord;
+  dependencies: TaskReference[];
+  /** At most 50 of `dependentCount`. */
+  dependents: TaskReference[];
+  dependentCount: number;
+  activeLeases: TeamLeaseRecord[];
+  conflict: LeaseWarning | null;
+};
+
+export type TeamActivityItem =
+  | { kind: 'message'; at: number; message: TeamMailboxRecord; task: TaskReference | null }
+  | { kind: 'task_started'; at: number; task: TaskReference; memberId: string | null }
+  | { kind: 'task_completed'; at: number; task: TaskReference; memberId: string | null; summary: string };
+
+/** Pass `nextCursor` back unchanged to read older entries. */
+export type TeamActivityCursor = { at: number; kind: TeamActivityItem['kind']; id: string };
+export type TeamActivity = { items: TeamActivityItem[]; nextCursor: TeamActivityCursor | null };
 
 export type CreateTeamMemberInput = {
   id?: string | null;

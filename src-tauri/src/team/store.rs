@@ -166,14 +166,14 @@ pub fn validate_command_gate_cwd(
         }
     }
     if roots.is_empty() {
-        return Err("当前团队未配置有效工作目录，无法校验命令验证门禁工作目录边界".into());
+        return Err("当前团队未配置有效工作目录，无法检查验证命令的工作目录".into());
     }
     if trimmed.is_empty() {
         return Ok(roots[0].clone());
     }
     let candidate = Path::new(trimmed);
     if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(format!("命令验证门禁工作目录不允许包含上级目录穿越（..）：{trimmed}"));
+        return Err(format!("验证命令的工作目录不能包含上级目录（..）：{trimmed}"));
     }
     let resolved = if candidate.is_relative() {
         roots[0].join(candidate)
@@ -184,7 +184,7 @@ pub fn validate_command_gate_cwd(
         Ok(resolved)
     } else {
         Err(format!(
-            "命令验证门禁工作目录（{trimmed}）必须位于团队工作目录或成员工作树内"
+            "验证命令的工作目录（{trimmed}）必须位于团队工作目录或成员工作树内"
         ))
     }
 }
@@ -557,17 +557,17 @@ fn validate_team_limits(
     cost_budget_usd: Option<f64>,
 ) -> Result<(), String> {
     if max_concurrency == 0 || max_concurrency > 32 {
-        return Err("maxConcurrency 必须在 1 至 32 之间".into());
+        return Err("同时工作的成员数必须在 1 至 32 之间".into());
     }
     if max_auto_rounds == 0 || max_auto_rounds > 100 {
-        return Err("maxAutoRounds 必须在 1 至 100 之间".into());
+        return Err("自动轮次上限必须在 1 至 100 之间".into());
     }
     if max_gate_retries > 20 {
-        return Err("maxGateRetries 不能超过 20".into());
+        return Err("验证重试次数不能超过 20".into());
     }
     if let Some(budget) = cost_budget_usd {
         if !budget.is_finite() || budget <= 0.0 {
-            return Err("costBudgetUsd 必须为正的有限数值".into());
+            return Err("费用上限必须为正数".into());
         }
     }
     Ok(())
@@ -598,6 +598,7 @@ pub fn create_team(db: &Database, input: CreateTeamInput) -> Result<TeamDetail, 
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("无法开启创建团队事务：{e}"))?;
+        crate::team::feature::require_conn(&tx)?;
         tx.execute(
             "INSERT INTO agent_teams(
                 id, name, goal, status, project_id, workspace_dir,
@@ -649,7 +650,7 @@ fn insert_member_tx(
         "SELECT EXISTS(SELECT 1 FROM agent_team_members WHERE team_id = ?1 AND is_lead = 1)",
         [team_id], |row| row.get::<_, bool>(0),
     ).map_err(|e| e.to_string())? {
-        return Err("团队已有 Lead，不能重复指定".into());
+        return Err("团队已有负责人，不能重复指定".into());
     }
     let tool_id = member.tool_id.trim();
     if tool_id.is_empty() {
@@ -712,6 +713,7 @@ pub fn add_member(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("无法开启事务：{e}"))?;
+        crate::team::feature::require_conn(&tx)?;
         load_live_team_conn(&tx, team_id)?;
         let id = insert_member_tx(&tx, team_id, &member, now)?;
         tx.execute("UPDATE agent_teams SET updated_at = ?1 WHERE id = ?2", params![now, team_id])
@@ -722,27 +724,30 @@ pub fn add_member(
     get_member(db, &member_id)
 }
 
+#[cfg(test)]
 pub fn list_teams(db: &Database) -> Result<Vec<TeamRecord>, String> {
-    db.with_read_connection(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, name, goal, status, project_id, workspace_dir,
-                        max_concurrency, max_auto_rounds, max_gate_retries, cost_budget_usd,
-                        auto_wake_count, mailbox_count, retry_count, estimated_cost_usd,
-                        pause_reason, config_json, created_at, updated_at
-                 FROM agent_teams
-                 ORDER BY updated_at DESC, created_at DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], map_team_row)
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(|e| e.to_string())??);
-        }
-        Ok(out)
-    })
+    db.with_read_connection(list_teams_conn)
+}
+
+fn list_teams_conn(conn: &Connection) -> Result<Vec<TeamRecord>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, goal, status, project_id, workspace_dir,
+                    max_concurrency, max_auto_rounds, max_gate_retries, cost_budget_usd,
+                    auto_wake_count, mailbox_count, retry_count, estimated_cost_usd,
+                    pause_reason, config_json, created_at, updated_at
+             FROM agent_teams
+             ORDER BY updated_at DESC, created_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], map_team_row)
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())??);
+    }
+    Ok(out)
 }
 
 pub fn get_team(db: &Database, team_id: &str) -> Result<TeamRecord, String> {
@@ -1000,7 +1005,7 @@ fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<TeamTaskReco
             .as_deref()
             .map(serde_json::from_str)
             .transpose()
-            .map_err(|_| "任务验证门禁数据无效")?;
+            .map_err(|_| "任务验证数据无效")?;
         // Older records may predate redaction of reviewer instructions.
         if let Some(VerificationGate::Reviewer { instructions: Some(value), .. }) = &mut verification_gate {
             *value = super::redact_team_text(value);
@@ -1162,6 +1167,7 @@ pub fn update_team_status(
             .map_err(|e| e.to_string())?;
         let team = load_live_team_conn(&tx, team_id)?;
         if status == TeamStatus::Active {
+            crate::team::feature::require_conn(&tx)?;
             if let Some(reason) = team.exhausted_budget() {
                 return Err(reason);
             }
@@ -1198,11 +1204,7 @@ pub fn update_team_status(
             )
             .map_err(|e| e.to_string())?;
         } else if status == TeamStatus::Paused {
-            tx.execute(
-                "UPDATE agent_team_members SET status = 'paused', updated_at = ?1 WHERE team_id = ?2 AND status IN ('idle', 'busy')",
-                params![now, team_id],
-            )
-            .map_err(|e| e.to_string())?;
+            pause_members_tx(&tx, team_id, now)?;
         } else if status == TeamStatus::Active {
             // Reset the per-cycle auto-wake circuit-breaker baseline without
             // mutating the cumulative `auto_wake_count` observability metric.
@@ -1273,6 +1275,33 @@ pub fn update_team_status(
     get_team(db, team_id)
 }
 
+fn pause_members_tx(tx: &Connection, team_id: &str, now: i64) -> Result<(), String> {
+    tx.execute(
+        "UPDATE agent_team_members SET status = 'paused', updated_at = ?1 WHERE team_id = ?2 AND status IN ('idle', 'busy')",
+        params![now, team_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Pause every running team in the transaction that also saves the feature switch.
+pub(super) fn pause_active_teams_tx(tx: &Connection, reason: &str) -> Result<Vec<String>, String> {
+    let now = now_ms();
+    let teams = tx
+        .prepare("SELECT id FROM agent_teams WHERE status = 'active' ORDER BY id")
+        .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>())
+        .map_err(|e| e.to_string())?;
+    for team_id in &teams {
+        tx.execute(
+            "UPDATE agent_teams SET status = 'paused', pause_reason = ?1, updated_at = ?2 WHERE id = ?3",
+            params![reason, now, team_id],
+        )
+        .map_err(|e| format!("无法暂停团队：{e}"))?;
+        pause_members_tx(tx, team_id, now)?;
+    }
+    Ok(teams)
+}
+
 fn paths_differ(a: &str, b: &str) -> bool {
     let pa = std::path::Path::new(a);
     let pb = std::path::Path::new(b);
@@ -1304,6 +1333,7 @@ pub fn bind_member_session(
             return Err("成员不属于指定团队".into());
         }
         if let Some(id) = session_id {
+            crate::team::feature::require_conn(&tx)?;
             let occupied: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_team_members WHERE session_id = ?1 AND id != ?2)",
                 params![id, member_id], |row| row.get(0),
@@ -1511,6 +1541,7 @@ pub(super) fn create_tasks_once(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        crate::team::feature::require_conn(&tx)?;
         let team = load_live_team_conn(&tx, team_id)?;
         // Agent writes, including unnamed CLI requests, must pass the same
         // check before replay or insertion. Desktop writes have no actor.
@@ -1586,7 +1617,7 @@ fn insert_tasks_batch_tx(
         let id = Uuid::new_v4().to_string();
         if let Some(key) = item.client_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             if key_to_id.insert(key.to_owned(), id.clone()).is_some() {
-                return Err(format!("任务批次内存在重复的 clientKey：{key}"));
+                return Err(format!("任务批次内存在重复的任务标识：{key}"));
             }
         }
         valid_task_ids.insert(id.clone());
@@ -1609,7 +1640,7 @@ fn insert_tasks_batch_tx(
             match gate {
                 VerificationGate::Reviewer { reviewer_member_id, .. } => {
                     if !valid_members.contains(reviewer_member_id) {
-                        return Err(format!("Reviewer 成员不存在于当前团队：{reviewer_member_id}"));
+                        return Err(format!("复核成员不存在于当前团队：{reviewer_member_id}"));
                     }
                 }
                 VerificationGate::Command { cwd: Some(raw_cwd), .. } => {
@@ -1723,7 +1754,7 @@ fn insert_tasks_batch_tx(
         let mut insert = tx.prepare_cached(INSERT_DEPENDENCY).map_err(|e| e.to_string())?;
         for (task_id, dep_id) in &proposed_edges {
             insert.execute(params![team_id, task_id, dep_id])
-                .map_err(|e| format!("写入任务依赖边失败：{e}"))?;
+                .map_err(|e| format!("写入任务关系失败：{e}"))?;
         }
     }
 
@@ -1873,7 +1904,7 @@ fn update_task_inner(
                                 .map_err(|e| e.to_string())?;
                             if !reviewer_ok {
                                 return Err(format!(
-                                    "Reviewer 成员不存在于当前团队：{reviewer_member_id}"
+                                    "复核成员不存在于当前团队：{reviewer_member_id}"
                                 ));
                             }
                         }
@@ -2108,6 +2139,7 @@ fn claim_task(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("无法开启原子认领事务：{e}"))?;
+        crate::team::feature::require_conn(&tx)?;
 
         let team = load_team_conn(&tx, team_id)?;
         if team.status != TeamStatus::Active {
@@ -2305,7 +2337,7 @@ pub(super) fn mark_task_verifying(
             .map_err(|e| e.to_string())?;
         let task = current_attempt(&tx, expected)?;
         if task.status != TaskStatus::InProgress {
-            return Err("仅进行中的任务可以进入验证门禁".into());
+            return Err("仅进行中的任务可以进入验证".into());
         }
         tx.execute(
             "UPDATE agent_team_tasks
@@ -2412,11 +2444,11 @@ pub(super) fn record_gate_failure(
                 if task.auto_rounds >= team.max_auto_rounds {
                     "单任务自动修复轮次达到上限，已转人工处理"
                 } else {
-                    "验证门禁重试超过上限，已转人工处理"
+                    "验证重试超过上限，已转人工处理"
                 },
             )
         } else {
-            (TaskStatus::InProgress, "验证门禁未通过，已回传失败诊断等待自修复")
+            (TaskStatus::InProgress, "验证未通过，已回传失败原因等待成员修复")
         };
 
         tx.execute(
@@ -2811,6 +2843,7 @@ fn unlock_downstream_tasks_tx(
 }
 
 pub mod board;
+pub mod views;
 pub(super) mod context;
 mod mailbox;
 #[cfg(test)]

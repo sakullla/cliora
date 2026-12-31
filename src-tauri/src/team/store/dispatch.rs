@@ -33,7 +33,8 @@ pub(in crate::team) fn dispatch_snapshot(
         let mut snapshot = DispatchSnapshot {
             team, members: Vec::new(), board_empty: false, deferred: HashSet::new(), has_ready: false,
         };
-        if snapshot.team.status != TeamStatus::Active {
+        // An active team from an older version stays idle until the user opts in.
+        if snapshot.team.status != TeamStatus::Active || !Database::agent_teams_enabled(conn)? {
             return Ok(snapshot);
         }
         // Task changes only dispatch ready work. The idle path also handles

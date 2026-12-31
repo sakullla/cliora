@@ -29,12 +29,12 @@ pub(in crate::team) fn insert_mailbox_once(
 ) -> Result<(TeamMailboxRecord, bool), String> {
     if p.body.len() > MAX_MAILBOX_BODY_BYTES {
         return Err(format!(
-            "单条 Mailbox 消息体不能超过 {MAX_MAILBOX_BODY_BYTES} 字节（当前 {} 字节）",
+            "单条消息不能超过 {MAX_MAILBOX_BODY_BYTES} 字节（当前 {} 字节）",
             p.body.len()
         ));
     }
     if p.body.trim().is_empty() {
-        return Err("Mailbox 消息正文不能为空".into());
+        return Err("消息正文不能为空".into());
     }
     // A note to oneself is a reminder, never a request for another turn.
     let state = if p.from_member_id.is_some() && p.from_member_id == p.to_member_id {
@@ -97,7 +97,7 @@ pub(in crate::team) fn insert_mailbox_once(
                 now,
             ],
         )
-        .map_err(|e| format!("写入 Mailbox 消息失败：{e}"))?;
+        .map_err(|e| format!("写入消息失败：{e}"))?;
         let recipients = tx.execute(
             "INSERT INTO agent_team_mailbox_receipts (message_id, member_id, state)
              SELECT ?1, id, ?2 FROM agent_team_members

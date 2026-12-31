@@ -7890,6 +7890,25 @@ pub async fn set_remote_ssh_enabled(
     Ok(bootstrap)
 }
 
+/// Turning teams off pauses every running team and stops coordination before the switch is
+/// saved. Any failure leaves the switch on. Member sessions keep running either way.
+#[tauri::command]
+pub async fn set_agent_teams_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<Bootstrap, ApiError> {
+    let handle = app.clone();
+    let bootstrap = blocking(move || {
+        let db = handle.state::<AppState>().database(&handle)?;
+        crate::team::feature::set_enabled(&db, enabled)
+            .map(Bootstrap::new)
+            .map_err(storage_error)
+    })
+    .await?;
+    let _ = app.emit("cliora:agent-teams-changed", enabled);
+    Ok(bootstrap)
+}
+
 /// Switching hosts reads the hosts and their projects each time. A synchronous command runs
 /// on the main thread, where one busy database would freeze the whole window.
 #[tauri::command]
@@ -10657,7 +10676,7 @@ pub struct TeamTaskActionResult {
 }
 
 #[tauri::command]
-pub async fn team_list(app: AppHandle) -> Result<Vec<crate::team::store::TeamRecord>, ApiError> {
+pub async fn team_list(app: AppHandle) -> Result<Vec<crate::team::store::views::TeamListItem>, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         crate::team::list_teams(&db).map_err(native_error)
@@ -10700,6 +10719,59 @@ pub async fn team_task_choices(
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         crate::team::store::board::task_choices(&db, &team_id, &search, page).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_get_overview(
+    app: AppHandle,
+    team_id: String,
+    offset: Option<u32>,
+) -> Result<crate::team::store::views::TeamOverview, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::store::views::overview(&db, &team_id, offset.unwrap_or(0) as usize).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_get_graph(
+    app: AppHandle,
+    team_id: String,
+) -> Result<crate::team::store::views::TeamGraph, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::store::views::graph(&db, &team_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_get_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+) -> Result<crate::team::store::views::TeamTaskView, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::store::views::task(&db, &team_id, &task_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_get_activity(
+    app: AppHandle,
+    team_id: String,
+    member_id: Option<String>,
+    cursor: Option<crate::team::store::views::ActivityCursor>,
+) -> Result<crate::team::store::views::TeamActivity, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::store::views::activity(&db, &team_id, member_id.as_deref(), cursor.as_ref())
+            .map_err(native_error)
     })
     .await
 }

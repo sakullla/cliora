@@ -25,13 +25,21 @@ import type {
   CreateTeamInput,
   CreateTeamMemberInput,
   CreateTeamTaskInput,
+  TeamActivity,
+  TeamActivityCursor,
+  TeamActivityItem,
+  TeamBoard,
   TeamBoardQuery,
   TeamDetail,
+  TeamGraph,
   TeamLimits,
+  TeamListItem,
   TeamMailboxRecord,
   TeamMemberRecord,
+  TeamOverview,
   TeamRecord,
   TeamTaskRecord,
+  TeamTaskView,
   UpdateTeamTaskInput,
 } from '../../src/types/team';
 import type { QuotaAlert } from '../../src/types/usage';
@@ -55,6 +63,8 @@ import type {
 
 export type DesktopFeatureFixtureOptions = {
   onboardingCompleted?: boolean;
+  /** Agent teams are opt-in, so tests that use them have to turn them on. */
+  agentTeamsEnabled?: boolean;
   teams?: TeamDetail[];
   compareGroups?: WorkbenchCompareGroupRecord[];
   legacyMigrated?: boolean;
@@ -259,6 +269,7 @@ export async function installDesktopFeatureStubs(
 ) {
   const seed = {
     onboardingCompleted: options.onboardingCompleted ?? true,
+    agentTeamsEnabled: options.agentTeamsEnabled ?? false,
     teams: options.teams ?? [],
     compareGroups: options.compareGroups ?? [],
     legacyMigrated: options.legacyMigrated ?? false,
@@ -374,6 +385,7 @@ export async function installDesktopFeatureStubs(
     const quotaAlerts: QuotaAlert[] = structuredClone(init.quotaAlerts as QuotaAlert[]);
     let legacyMigrated = init.legacyMigrated;
     let onboardingCompleted = Boolean(init.onboardingCompleted);
+    let agentTeamsEnabled = init.agentTeamsEnabled;
     let idSeq = 1;
     const nextId = (prefix: string) => `${prefix}-${idSeq++}`;
 
@@ -394,6 +406,17 @@ export async function installDesktopFeatureStubs(
         failedTasks: tasks.filter((t) => t.status === 'failed').length,
         activeLeases: detail.activeLeases.filter((l) => l.active).length,
       };
+    };
+
+    // Specs give the warnings of a board directly instead of simulating leases.
+    const leaseWarning = (detail: TeamDetail, taskId: string) =>
+      (detail as TeamDetail & Partial<Pick<TeamBoard, 'leaseWarnings'>>).leaseWarnings?.[taskId] ?? null;
+    /** The base mocks predate the switch. Add it to every reply that carries the preferences. */
+    const withTeamSwitch = (value: unknown) => {
+      const boot = value as { preferences?: Record<string, unknown> } | null | undefined;
+      return boot && typeof boot === 'object' && boot.preferences && 'schema_version' in boot.preferences
+        ? { ...boot, preferences: { ...boot.preferences, agent_teams_enabled: agentTeamsEnabled } }
+        : value;
     };
 
     const teamSessionIds = new Set<string>();
@@ -480,8 +503,127 @@ export async function installDesktopFeatureStubs(
         }
 
         // ---- Agent Team ----
+        case 'set_agent_teams_enabled': {
+          const enabled = Boolean(args.enabled);
+          if (enabled !== agentTeamsEnabled) {
+            for (const { team, members } of teams.values()) {
+              if (team.status !== 'active') continue;
+              team.status = 'paused';
+              team.pauseReason = 'Agent 团队功能已关闭，团队已暂停';
+              for (const member of members) if (member.status === 'idle' || member.status === 'busy') member.status = 'paused';
+            }
+          }
+          agentTeamsEnabled = enabled;
+          const boot = previousInvoke ? await previousInvoke('get_bootstrap', {}) : null;
+          return { handled: true, value: boot ?? {
+            preferences: { schema_version: 1, managed_tools: ['codex', 'claude_code'], theme: 'light', remote_ssh_enabled: false },
+            tools: [],
+          } };
+        }
         case 'team_list':
-          return { handled: true, value: [...teams.values()].map((d) => d.team) };
+          return { handled: true, value: structuredClone([...teams.values()].map((d): TeamListItem => ({
+            ...d.team,
+            members: d.members.map(({ id, name, isLead, toolId, sessionId, status }) => ({ id, name, isLead, toolId, sessionId, status })),
+          }))) };
+        case 'team_get_overview': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          recomputeMetrics(detail);
+          const statusCounts: TeamOverview['statusCounts'] = {};
+          for (const { status } of detail.tasks) statusCounts[status] = (statusCounts[status] ?? 0) + 1;
+          const conflictOf = (task: TeamTaskRecord) => (task.status === 'ready' ? leaseWarning(detail, task.id) : null);
+          const order = ['waiting_human', 'failed', 'paused', 'conflict', 'verifying', 'in_progress', 'ready', 'blocked', 'pending'];
+          const rank = (task: TeamTaskRecord) => order.indexOf(conflictOf(task) ? 'conflict' : task.status);
+          const open = detail.tasks.filter((task) => task.status !== 'completed' && task.status !== 'cancelled')
+            .sort((a, b) => rank(a) - rank(b) || b.priority - a.priority || a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+          const offset = Number(args.offset ?? 0);
+          const tasks = open.slice(offset, offset + 200);
+          const value: TeamOverview = {
+            team: detail.team, members: detail.members, metrics: detail.metrics, statusCounts, offset,
+            remaining: Math.max(0, open.length - offset - tasks.length),
+            tasks: tasks.map((task) => ({
+              id: task.id, title: task.title, status: task.status, priority: task.priority,
+              assignedMemberId: task.assignedMemberId, claimedByMemberId: task.claimedByMemberId,
+              gateKind: task.verificationGate?.kind ?? null,
+              reviewerMemberId: task.verificationGate?.kind === 'reviewer' ? task.verificationGate.reviewerMemberId : null,
+              statusReason: task.statusReason, gateRetries: task.gateRetries, maxRetries: task.maxRetries,
+              startedAt: task.startedAt, updatedAt: task.updatedAt,
+              openDependencies: task.dependsOn.filter((id) => detail.tasks.some((other) => other.id === id && other.status !== 'completed')).length,
+              conflict: conflictOf(task),
+            })),
+          };
+          return { handled: true, value: structuredClone(value) };
+        }
+        case 'team_get_graph': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const finished = (task: TeamTaskRecord) => task.status === 'completed' || task.status === 'cancelled';
+          const open = detail.tasks.filter((task) => !finished(task));
+          const direct = new Set(open.flatMap((task) => task.dependsOn));
+          const done = detail.tasks.filter(finished)
+            .sort((a, b) => Number(direct.has(b.id)) - Number(direct.has(a.id)) || b.updatedAt - a.updatedAt);
+          const shown = [...open, ...done].slice(0, 500);
+          const ids = new Set(shown.map((task) => task.id));
+          const value: TeamGraph = {
+            teamId: detail.team.id,
+            nodes: shown.map((task) => ({
+              id: task.id, title: task.title, status: task.status,
+              assignedMemberId: task.assignedMemberId, claimedByMemberId: task.claimedByMemberId,
+              hiddenDependencies: task.dependsOn.filter((id) => !ids.has(id)).length,
+            })),
+            edges: shown.flatMap((task) => task.dependsOn.filter((id) => ids.has(id)).map((from) => ({ from, to: task.id }))),
+            totalTasks: detail.tasks.length,
+            hiddenTasks: detail.tasks.length - shown.length,
+          };
+          return { handled: true, value };
+        }
+        case 'team_get_task': {
+          const detail = teams.get(String(args.teamId));
+          const task = detail?.tasks.find((item) => item.id === String(args.taskId));
+          if (!detail || !task) throw new Error('任务不存在');
+          const reference = ({ id, title, status }: TeamTaskRecord) => ({ id, title, status });
+          const dependents = detail.tasks.filter((item) => item.dependsOn.includes(task.id));
+          const value: TeamTaskView = {
+            task,
+            dependencies: detail.tasks.filter((item) => task.dependsOn.includes(item.id)).map(reference),
+            dependents: dependents.slice(0, 50).map(reference),
+            dependentCount: dependents.length,
+            activeLeases: detail.activeLeases.filter((lease) => lease.active && lease.taskId === task.id),
+            conflict: ['ready', 'blocked', 'pending'].includes(task.status) ? leaseWarning(detail, task.id) : null,
+          };
+          return { handled: true, value: structuredClone(value) };
+        }
+        case 'team_get_activity': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const memberId = (args.memberId as string | null) ?? null;
+          const cursor = (args.cursor as TeamActivityCursor | null) ?? null;
+          const reference = (id: string | null) => {
+            const task = detail.tasks.find((item) => item.id === id);
+            return task ? { id: task.id, title: task.title, status: task.status } : null;
+          };
+          const items: TeamActivityItem[] = [
+            ...detail.mailbox
+              .filter((message) => !memberId || !message.toMemberId || [message.fromMemberId, message.toMemberId].includes(memberId))
+              .map((message) => ({ kind: 'message' as const, at: message.createdAt, message, task: reference(message.taskId) })),
+            ...detail.tasks.filter((task) => !memberId || task.claimedByMemberId === memberId).flatMap((task): TeamActivityItem[] => [
+              ...(task.startedAt == null ? []
+                : [{ kind: 'task_started' as const, at: task.startedAt, task: reference(task.id)!, memberId: task.claimedByMemberId }]),
+              ...(task.status !== 'completed' || task.completedAt == null ? []
+                : [{ kind: 'task_completed' as const, at: task.completedAt, task: reference(task.id)!, memberId: task.claimedByMemberId, summary: task.resultSummary }]),
+            ]),
+          ];
+          const kinds = ['task_started', 'task_completed', 'message'];
+          const position = (item: TeamActivityItem): TeamActivityCursor =>
+            ({ at: item.at, kind: item.kind, id: item.kind === 'message' ? item.message.id : item.task.id });
+          const newestFirst = (a: TeamActivityCursor, b: TeamActivityCursor) =>
+            b.at - a.at || kinds.indexOf(b.kind) - kinds.indexOf(a.kind) || (a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
+          const older = items.sort((a, b) => newestFirst(position(a), position(b)))
+            .filter((item) => !cursor || newestFirst(cursor, position(item)) < 0);
+          const page = older.slice(0, 40);
+          const value: TeamActivity = { items: page, nextCursor: older.length > page.length ? position(page[page.length - 1]) : null };
+          return { handled: true, value: structuredClone(value) };
+        }
         case 'team_get_board': {
           const detail = teams.get(String(args.teamId));
           if (!detail) throw new Error('团队不存在');
@@ -1331,8 +1473,8 @@ export async function installDesktopFeatureStubs(
           },
       invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
         const res = await handleCommand(cmd, args);
-        if (res.handled) return res.value;
-        if (previousInvoke) return previousInvoke(cmd, args);
+        if (res.handled) return withTeamSwitch(res.value);
+        if (previousInvoke) return withTeamSwitch(await previousInvoke(cmd, args));
         return null;
       },
     };
