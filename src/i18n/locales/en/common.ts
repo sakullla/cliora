@@ -572,4 +572,9 @@ export default {
     conflictWarning: 'Did not overwrite native files for “{{profile}}” (external changes or conflict detected). Opened Tools to review.',
     failed: 'Failed to switch {{tool}} configuration: {{detail}}',
   },
+  quotaAlert: {
+    openQuota: 'View quota',
+    openUsage: 'View usage',
+    dismiss: 'Dismiss quota alert',
+  },
 };

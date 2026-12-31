@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Badge, Button, IconButton } from '../../components/ui';
-import { native, nativeAvailable, onUsageUpdated } from '../../lib/native';
+import { native, nativeAvailable, onQuotaAlert, onUsageUpdated } from '../../lib/native';
 import type { AdapterDescriptor } from '../../types/native';
 import type { QuotaAlert, UsageCache, UsageMetric, UsageQuery, UsageSample } from '../../types/usage';
 import { depletionBeforeReset } from './UsageBurnDown';
@@ -39,12 +39,14 @@ export function QuotaOverview({
   tools = [],
   collapsible = false,
   defaultExpanded = false,
+  expandSignal = 0,
   onSelectTool,
 }: {
   quota?: QuotaOverviewState;
   tools?: AdapterDescriptor[];
   collapsible?: boolean;
   defaultExpanded?: boolean;
+  expandSignal?: number;
   onSelectTool?: (toolId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -53,9 +55,13 @@ export function QuotaOverview({
   const [ownSamples, setOwnSamples] = useState<Record<string, UsageSample[]>>({});
   const [alerts, setAlerts] = useState<QuotaAlert[]>([]);
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() => new Set());
-  const [expanded, setExpanded] = useState(!collapsible || defaultExpanded);
+  const [expanded, setExpanded] = useState(!collapsible || defaultExpanded || expandSignal > 0);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (expandSignal > 0) setExpanded(true);
+  }, [expandSignal]);
 
   const hasQuota = Boolean(quota);
   const quotaReloadRef = useRef(quota?.reload);
@@ -132,6 +138,40 @@ export function QuotaOverview({
       unlisten = null;
     };
   }, [loadStandalone, hasQuota]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onQuotaAlert((alert) => {
+      if (disposed || !mountedRef.current || !alert?.key) return;
+      setAlerts((prev) => {
+        const idx = prev.findIndex((item) => item.key === alert.key);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = alert;
+          return next;
+        }
+        return [alert, ...prev];
+      });
+      if (nativeAvailable) {
+        void native.listQuotaAlerts().then((list) => {
+          if (disposed || !mountedRef.current || !Array.isArray(list)) return;
+          setAlerts(list.some((item) => item.key === alert.key) ? list : [alert, ...list]);
+        }).catch(() => {});
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);

@@ -51,7 +51,7 @@ import type { LibraryMcpSpotlight, LibrarySkillSpotlight } from './features/libr
 import { failedInWorkbench, recentResumePlan, withinSettingsLimit, workbenchSessionId, type WorkbenchFailure } from './features/sessions/workbenchLaunch';
 import sessionStyles from './features/sessions/SessionWorkbench.module.css';
 import { applyStoredLanguage, readStoredLanguage } from './i18n';
-import { acp, mobileRemote, native, nativeAvailable, onMobileRemoteChanged } from './lib/native';
+import { acp, mobileRemote, native, nativeAvailable, onMobileRemoteChanged, onQuotaAlert } from './lib/native';
 import { formatFailure, launchFailureDetail } from './lib/feedback';
 import { formatSkippedProtectedKeysNotice } from './lib/envVars';
 import { confirmAction } from './lib/confirm';
@@ -72,6 +72,7 @@ import type { LibraryTitle, LibraryKind } from './types/library';
 import type { AdapterCatalog, AdapterDescriptor, ApplyComparison } from './types/native';
 import type { RemoteTarget } from './types/remote';
 import type { MobileRemoteStatus } from './types/mobileRemote';
+import type { QuotaAlert } from './types/usage';
 
 type Page = 'home' | 'sessions' | 'connections' | 'library' | 'records';
 
@@ -328,6 +329,11 @@ export default function App() {
   const [librarySectionIntent, setLibrarySectionIntent] = useState<{ section: 'mcp' | 'skill'; token: number } | null>(null);
   const [recordsTabIntent, setRecordsTabIntent] = useState<{ tab: 'sessions' | 'usage'; sessionId?: string; token: number } | null>(null);
   const [trayRepair, setTrayRepair] = useState<TrayRepairTarget | null>(null);
+  const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([]);
+  const dismissedQuotaAlertKeys = useRef<Set<string>>(new Set());
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const hasVisibleToolsRef = useRef(false);
   const [remoteWorkbenchIntent, setRemoteWorkbenchIntent] = useState<RemoteWorkbenchIntent | null>(null);
   const [workbenchFocus, setWorkbenchFocus] = useState<string | null>(null);
   const [workbenchFailure, setWorkbenchFailure] = useState<WorkbenchFailure | null>(null);
@@ -552,9 +558,21 @@ export default function App() {
         openSettingsRef.current({ tab: 'launch', anchor: 'settings-terminal' });
         return;
       }
-      // A home project repair names a local project, so it goes through the guarded move to
-      // the local host; a cancelled move arms nothing.
-      const host = event.payload.page === 'home' && event.payload.projectId ? 'local' : activeHost.current;
+      // A home project repair names a local project, and quota repair targets local quota
+      // overviews; both go through the guarded move to the local host.
+      const isQuotaRepair = event.payload.page === 'connections' && event.payload.resourceView === 'quota';
+      if (isQuotaRepair && loadedRef.current && !hasVisibleToolsRef.current) {
+        void transitionRef.current('records', 'local').then((allowed) => {
+          if (!active || !allowed) return;
+          pageScroll.cancel();
+          setScrollIntent((value) => value + 1);
+          setRecordsTabIntent((prev) => ({ tab: 'usage', token: Math.max(Date.now(), (prev?.token ?? 0) + 1) }));
+        });
+        return;
+      }
+      const host = (event.payload.page === 'home' && event.payload.projectId) || isQuotaRepair
+        ? 'local'
+        : activeHost.current;
       void transitionRef.current(event.payload.page as Page, host).then((allowed) => {
         if (!active || !allowed) return;
         pageScroll.cancel();
@@ -586,6 +604,35 @@ export default function App() {
     }).catch(() => {});
     return () => { active = false; stops.forEach((stop) => stop()); };
   }, [canLeave]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onQuotaAlert((alert) => {
+      if (disposed || !alert?.key) return;
+      if (dismissedQuotaAlertKeys.current.has(alert.key)) return;
+      setQuotaAlerts((prev) => {
+        const idx = prev.findIndex((item) => item.key === alert.key);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = alert;
+          return next;
+        }
+        return [...prev, alert];
+      });
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+  }, []);
 
   // 入站深链走同一条路径：cliora://workspace 先读取清单预览，cliora://review 的接收回执与返回
   // 事件则交给 native 校验并更新内存态注册表，再决定定位会话还是让工作台重读。冷启动链接与运行中
@@ -921,6 +968,7 @@ export default function App() {
 
   const managed: string[] = nativeAvailable ? catalog?.managedIds ?? [] : bootstrap.preferences.managed_tools;
   const visible = (nativeAvailable ? catalog?.registered ?? [] : bootstrap.tools).filter((item) => managed.includes(item.id));
+  hasVisibleToolsRef.current = visible.length > 0;
   const visibleDescriptors = useMemo(() => (catalog?.registered ?? []).filter((item) => catalog?.managedIds.includes(item.id)), [catalog]);
   const selectedTool = visible.some((item) => item.id === tool) ? tool : visible[0]?.id;
   const selectedToolName = visible.find((item) => item.id === selectedTool)?.name ?? selectedTool;
@@ -978,6 +1026,41 @@ export default function App() {
     window.dispatchEvent(new CustomEvent('cliora:open-remote-session-request', { detail: { targetId: remoteTargetId } }));
   }
   newSessionRef.current = canStartSession ? startNewSession : null;
+
+  function dismissQuotaAlert(key: string) {
+    dismissedQuotaAlertKeys.current.add(key);
+    setQuotaAlerts((prev) => prev.filter((item) => item.key !== key));
+  }
+
+  function openQuotaAlertTarget(alert: QuotaAlert) {
+    const openRecordsUsage = () => {
+      void transitionRef.current('records', 'local').then((allowed) => {
+        if (!allowed) return;
+        pageScroll.cancel();
+        setScrollIntent((value) => value + 1);
+        setRecordsTabIntent((prev) => ({ tab: 'usage', token: Math.max(Date.now(), (prev?.token ?? 0) + 1) }));
+      });
+    };
+    if (alert.kind === 'daily_budget' || alert.kind === 'monthly_budget') {
+      openRecordsUsage();
+      return;
+    }
+    const targetToolId = alert.toolId && visible.some((item) => item.id === alert.toolId)
+      ? alert.toolId
+      : selectedTool;
+    if (!targetToolId) {
+      openRecordsUsage();
+      return;
+    }
+    void transitionRef.current('connections', 'local').then((allowed) => {
+      if (!allowed) return;
+      pageScroll.cancel();
+      setScrollIntent((value) => value + 1);
+      setTool(targetToolId);
+      setToolIntent({ resource: 'config', focusQuota: true });
+      setToolOpenSequence((value) => value + 1);
+    });
+  }
 
   // The header CLI switcher, Doctor cross-CLI actions, and palette tool/profile items share one
   // channel. On the tools page only the open sequence moves, so ToolWorkspace's own discard prompt
@@ -1709,6 +1792,38 @@ export default function App() {
       <div className="content-inner">
       {!nativeAvailable && <div className="environment-banner" role="status"><span className="banner-icon"><Icon name="info" size={16} /></span><span>{t('common.shell.previewBanner')}</span></div>}
       {loaded && (error || writeRecoveryFallback) && <div className="error-banner" role="alert"><span className="banner-icon"><Icon name="alert" size={16} /></span><div className="error-copy"><strong>{error?.message ?? t('common.remoteWrite.unknown')}</strong>{error && <span>{error.action}</span>}{writeRecoveryFallback && error && error.message !== t('common.remoteWrite.unknown') && <span>{t('common.remoteWrite.unknown')}</span>}{error?.data_directory && <code>{displayPath(error.data_directory)}</code>}</div>{writeRecoveryFallback && <IconButton size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => requestWriteRecovery(remoteTargetId)} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.open')} />}{error && <button type="button" onClick={() => setError(null)} aria-label={t('common.dismissError')}><Icon name="close" size={14} /></button>}</div>}
+      {loaded && quotaAlerts.map((alert) => {
+        const isBudget = alert.kind === 'daily_budget' || alert.kind === 'monthly_budget';
+        const tone = alert.severity === 'critical' ? 'error' : 'warning';
+        return (
+          <div
+            key={alert.key}
+            className="status-banner"
+            data-tone={tone}
+            data-quota-alert-banner={alert.key}
+            style={{ flex: 'none', marginBottom: page === 'home' || page === 'connections' ? 'var(--space-3)' : undefined }}
+          >
+            <span className="banner-icon">
+              <Icon name={tone === 'error' ? 'alert' : 'info'} size={16} />
+            </span>
+            <p role={tone === 'error' ? 'alert' : 'status'}>
+              <strong>{alert.title}</strong>
+              {alert.detail ? ` · ${alert.detail}` : ''}
+            </p>
+            <Button size="sm" variant="ghost" onClick={() => openQuotaAlertTarget(alert)}>
+              {isBudget ? t('common.quotaAlert.openUsage') : t('common.quotaAlert.openQuota')}
+            </Button>
+            <button
+              type="button"
+              className="status-banner-close"
+              aria-label={t('common.quotaAlert.dismiss')}
+              onClick={() => dismissQuotaAlert(alert.key)}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        );
+      })}
       {((page !== 'sessions' && (loading || !loaded)) || (page === 'connections' && !toolsOwnHeading)) && <PageHeader compact title={title[0]} subtitle={page === 'connections' ? undefined : title[1]} />}
       {loading ? <PageSkeleton /> : !loaded ? loadFailure : <>
         {page === 'home' && <HomePage

@@ -74,6 +74,7 @@ export type WorkspaceOpenIntent = {
   scope?: Scope;
   projectPath?: string;
   openInstall?: boolean;
+  focusQuota?: boolean;
   compareProfileId?: string;
   comparison?: ApplyComparison;
   preserveFeedback?: boolean;
@@ -236,6 +237,16 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   // One installation runs at a time, so installing and updating wait for it on every CLI.
   const installing = !!maintenance?.running;
   const updatingHere = installing && maintenance.tool === toolId && maintenance.host === remoteTargetId;
+  const [quotaFocusSignal, setQuotaFocusSignal] = useState(0);
+  const quotaFocusCounter = useRef(0);
+  const pendingQuotaScroll = useRef(0);
+  const quotaOverviewRef = useRef<HTMLDivElement>(null);
+  const triggerQuotaFocus = useCallback(() => {
+    const nextSignal = quotaFocusCounter.current + 1;
+    quotaFocusCounter.current = nextSignal;
+    pendingQuotaScroll.current = nextSignal;
+    setQuotaFocusSignal(nextSignal);
+  }, []);
   const appliedRepair = useRef(0);
   const appliedOpen = useRef(0);
   const appliedDiscard = useRef(0);
@@ -683,9 +694,33 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     setTimeout(() => { if (alive.current && currentContext.current === targetContext) void openFrame('profile', profile, true); }, 0);
   };
   useEffect(() => {
-    if (!repair || repair.page !== 'connections' || !repair.toolId || appliedRepair.current === repair.sequence) return;
+    if (!repair || repair.page !== 'connections' || appliedRepair.current === repair.sequence) return;
+    const isQuotaRepair = repair.resourceView === 'quota';
+    if (!isQuotaRepair && !repair.toolId) return;
     appliedRepair.current = repair.sequence;
-    void (async () => { if (!await mayLeave()) return; discard(); setTool(repair.toolId!); setScope(repair.scope ?? 'global'); setProjectPath(repair.projectPath ?? ''); setResource(repair.resourceView && repair.resourceView !== 'quota' ? repair.resourceView : 'config'); if (repair.profileId && !isRemote) { const value = await native.getRegisteredToolWorkspace(repair.toolId!, repair.scope ?? 'global', repair.projectPath ?? '', false, true).catch(() => null); const profile = value?.profiles.find(item => item.id === repair.profileId); if (alive.current && profile) setTimeout(() => void openFrame('profile', profile, true), 0); } })();
+    void (async () => {
+      if (!await mayLeave()) return;
+      discard();
+      if (isQuotaRepair) {
+        if (repair.toolId && managedTools.some((item) => item.id === repair.toolId)) {
+          setTool(repair.toolId);
+        }
+        setScope(repair.scope ?? 'global');
+        setProjectPath(repair.projectPath ?? '');
+        setResource('config');
+        triggerQuotaFocus();
+        return;
+      }
+      setTool(repair.toolId!);
+      setScope(repair.scope ?? 'global');
+      setProjectPath(repair.projectPath ?? '');
+      setResource(repair.resourceView && repair.resourceView !== 'quota' ? repair.resourceView : 'config');
+      if (repair.profileId && !isRemote) {
+        const value = await native.getRegisteredToolWorkspace(repair.toolId!, repair.scope ?? 'global', repair.projectPath ?? '', false, true).catch(() => null);
+        const profile = value?.profiles.find(item => item.id === repair.profileId);
+        if (alive.current && profile) setTimeout(() => void openFrame('profile', profile, true), 0);
+      }
+    })();
   }, [repair]);
   async function openPendingComparison() {
     const pending = pendingComparison.current;
@@ -712,16 +747,23 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       discard();
       const nextTool = initialTool ?? toolId;
       const stored = readStoredContexts()[nextTool];
-      const nextScope = openIntent?.scope ?? (stored ? stored.scope ?? 'global' : scope);
-      const nextPath = nextScope === 'global'
+      const rawScope = openIntent?.scope ?? (stored ? stored.scope ?? 'global' : scope);
+      const rawPath = rawScope === 'global'
         ? ''
         : (openIntent?.projectPath ?? (stored ? stored.projectPath ?? '' : projectPath));
-      const nextResource = openIntent?.resource ?? stored?.resource ?? 'config';
+      const nextScope: Scope = openIntent?.focusQuota && rawScope === 'project' && !rawPath ? 'global' : rawScope;
+      const nextPath = nextScope === 'global' ? '' : rawPath;
+      const nextResource = openIntent?.focusQuota
+        ? 'config'
+        : (openIntent?.resource ?? stored?.resource ?? 'config');
       const targetContext = JSON.stringify([nextTool, nextScope, nextPath]);
       if (openIntent?.preserveFeedback) preserveFeedback.current = true;
       setResource(nextResource);
       setScope(nextScope); setProjectPath(nextPath);
       if (initialTool) setTool(initialTool);
+      if (openIntent?.focusQuota) {
+        triggerQuotaFocus();
+      }
       if (openIntent?.openInstall) {
         if (nextTool === toolId && workspace?.probe.tool === nextTool && nextResource === 'config') {
           setInstallOpenRequest({ tool: nextTool, token: ++installOpenToken.current });
@@ -762,6 +804,19 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       setInstallOpenRequest({ tool: targetTool, token: ++installOpenToken.current });
     }
   }, [workspace, context, resource]);
+  useEffect(() => {
+    if (!active || isRemote || resource !== 'config' || !workspace || workspace.probe.tool !== toolId) return;
+    if (!pendingQuotaScroll.current || pendingQuotaScroll.current !== quotaFocusSignal) return;
+    if (!quotaOverviewRef.current) return;
+    const targetSignal = quotaFocusSignal;
+    const raf = requestAnimationFrame(() => {
+      if (pendingQuotaScroll.current !== targetSignal) return;
+      pendingQuotaScroll.current = 0;
+      quotaOverviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [quotaFocusSignal, workspace, toolId, resource, active, isRemote]);
+
   useEffect(() => {
     if (!toolId) return;
     try {
@@ -1340,7 +1395,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         </div>
       </div>}
       {!isRemote && workspace && (
-        <div className={styles.quotaOverviewSlot}>
+        <div ref={quotaOverviewRef} className={styles.quotaOverviewSlot}>
           {workspace.profiles.length > 0 && (
             <div className={styles.speedBar}>
               {batchSpeedId
@@ -1348,7 +1403,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
                 : <Button variant="ghost" size="sm" icon={<Icon name="plug" size={14} />} onClick={() => void runSpeedChecks(null)}>{t('tools.speed.testAll')}</Button>}
             </div>
           )}
-          <QuotaOverview quota={quota} tools={managedTools} collapsible onSelectTool={pick} />
+          <QuotaOverview quota={quota} tools={managedTools} collapsible expandSignal={quotaFocusSignal} onSelectTool={pick} />
         </div>
       )}
       <GuideDialog wide suspended={!active} open={!!frame} title={frame?.title ?? t('tools.workspace.frameFallback')} hint={t(frame?.subject === 'current' ? 'tools.workspace.frameCurrentHint' : 'tools.workspace.frameHint', { tool: descriptor.name, scope: scope === 'global' ? t('tools.apply.global') : projectPath })} onClose={() => void closeFrame()}>{frame && updateBlocks && <div id="tools-editor-waits" className={styles.feedback}><StatusBanner tone="warning">{t(frame.subject === 'current' ? 'tools.workspace.updateBlocksCurrent' : 'tools.workspace.updateBlocksEditor', { headline })}</StatusBanner></div>}{frame && !workspace && <p role="status">{t('tools.workspace.frameLoading')}</p>}{frame && workspace && <Suspense fallback={<SkeletonRows count={3} />}><ConfigurationWorkspaceEditor key={frame.key} toolId={toolId} subject={frame.subject} profile={frame.profile} scope={scope} projectPath={projectPath} remoteTargetId={isRemote ? remoteTargetId : null} workspace={workspace} accounts={accounts} onClose={() => void closeFrame()} onDirtyChange={value => { if (value) epoch.current++; setDirty(value); }} onDraftChange={changed} onStored={stored} onDone={(result, used) => { setFrame(null); setDirty(false); setNotice(result.application ? t('tools.workspace.doneUpdated') : used ? t('tools.workspace.doneSavedUsed') : t('tools.workspace.doneSaved')); void reload(toolId, scope, projectPath, true).then(() => restoreListScroll()); }} /></Suspense>}</GuideDialog>
