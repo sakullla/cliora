@@ -1458,6 +1458,18 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             conversations.unshift(forked);
             return forked;
           }
+          if (command === 'acp_side_question') {
+            const question = String(args.question ?? '').trim();
+            return {
+              supported: true,
+              question,
+              answer: `Side answer: ${question}`,
+              thought: null,
+              truncated: false,
+              latencyMs: 40,
+              notice: null,
+            };
+          }
           if (command === 'acp_set_auto_approve') {
             state.autoApproveChanges.push([args.sessionId, Boolean(args.enabled)]);
             const snapshot = find(args.sessionId) as any;

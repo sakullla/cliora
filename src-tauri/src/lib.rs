@@ -184,6 +184,16 @@ pub fn run() {
             acp::install(app.handle().clone());
             team::install(app.handle().clone());
             {
+                // Startup recovery moves leftover in_progress/verifying team tasks to
+                // paused and releases stale leases without eagerly starting the IPC server.
+                let team_handle = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Some(db) = commands::app_database(&team_handle) {
+                        let _ = team::recover_on_startup(&db);
+                    }
+                });
+            }
+            {
                 // A local conversation's waiting prompts are kept with its restore record.
                 let handle = app.handle().clone();
                 acp::queue::install_sink(Box::new(move |id, state| {
@@ -774,7 +784,60 @@ pub fn run() {
             commands::mobile_remote_test_notify_channel,
             commands::mobile_remote_list_audit,
             commands::mobile_remote_reclaim_pty_width,
-            commands::mobile_remote_list_pty_grids
+            commands::mobile_remote_list_pty_grids,
+            commands::set_onboarding_completed,
+            commands::team_list,
+            commands::team_get_detail,
+            commands::team_create,
+            commands::team_add_member,
+            commands::team_launch_member,
+            commands::team_bind_member_session,
+            commands::team_stop_member,
+            commands::team_pause,
+            commands::team_resume,
+            commands::team_disband,
+            commands::team_complete,
+            commands::team_create_tasks,
+            commands::team_update_task,
+            commands::team_claim_task,
+            commands::team_complete_task,
+            commands::team_approve_task_gate,
+            commands::team_retry_task,
+            commands::team_reassign_task,
+            commands::team_skip_task,
+            commands::team_send_message,
+            commands::team_list_mailbox,
+            commands::team_read_inbox,
+            commands::team_check_lease_conflicts,
+            commands::team_record_member_usage,
+            commands::list_workbench_compare_groups,
+            commands::save_workbench_compare_group,
+            commands::delete_workbench_compare_group,
+            commands::list_workbench_session_meta,
+            commands::upsert_workbench_session_meta,
+            commands::delete_workbench_session_meta,
+            commands::migrate_workbench_meta_from_legacy,
+            commands::acp_side_question,
+            commands::batch_check_registered_connections,
+            commands::cancel_batch_connection_check,
+            commands::run_doctor,
+            commands::scan_installed_tools_fast,
+            commands::probe_mcp_server,
+            commands::inspect_github_skills,
+            commands::preview_github_skill,
+            commands::import_github_skill,
+            commands::search_public_skill_index,
+            commands::check_skill_updates,
+            commands::check_all_skill_updates,
+            commands::apply_skill_update,
+            commands::list_quota_alerts,
+            commands::start_history_fts_backfill,
+            commands::get_history_fts_backfill_progress,
+            commands::cancel_history_fts_backfill,
+            commands::export_history_sessions_batch,
+            commands::preview_ssh_config_import,
+            commands::import_ssh_config_hosts,
+            commands::probe_remote_target_health
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Cliora")

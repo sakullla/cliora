@@ -1298,3 +1298,14 @@ export type AcpRegistryFetchResult = {
   cachedAt: number | null;
   warnings: string[];
 };
+
+/** Result of a read-only `/btw` side question against an active ACP session (R3). */
+export type AcpSideQuestionResult = {
+  supported: boolean;
+  question: string;
+  answer: string;
+  thought?: string | null;
+  truncated: boolean;
+  latencyMs: number;
+  notice?: string | null;
+};

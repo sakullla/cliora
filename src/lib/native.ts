@@ -14,19 +14,21 @@ import type { AccountCapability, AccountImpact, AccountReapplyRequest, AuthAccou
 import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequest, PluginSnapshot, PluginResult, PluginContents, PluginFile } from '../types/resources';
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
-import type { AcpDependencyChangedEvent, AcpDependencyProbe, AdapterCatalog, ApplyComparison, ApplyOutcome, CliMaintenanceAction, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
+import type { AcpDependencyChangedEvent, AcpDependencyProbe, AdapterCatalog, ApplyComparison, ApplyOutcome, BatchConnectionCheckResult, CliMaintenanceAction, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, DoctorReport, InstalledToolScanItem, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { CompanionTerminalSnapshot, GitRootInfo, InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCleanupReport, WorktreeCleanupTarget, WorktreeCopyFiles, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpCustomAgent, AcpCustomAgentSummary, AcpDraftAttachment, AcpPermissionProfile, AcpPermissionRule, AcpProtocolPreference, AcpRegistryEntry, AcpRegistryFetchResult, AcpRegistrySource, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSubagentHistory, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, CustomAgentHandshakeResult, CustomAgentLaunchOptions, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot, GitHunkActionResult } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpCustomAgent, AcpCustomAgentSummary, AcpDraftAttachment, AcpPermissionProfile, AcpPermissionRule, AcpProtocolPreference, AcpRegistryEntry, AcpRegistryFetchResult, AcpRegistrySource, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSideQuestionResult, AcpSubagentHistory, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, CustomAgentHandshakeResult, CustomAgentLaunchOptions, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot, GitHunkActionResult } from '../types/acp';
 import type { AcpCatalogSelector, AcpConfigCatalog } from '../features/sessions/acp/acpConfigCatalog';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
-import type { McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
-import type { HistoryDetail, HistoryFilter, HistoryPrice, HistorySearchPreview, HistorySession, RemoteHistorySnapshot, ScanStatus, UsageReport } from '../types/history';
+import type { GitHubSkillDiscovery, McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpProbeResult, McpProbeTarget, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, PublicSkillSearchResult, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, SkillUpdateCheck, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
+import type { BatchExportResult, FtsBackfillProgress, HistoryDetail, HistoryFilter, HistoryPrice, HistorySearchPreview, HistorySession, RemoteHistorySnapshot, ScanStatus, UsageReport } from '../types/history';
 import { markOnboardingLaunched } from './onboarding';
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
-import type { QueryConfig, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
-import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt } from '../types/remote';
+import type { QueryConfig, QuotaAlert, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
+import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt, SshConfigImportPreview, SshConfigImportResult, SshConfigImportSelection } from '../types/remote';
+import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, SendMessageResult, TeamCreateTasksResult, TeamDetail, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamTaskInput } from '../types/team';
+import type { WorkbenchCompareGroupRecord, WorkbenchLegacyMetaMigration, WorkbenchMetaMigrationResult, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../types/workbenchMeta';
 import type { AcpWorktreeChangedEvent, DevicePermission, IssuedPairingTicket, MobileRemoteChangedEvent, MobileRemoteConfigUpdate, MobileDiagnosticStage, MobileRemoteDiagnosis, MobileRemoteStatus, NotifyChannelDraft, NotifyChannelRecord, NotifyDeliveryResult, PairedDeviceRecord, PtyGridState, RemoteAuditEntry } from '../types/mobileRemote';
 import type { GitCommitDraft, GitCommitRequest, GitCommitResult, GitCreatePrRequest, GitCreatePrResult, GitDeliveryStatus, GitMergeWorktreeRequest, GitMergeWorktreeResult, GitPushRequest, GitPushResult } from '../types/gitDelivery';
 import type { WorkspaceFileContent, WorkspaceTreeListing } from '../types/workspaceFiles';
@@ -48,6 +50,9 @@ export const SESSION_GRID_EVENT = 'cliora:session-grid';
 export const ACP_WORKTREE_CHANGED_EVENT = 'cliora:acp-worktree-changed';
 export const ACP_DEPENDENCY_CHANGED_EVENT = 'cliora:acp-dependency-changed';
 export const MOBILE_REMOTE_CHANGED_EVENT = 'cliora:mobile-remote-changed';
+export const TEAM_UPDATED_EVENT = 'cliora:team-updated';
+export const TEAM_MAILBOX_EVENT = 'cliora:team-mailbox';
+export const USAGE_UPDATED_EVENT = 'cliora:usage-updated';
 function notifyLaunchSettings(settings: LaunchSettings) {
   window.dispatchEvent(new CustomEvent<LaunchSettings>(LAUNCH_SETTINGS_EVENT, { detail: settings }));
 }
@@ -117,8 +122,17 @@ const draftKey = (sessionId: string) => `draft:${sessionId}`;
 /** One folder's record never waits for another's; `directoryReceipts.ts` merges a late list by version. */
 const receiptKey = (id: string) => `directory-receipt:${id}`;
 
-/** Failures that say the host could not be reached or refused the login, not that one operation went wrong. */
-const hostUnreachable = new Set(['connect', 'authentication', 'host_key']);
+/** Failures that say the host could not be reached or refused the login, not that one operation went wrong.
+ * Includes both legacy reasons and T4 normalized probe stages (`auth_failed`, `timeout`, `unreachable`),
+ * while intentionally excluding `remote_path` so path-only issues do not mark a reachable host offline. */
+const hostUnreachable = new Set([
+  'connect',
+  'authentication',
+  'host_key',
+  'auth_failed',
+  'timeout',
+  'unreachable',
+]);
 /**
  * What this run already learned about each host. Results come from operations the user started; nothing
  * is probed to fill the map, and a host without an entry has not been checked.
@@ -1061,6 +1075,74 @@ export const native = {
   saveMemory: (request: MemorySave) => command<MemoryDocument>('save_memory', { request }),
   deleteMemory: (request: MemoryDelete) => command<void>('delete_memory', { request }),
   setMemoryEnabled: (request: MemoryEnable) => command<MemoryList>('set_memory_enabled', { request }),
+  /** Persist first-run onboarding completion/dismissal flag in SQLite preferences (R5). */
+  setOnboardingCompleted: (completed: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_onboarding_completed', { completed })),
+  /** Non-billing batch connectivity speed check across saved profiles for one CLI (R4). */
+  batchCheckRegisteredConnections: (toolId: string, profileIds: string[] | null = null, batchId: string | null = null) =>
+    command<BatchConnectionCheckResult[]>('batch_check_registered_connections', { toolId, profileIds, batchId }),
+  cancelBatchConnectionCheck: (batchId: string) =>
+    command<void>('cancel_batch_connection_check', { batchId }),
+  /** Read-only cross-CLI or single-CLI environment Doctor diagnostics (R5). */
+  runDoctor: (toolId: string | null = null, projectPath: string | null = null) =>
+    command<DoctorReport>('run_doctor', { toolId, projectPath }),
+  /** Fast non-intrusive installed CLI & capability scan for onboarding and settings (R5). */
+  scanInstalledToolsFast: (probeVersions = true) =>
+    command<InstalledToolScanItem[]>('scan_installed_tools_fast', { probeVersions }),
+  /** On-demand runtime MCP liveness & tools probe (10s timeout, process-group isolated) (R6). */
+  probeMcpServer: (target: McpProbeTarget) =>
+    command<McpProbeResult>('probe_mcp_server', { target }),
+  /** Remote Skill discovery, GitHub import, public directory search, and upstream updates (R7). */
+  inspectGithubSkills: (source: string) =>
+    command<GitHubSkillDiscovery>('inspect_github_skills', { source }),
+  previewGithubSkill: (source: string, subpath: string | null = null, sourceKind: string | null = null) =>
+    command<SkillImportPreview>('preview_github_skill', { source, subpath, sourceKind }),
+  importGithubSkill: (
+    source: string,
+    subpath: string | null = null,
+    sourceKind: string | null = null,
+    expectedNew: string | null = null,
+    expectedExisting: string | null = null,
+  ) =>
+    command<SkillPackage>('import_github_skill', {
+      source,
+      subpath,
+      sourceKind,
+      expectedNew,
+      expectedExisting,
+    }),
+  searchPublicSkillIndex: (query: string, indexUrl: string | null = null) =>
+    command<PublicSkillSearchResult>('search_public_skill_index', { query, indexUrl }),
+  checkSkillUpdates: (packageId: string) =>
+    command<SkillUpdateCheck>('check_skill_updates', { packageId }),
+  checkAllSkillUpdates: () =>
+    command<SkillUpdateCheck[]>('check_all_skill_updates'),
+  applySkillUpdate: (packageId: string, expectedNew: string, expectedExisting: string) =>
+    command<SkillPackage>('apply_skill_update', { packageId, expectedNew, expectedExisting }),
+  /** Evaluate current deduplicated quota & budget alerts across all configured queries (R8). */
+  listQuotaAlerts: () => command<QuotaAlert[]>('list_quota_alerts'),
+  /** History FTS5 incremental backfill control & multi-session batch export (R11). */
+  startHistoryFtsBackfill: () => command<FtsBackfillProgress>('start_history_fts_backfill'),
+  getHistoryFtsBackfillProgress: () => command<FtsBackfillProgress>('get_history_fts_backfill_progress'),
+  cancelHistoryFtsBackfill: () => command<void>('cancel_history_fts_backfill'),
+  exportHistorySessionsBatch: (ids: string[], format: 'markdown' | 'json', destination: string) =>
+    command<BatchExportResult>('export_history_sessions_batch', { ids, format, destination }),
+  /** Read-only ~/.ssh/config import preview, batch import, and host RTT health probe (R12). */
+  previewSshConfigImport: (path: string | null = null) =>
+    command<SshConfigImportPreview>('preview_ssh_config_import', { path }),
+  importSshConfigHosts: (selections: SshConfigImportSelection[], path: string | null = null) =>
+    command<SshConfigImportResult>('import_ssh_config_hosts', { path, selections }).then((result) => {
+      if (result.imported.length > 0) void native.listRemoteTargets().catch(() => {});
+      return result;
+    }),
+  probeRemoteTargetHealth: (targetId: string) =>
+    command<RemoteProbe>('probe_remote_target_health', { targetId }).then((probe) => {
+      if (probe.reachable || probe.stage === 'remote_path') {
+        setRemoteHostResult(targetId, 'ok');
+      } else if (hostUnreachable.has(probe.stage)) {
+        setRemoteHostResult(targetId, 'failed');
+      }
+      return probe;
+    }),
 };
 
 /**
@@ -1213,6 +1295,9 @@ export const acp = {
     command<AcpHunkRevertResult>('acp_revert_hunk', { sessionId, scope, path, baseRef, expectedHash, hunk }),
   /** Undo the latest revert when none of its files changed since. */
   undoRevert: (sessionId: string, undoId: string) => command<AcpUndoResult>('acp_undo_revert', { sessionId, undoId }),
+  /** Read-only `/btw` side question against a compact snapshot of the conversation (R3). */
+  sideQuestion: (sessionId: string, question: string) =>
+    command<AcpSideQuestionResult>('acp_side_question', { sessionId, question }),
   /** Fork a session via declared `session/fork` capability and open a new independent conversation (R6).
    *  With `initialPrompt` the new conversation sends it once the fork is resumed (ADR-4); a
    *  failure after the agent forked carries the code `acp_fork_start_failed`. */
@@ -1365,6 +1450,134 @@ export const mobileRemote = {
     command<PtyGridState>('mobile_remote_reclaim_pty_width', { sessionId, cols, rows }),
   listPtyGrids: () => command<PtyGridState[]>('mobile_remote_list_pty_grids'),
 };
+
+/** Autonomous Cross-CLI Agent Team backend orchestration API (R1 / R2). */
+export const agentTeam = {
+  list: () => command<TeamRecord[]>('team_list'),
+  getDetail: (teamId: string) => command<TeamDetail>('team_get_detail', { teamId }),
+  create: (input: CreateTeamInput) => command<TeamDetail>('team_create', { input }),
+  addMember: (teamId: string, member: CreateTeamMemberInput) =>
+    command<TeamMemberRecord>('team_add_member', { teamId, member }),
+  launchMember: (teamId: string, memberId: string, request: LaunchRequest) =>
+    command<TeamMemberLaunchResult>('team_launch_member', { teamId, memberId, request }),
+  bindMemberSession: (teamId: string, memberId: string, sessionId: string) =>
+    command<TeamMemberRecord>('team_bind_member_session', { teamId, memberId, sessionId }),
+  stopMember: (teamId: string, memberId: string) =>
+    command<TeamMemberRecord>('team_stop_member', { teamId, memberId }),
+  pause: (teamId: string, reason: string | null = null) =>
+    command<TeamRecord>('team_pause', { teamId, reason }),
+  resume: (teamId: string) => command<TeamResumeResult>('team_resume', { teamId }),
+  disband: (teamId: string) => command<TeamRecord>('team_disband', { teamId }),
+  complete: (teamId: string) => command<TeamRecord>('team_complete', { teamId }),
+  createTasks: (teamId: string, tasks: CreateTeamTaskInput[]) =>
+    command<TeamCreateTasksResult>('team_create_tasks', { teamId, tasks }),
+  updateTask: (teamId: string, taskId: string, patch: UpdateTeamTaskInput) =>
+    command<TeamTaskRecord>('team_update_task', { teamId, taskId, patch }),
+  claimTask: (teamId: string, taskId: string, memberId: string) =>
+    command<ClaimOutcome>('team_claim_task', { teamId, taskId, memberId }),
+  completeTask: (
+    teamId: string,
+    taskId: string,
+    resultSummary: string,
+    options?: { actorMemberId?: string | null; reviewerDecision?: string | null; reviewerNotes?: string | null },
+  ) =>
+    command<CompleteTaskResult>('team_complete_task', {
+      teamId,
+      taskId,
+      resultSummary,
+      actorMemberId: options?.actorMemberId ?? null,
+      reviewerDecision: options?.reviewerDecision ?? null,
+      reviewerNotes: options?.reviewerNotes ?? null,
+    }),
+  approveTaskGate: (teamId: string, taskId: string, note: string | null = null) =>
+    command<CompleteTaskResult>('team_approve_task_gate', { teamId, taskId, note }),
+  retryTask: (teamId: string, taskId: string, reassignMemberId?: string | null) =>
+    command<TeamTaskActionResult>('team_retry_task', {
+      teamId,
+      taskId,
+      ...(reassignMemberId === undefined ? {} : { reassignMemberId }),
+    }),
+  reassignTask: (teamId: string, taskId: string, memberId: string | null) =>
+    command<TeamTaskActionResult>('team_reassign_task', { teamId, taskId, memberId }),
+  skipTask: (teamId: string, taskId: string, reason: string | null = null) =>
+    command<TeamTaskRecord>('team_skip_task', { teamId, taskId, reason }),
+  sendMessage: (
+    teamId: string,
+    subject: string,
+    body: string,
+    options?: {
+      fromMemberId?: string | null;
+      toMemberId?: string | null;
+      taskId?: string | null;
+      kind?: MailboxKind | null;
+    },
+  ) =>
+    command<SendMessageResult>('team_send_message', {
+      teamId,
+      fromMemberId: options?.fromMemberId ?? null,
+      toMemberId: options?.toMemberId ?? null,
+      taskId: options?.taskId ?? null,
+      kind: options?.kind ?? null,
+      subject,
+      body,
+    }),
+  listMailbox: (teamId: string, limit = 200) =>
+    command<TeamMailboxRecord[]>('team_list_mailbox', { teamId, limit }),
+  readInbox: (teamId: string, memberId: string, includeRead = false, markRead = true) =>
+    command<TeamMailboxRecord[]>('team_read_inbox', { teamId, memberId, includeRead, markRead }),
+  checkLeaseConflicts: (teamId: string, memberId: string, taskId: string) =>
+    command<LeaseConflict[]>('team_check_lease_conflicts', { teamId, memberId, taskId }),
+  recordMemberUsage: (teamId: string, memberId: string, deltaTokens: number, deltaCostUsd: number) =>
+    command<boolean>('team_record_member_usage', { teamId, memberId, deltaTokens, deltaCostUsd }),
+};
+
+/** Local-only SQLite persistence for Compare groups and workbench session organization/lineage (R2 / R3). */
+export const workbenchMeta = {
+  listCompareGroups: () =>
+    command<WorkbenchCompareGroupRecord[]>('list_workbench_compare_groups'),
+  saveCompareGroup: (group: WorkbenchCompareGroupRecord) =>
+    command<WorkbenchCompareGroupRecord>('save_workbench_compare_group', { group }),
+  deleteCompareGroup: (id: string) =>
+    command<void>('delete_workbench_compare_group', { id }),
+  listSessionMeta: () =>
+    command<WorkbenchSessionMetaRecord[]>('list_workbench_session_meta'),
+  upsertSessionMeta: (meta: WorkbenchSessionMetaPatch) =>
+    command<WorkbenchSessionMetaRecord>('upsert_workbench_session_meta', { meta }),
+  deleteSessionMeta: (sessionId: string) =>
+    command<void>('delete_workbench_session_meta', { sessionId }),
+  migrateFromLegacy: (payload: WorkbenchLegacyMetaMigration) =>
+    command<WorkbenchMetaMigrationResult>('migrate_workbench_meta_from_legacy', { payload }),
+};
+
+/** Subscribe to Agent Team state changes emitted by the local coordinator. */
+export async function onTeamUpdated(listener: (payload: { teamId: string }) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const dispose = await listen<{ teamId: string }>(TEAM_UPDATED_EVENT, (event) => {
+    if (event.payload && typeof event.payload.teamId === 'string') listener(event.payload);
+  });
+  return () => { dispose(); };
+}
+
+/** Subscribe to real-time Agent Team mailbox messages. */
+export async function onTeamMailbox(listener: (record: TeamMailboxRecord) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const dispose = await listen<TeamMailboxRecord>(TEAM_MAILBOX_EVENT, (event) => {
+    if (event.payload && typeof event.payload.id === 'string') listener(event.payload);
+  });
+  return () => { dispose(); };
+}
+
+/** Subscribe to background/manual quota refresh notifications emitted by `usage::scheduler`. */
+export async function onUsageUpdated(listener: (payload: unknown) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const dispose = await listen<unknown>(USAGE_UPDATED_EVENT, (event) => {
+    listener(event.payload);
+  });
+  return () => { dispose(); };
+}
 
 export const describeConfiguration = (toolId: string, scope: Scope) => command<ConfigurationDescriptor | null>('describe_configuration', { toolId, scope });
 export const openConfigurationDraft = (profile: RegisteredProfile, scope: Scope, sessionId: string) => inOrder(draftKey(sessionId), () => command<ConfigurationDraft>('open_configuration_draft', { profile, scope, sessionId }));

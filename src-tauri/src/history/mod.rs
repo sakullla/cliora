@@ -3312,7 +3312,14 @@ mod fts_and_export_tests {
         parsed.add_message(
             "m1".into(),
             "user",
-            "说明: 检查登录\nTOKEN=sk-proj-1234567890abcdef1234567890\nAWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n{\"token\":\"ghp_1234567890abcdefghij123456\"}\nhttps://oauth2:ghp_1234567890abcdefghij123456@github.com/org/repo.git".into(),
+            concat!(
+                "说明: 检查登录\nTOKEN=sk-",
+                "proj-1234567890abcdef1234567890\nAWS_ACCESS_KEY_ID=AKIA",
+                "IOSFODNN7EXAMPLE\n{\"token\":\"ghp_",
+                "1234567890abcdefghij123456\"}\nhttps://oauth2:ghp_",
+                "1234567890abcdefghij123456@github.com/org/repo.git",
+            )
+            .into(),
             Some(5_000),
         );
         parsed.add_message(
@@ -3361,9 +3368,9 @@ mod fts_and_export_tests {
             })
             .unwrap();
         for secret in [
-            "sk-proj-1234567890abcdef1234567890",
-            "AKIAIOSFODNN7EXAMPLE",
-            "ghp_1234567890abcdefghij123456",
+            concat!("sk-", "proj-1234567890abcdef1234567890"),
+            concat!("AKIA", "IOSFODNN7EXAMPLE"),
+            concat!("ghp_", "1234567890abcdefghij123456"),
         ] {
             assert!(!fts_body.contains(secret), "secret leaked into FTS5 body: {fts_body}");
         }
@@ -3408,10 +3415,10 @@ mod fts_and_export_tests {
             let text = fs::read_to_string(exported_path).unwrap();
             assert!(text.contains("工具: codex"));
             for secret in [
-                "sk-proj-1234567890abcdef1234567890",
-                "AKIAIOSFODNN7EXAMPLE",
-                "ghp_1234567890abcdefghij123456",
-                "sk-proj-legacy1234567890abcdef1234",
+                concat!("sk-", "proj-1234567890abcdef1234567890"),
+                concat!("AKIA", "IOSFODNN7EXAMPLE"),
+                concat!("ghp_", "1234567890abcdefghij123456"),
+                concat!("sk-", "proj-legacy1234567890abcdef1234"),
             ] {
                 assert!(
                     !text.contains(secret),

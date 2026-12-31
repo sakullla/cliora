@@ -1232,6 +1232,41 @@ struct SubagentHistoryCapture {
     done: Arc<(Mutex<SubagentReplaySignal>, Condvar)>,
 }
 
+const MAX_SIDE_QUESTION_SNAPSHOT_CHARS: usize = 12_000;
+const MAX_SIDE_QUESTION_SNAPSHOT_MESSAGES: usize = 20;
+const MAX_SIDE_QUESTION_ANSWER_CHARS: usize = 64 * 1024;
+const MAX_SIDE_QUESTION_THOUGHT_CHARS: usize = 16 * 1024;
+
+/// Isolated, bounded read-only capture for one `/btw` side question running on
+/// an ephemeral auxiliary protocol session. Never touches the main session's
+/// `native_session_id`, `turn`, `timeline`, or approval queues.
+struct SideQuestionCapture {
+    side_session_id: String,
+    answer: String,
+    thought: String,
+    truncated: bool,
+    request_id: Option<u64>,
+    disconnected: bool,
+}
+
+/// Result of a read-only `/btw` side question against an active ACP session.
+/// When the underlying ACP adapter does not support parallel auxiliary queries,
+/// `supported` is `false` with a user-facing `notice` and the main conversation
+/// remains completely untouched.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSideQuestionResult {
+    pub supported: bool,
+    pub question: String,
+    pub answer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
+    pub truncated: bool,
+    pub latency_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
 pub(crate) struct Session {
     ssh_owner: Option<(uuid::Uuid, bool)>,
     id: String,
@@ -1411,6 +1446,8 @@ pub(crate) struct Session {
     plan_tasks: Mutex<PlanTasksMap>,
     /// Active isolated subagent history loader, if one is currently running.
     subagent_loader: Mutex<Option<SubagentHistoryCapture>>,
+    /// Active isolated `/btw` read-only side question capture, if one is running.
+    side_question: Mutex<Option<SideQuestionCapture>>,
     /// Bounded in-memory cache of lazily loaded child subagent histories.
     subagent_histories: Mutex<HashMap<String, (Vec<AcpTimelineItem>, bool)>>,
 }
@@ -1620,6 +1657,7 @@ impl Session {
             projected_tools: Mutex::new(HashMap::new()),
             plan_tasks: Mutex::new(HashMap::new()),
             subagent_loader: Mutex::new(None),
+            side_question: Mutex::new(None),
             subagent_histories: Mutex::new(HashMap::new()),
         }
     }
@@ -2261,6 +2299,26 @@ impl Session {
                 }
                 return;
             }
+            let is_side_question = {
+                let native = guard(&self.native_session_id);
+                let side = guard(&self.side_question);
+                native.as_deref() != Some(sent)
+                    && side.as_ref().is_some_and(|cap| cap.side_session_id == sent)
+            };
+            if is_side_question {
+                match method {
+                    "session/request_permission" => {
+                        let _ = self.answer_permission(&id, json!({ "outcome": "cancelled" }));
+                    }
+                    "elicitation/create" => {
+                        self.answer_result(&id, json!({ "action": "cancel" }));
+                    }
+                    _ => {
+                        self.answer_error(&id, -32601, "旁路提问为只读模式，禁止调用工具或写入文件");
+                    }
+                }
+                return;
+            }
         }
         match method {
             "session/request_permission" => self.open_permission(id, params),
@@ -2715,6 +2773,9 @@ impl Session {
 
     fn apply_update(&self, params: Value) {
         if self.capture_subagent_history_update(&params) {
+            return;
+        }
+        if self.capture_side_question_update(&params) {
             return;
         }
         let subagent = match self.scope_of(&params) {
@@ -6296,7 +6357,10 @@ impl Session {
             if let Some(id) = prompt_request_id {
                 guard(&self.requests).remove(&id);
             } else {
-                guard(&self.requests).retain(|_, waiting| waiting.method != "session/prompt");
+                let side_request_id = guard(&self.side_question).as_ref().and_then(|cap| cap.request_id);
+                guard(&self.requests).retain(|id, waiting| {
+                    waiting.method != "session/prompt" || Some(*id) == side_request_id
+                });
             }
             turn_id
         };
@@ -6718,6 +6782,9 @@ impl Session {
                 *signal = SubagentReplaySignal::Disconnected;
                 cv.notify_all();
             }
+        }
+        if let Some(capture) = guard(&self.side_question).as_mut() {
+            capture.disconnected = true;
         }
     }
 
@@ -8133,6 +8200,13 @@ pub fn revert_hunk(
 /// Undo the latest hunk, file or turn revert of one session (ADR-2).
 pub fn undo_revert(id: &str, undo_id: &str) -> Result<AcpUndoResult, String> {
     lookup(id)?.undo_revert(undo_id)
+}
+
+/// Ask a read-only `/btw` side question against a compact snapshot of an
+/// existing ACP conversation without interrupting its active turn or writing
+/// to its main timeline.
+pub fn side_question(id: &str, question: &str) -> Result<AcpSideQuestionResult, String> {
+    lookup(id)?.run_side_question(question)
 }
 
 /// Result of preparing a `session/fork` launch: an endpoint session opens
@@ -9858,6 +9932,365 @@ impl Session {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
         }
         Ok(())
+    }
+
+    /// Route `session/update` frames belonging to the ephemeral `/btw` auxiliary
+    /// session into `self.side_question` without touching the main timeline.
+    fn capture_side_question_update(&self, params: &Value) -> bool {
+        let Some(sent) = params.get("sessionId").and_then(Value::as_str) else {
+            return false;
+        };
+        if guard(&self.native_session_id).as_deref() == Some(sent) {
+            return false;
+        }
+        let mut slot = guard(&self.side_question);
+        let Some(capture) = slot.as_mut() else {
+            return false;
+        };
+        if capture.side_session_id != sent {
+            return false;
+        }
+        let update = params.get("update").cloned().unwrap_or(Value::Null);
+        let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        let append_bounded = |buf: &mut String, piece: &str, limit: usize, truncated: &mut bool| {
+            if piece.is_empty() {
+                return;
+            }
+            if buf.len() >= limit {
+                *truncated = true;
+                return;
+            }
+            let remaining = limit - buf.len();
+            if piece.len() <= remaining {
+                buf.push_str(piece);
+            } else {
+                let mut cut = remaining;
+                while cut > 0 && !piece.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                buf.push_str(&piece[..cut]);
+                *truncated = true;
+            }
+        };
+        match kind {
+            "agent_message_chunk" => {
+                let (text, _) = chunk_parts(&update);
+                append_bounded(&mut capture.answer, &text, MAX_SIDE_QUESTION_ANSWER_CHARS, &mut capture.truncated);
+            }
+            "agent_thought_chunk" => {
+                let (text, _) = chunk_parts(&update);
+                append_bounded(&mut capture.thought, &text, MAX_SIDE_QUESTION_THOUGHT_CHARS, &mut capture.truncated);
+            }
+            "agent_message" | "agent_thought" => {
+                let text = update
+                    .get("content")
+                    .and_then(|c| match c {
+                        Value::Array(blocks) => {
+                            let joined: Vec<String> = blocks.iter().filter_map(timeline::block_text).collect();
+                            (!joined.is_empty()).then(|| joined.join("\n"))
+                        }
+                        other => timeline::block_text(other),
+                    })
+                    .unwrap_or_default();
+                if kind == "agent_thought" {
+                    if !text.is_empty() {
+                        if !capture.thought.is_empty() {
+                            append_bounded(&mut capture.thought, "\n", MAX_SIDE_QUESTION_THOUGHT_CHARS, &mut capture.truncated);
+                        }
+                        append_bounded(&mut capture.thought, &text, MAX_SIDE_QUESTION_THOUGHT_CHARS, &mut capture.truncated);
+                    }
+                } else if !text.is_empty() {
+                    if !capture.answer.is_empty() {
+                        append_bounded(&mut capture.answer, "\n", MAX_SIDE_QUESTION_ANSWER_CHARS, &mut capture.truncated);
+                    }
+                    append_bounded(&mut capture.answer, &text, MAX_SIDE_QUESTION_ANSWER_CHARS, &mut capture.truncated);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Build a bounded read-only text snapshot of recent user/agent messages
+    /// for `/btw` side questions. Never includes pending approvals or raw tool outputs.
+    fn build_side_question_snapshot(&self) -> String {
+        let items = guard(&self.timeline).items().to_vec();
+        let mut recent: Vec<String> = Vec::new();
+        for item in items.iter().rev() {
+            if let AcpTimelineItem::Message(msg) = item {
+                if msg.subagent.is_some() {
+                    continue;
+                }
+                if !matches!(msg.role, "user" | "agent") {
+                    continue;
+                }
+                let text = msg.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let label = if msg.role == "user" { "User" } else { "Assistant" };
+                let snippet = if text.len() > 1200 {
+                    let mut cut = 1200;
+                    while cut > 0 && !text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    format!("{}…", &text[..cut])
+                } else {
+                    text.to_owned()
+                };
+                recent.push(format!("{label}: {snippet}"));
+                if recent.len() >= MAX_SIDE_QUESTION_SNAPSHOT_MESSAGES {
+                    break;
+                }
+            }
+        }
+        recent.reverse();
+        let mut out = String::new();
+        for entry in recent {
+            if out.len() + entry.len() + 2 > MAX_SIDE_QUESTION_SNAPSHOT_CHARS {
+                break;
+            }
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&entry);
+        }
+        out
+    }
+
+    fn run_side_question(&self, raw_question: &str) -> Result<AcpSideQuestionResult, String> {
+        let question = raw_question.trim().to_owned();
+        if question.is_empty() {
+            return Err("请输入旁路问题内容".into());
+        }
+        if question.chars().count() > MAX_PROMPT_CHARS {
+            return Err(format!("旁路问题过长，请控制在 {MAX_PROMPT_CHARS} 字以内"));
+        }
+        let started = Instant::now();
+        let current_state = *guard(&self.state);
+        if matches!(current_state, "closed" | "failed" | "starting" | "auth_required") {
+            return Ok(AcpSideQuestionResult {
+                supported: false,
+                question,
+                answer: String::new(),
+                thought: None,
+                truncated: false,
+                latency_ms: 0,
+                notice: Some("当前会话未处于可查询状态，旁路提问未执行，主会话未受影响。".into()),
+            });
+        }
+        if guard(&self.side_question).is_some() {
+            return Err("已有进行中的旁路提问，请等待当前结果返回".into());
+        }
+        let snapshot_text = self.build_side_question_snapshot();
+        let cwd = if self.directory.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            self.directory.display().to_string()
+        };
+        let create_timeout = self.timeout.min(Duration::from_secs(15));
+        let create_params = self.new_session_params(&cwd, &protocol::WireEnvironment::default());
+        let created = match self.request_raw("session/new", create_params, create_timeout) {
+            Ok(result) => result,
+            Err(error) => {
+                return Ok(AcpSideQuestionResult {
+                    supported: false,
+                    question,
+                    answer: String::new(),
+                    thought: None,
+                    truncated: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    notice: Some(format!(
+                        "当前 ACP 适配器不支持并行只读旁路查询，主会话未受影响：{}",
+                        error.message
+                    )),
+                });
+            }
+        };
+        let side_native_id = match created
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => id.to_owned(),
+            None => {
+                return Ok(AcpSideQuestionResult {
+                    supported: false,
+                    question,
+                    answer: String::new(),
+                    thought: None,
+                    truncated: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    notice: Some("当前 ACP 适配器未返回独立旁路会话编号，已安全降级且主会话未受影响。".into()),
+                });
+            }
+        };
+        if guard(&self.native_session_id).as_deref() == Some(side_native_id.as_str()) {
+            return Ok(AcpSideQuestionResult {
+                supported: false,
+                question,
+                answer: String::new(),
+                thought: None,
+                truncated: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                notice: Some("当前 ACP 适配器复用了主会话编号，为避免污染主对话上下文已中止旁路提问。".into()),
+            });
+        }
+        {
+            let mut slot = guard(&self.side_question);
+            if slot.is_some() {
+                self.release_auxiliary_session(&side_native_id);
+                return Err("已有进行中的旁路提问，请等待当前结果返回".into());
+            }
+            *slot = Some(SideQuestionCapture {
+                side_session_id: side_native_id.clone(),
+                answer: String::new(),
+                thought: String::new(),
+                truncated: false,
+                request_id: None,
+                disconnected: false,
+            });
+        }
+        struct SideQuestionGuard<'a> {
+            session: &'a Session,
+            side_native_id: String,
+        }
+        impl Drop for SideQuestionGuard<'_> {
+            fn drop(&mut self) {
+                *guard(&self.session.side_question) = None;
+                self.session.release_auxiliary_session(&self.side_native_id);
+            }
+        }
+        let _cleanup = SideQuestionGuard {
+            session: self,
+            side_native_id: side_native_id.clone(),
+        };
+
+        let prompt_body = if snapshot_text.is_empty() {
+            format!(
+                "[Cliora Read-Only Side Question (/btw)]\n\
+                 Answer the user's side question directly and concisely.\n\
+                 Rules: Read-only mode. Do NOT call any tools, do NOT read or write files, and do NOT run commands.\n\n\
+                 Question:\n{question}"
+            )
+        } else {
+            format!(
+                "[Cliora Read-Only Side Question (/btw)]\n\
+                 Answer the user's side question directly and concisely using the read-only conversation snapshot below.\n\
+                 Rules: Read-only mode. Do NOT call any tools, do NOT read or write files, and do NOT run commands.\n\n\
+                 <conversation_snapshot>\n{snapshot_text}\n</conversation_snapshot>\n\n\
+                 Question:\n{question}"
+            )
+        };
+        let blocks = vec![json!({ "type": "text", "text": prompt_body })];
+        let prompt_params = match self.version() {
+            WireVersion::V1 => protocol::v1::prompt(&side_native_id, &blocks),
+            WireVersion::V2 => protocol::v2::prompt(&side_native_id, &blocks, None),
+        };
+        let (req_id, receiver) = match self.send_request("session/prompt", prompt_params) {
+            Ok(pair) => pair,
+            Err(error) => {
+                return Ok(AcpSideQuestionResult {
+                    supported: false,
+                    question,
+                    answer: String::new(),
+                    thought: None,
+                    truncated: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    notice: Some(format!("发送旁路提问失败，主会话未受影响：{error}")),
+                });
+            }
+        };
+        if let Some(cap) = guard(&self.side_question).as_mut() {
+            cap.request_id = Some(req_id);
+        }
+        let prompt_timeout = self.timeout.min(Duration::from_secs(45));
+        let rpc_result = match receiver.recv_timeout(prompt_timeout) {
+            Ok(res) => res,
+            Err(_) => {
+                guard(&self.requests).remove(&req_id);
+                let cancel_params = match self.version() {
+                    WireVersion::V1 => protocol::v1::cancel(&side_native_id),
+                    WireVersion::V2 => protocol::v2::cancel(&side_native_id),
+                };
+                let _ = self.write_value(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": cancel_params,
+                }));
+                Err(RpcError::local("旁路提问等待超时，已自动取消且未影响主会话".to_owned()))
+            }
+        };
+        let captured = guard(&self.side_question).take();
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let (mut answer, thought, truncated, disconnected) = captured
+            .map(|c| (c.answer, c.thought, c.truncated, c.disconnected))
+            .unwrap_or_default();
+        let thought = (!thought.trim().is_empty()).then_some(thought.trim().to_owned());
+
+        match rpc_result {
+            Ok(result) => {
+                if answer.trim().is_empty() {
+                    if let Some(fallback) = result
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| result.get("answer").and_then(Value::as_str).map(str::to_owned))
+                        .or_else(|| result.get("content").and_then(timeline::block_text))
+                    {
+                        answer = fallback.trim().to_owned();
+                    }
+                }
+                let trimmed = answer.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Ok(AcpSideQuestionResult {
+                        supported: false,
+                        question,
+                        answer: String::new(),
+                        thought,
+                        truncated,
+                        latency_ms,
+                        notice: Some("旁路查询已完成但未返回文本内容，当前适配器可能不支持独立旁路流输出。".into()),
+                    });
+                }
+                Ok(AcpSideQuestionResult {
+                    supported: true,
+                    question,
+                    answer: trimmed,
+                    thought,
+                    truncated,
+                    latency_ms,
+                    notice: truncated.then(|| "旁路回答较长，已按只读安全上限截断展示。".into()),
+                })
+            }
+            Err(error) => {
+                let trimmed = answer.trim().to_owned();
+                if !trimmed.is_empty() && !disconnected {
+                    return Ok(AcpSideQuestionResult {
+                        supported: true,
+                        question,
+                        answer: trimmed,
+                        thought,
+                        truncated: true,
+                        latency_ms,
+                        notice: Some(format!("旁路回答提前结束（已保留已接收片段）：{}", error.message)),
+                    });
+                }
+                Ok(AcpSideQuestionResult {
+                    supported: false,
+                    question,
+                    answer: String::new(),
+                    thought,
+                    truncated,
+                    latency_ms,
+                    notice: Some(format!(
+                        "当前 ACP 适配器不支持并行旁路查询，主会话未受影响：{}",
+                        error.message
+                    )),
+                })
+            }
+        }
     }
 
     /// Route `session/update` frames belonging to the child session currently
@@ -12294,7 +12727,10 @@ mod refinement_tests {
             reply(
                 &agent,
                 &init,
-                json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
             );
             let created = agent.next_line();
             assert_eq!(created["method"], "session/new");
@@ -12441,7 +12877,10 @@ mod refinement_tests {
             reply(
                 &agent,
                 &init,
-                json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
             );
             let created = agent.next_line();
             assert_eq!(created["method"], "session/new");
@@ -12465,6 +12904,205 @@ mod refinement_tests {
             snapshot_of(&snap.id).queue.items.is_empty(),
             "failed begin_turn on non-running session must not enqueue prompt"
         );
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn side_question_answers_in_isolation_and_blocks_tools_without_polluting_main_turn() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "native-main-btw" }));
+
+            // First main prompt arrives and stays in flight while `/btw` runs.
+            let main_prompt = agent.next_line();
+            assert_eq!(main_prompt["method"], "session/prompt");
+            assert_eq!(main_prompt["params"]["sessionId"], "native-main-btw");
+
+            // Auxiliary session/new for `/btw`.
+            let side_new = agent.next_line();
+            assert_eq!(side_new["method"], "session/new");
+            reply(&agent, &side_new, json!({ "sessionId": "native-side-btw" }));
+
+            // Auxiliary session/prompt for `/btw`.
+            let side_prompt = agent.next_line();
+            assert_eq!(side_prompt["method"], "session/prompt");
+            assert_eq!(side_prompt["params"]["sessionId"], "native-side-btw");
+
+            // Side session tries to request a permission and write a file — both must be refused read-only!
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "native-side-btw",
+                    "toolCall": { "toolCallId": "tc-1", "title": "Write secret" },
+                    "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+                }
+            }));
+            let perm_reply = agent.next_line();
+            assert_eq!(perm_reply["id"], 901);
+            assert_eq!(perm_reply["result"]["outcome"]["outcome"], "cancelled");
+
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "fs/write_text_file",
+                "params": {
+                    "sessionId": "native-side-btw",
+                    "path": "README.md",
+                    "content": "hacked"
+                }
+            }));
+            let fs_reply = agent.next_line();
+            assert_eq!(fs_reply["id"], 902);
+            assert_eq!(fs_reply["error"]["code"], -32601);
+
+            // Stream isolated side-question updates and resolve the side prompt.
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-side-btw",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Read-only side answer: " }
+                    }
+                }
+            }));
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-side-btw",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "42" }
+                    }
+                }
+            }));
+            reply(&agent, &side_prompt, json!({ "stopReason": "end_turn" }));
+
+            // Auxiliary session is released cleanly.
+            let close_aux = agent.next_line();
+            assert_eq!(close_aux["method"], "session/close");
+            assert_eq!(close_aux["params"]["sessionId"], "native-side-btw");
+            reply(&agent, &close_aux, json!({}));
+
+            // Main turn still finishes cleanly afterwards.
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-main-btw",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Main reply intact" }
+                    }
+                }
+            }));
+            reply(&agent, &main_prompt, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snap = open(spec(directory.path()), io).unwrap();
+        let main_session_id = snap.id.clone();
+
+        // Start a main turn in the background.
+        prompt(&main_session_id, "Main question").unwrap();
+
+        // While the main turn is running, run `/btw` side question.
+        let side = side_question(&main_session_id, "Quick check?").unwrap();
+        assert!(side.supported, "side question should succeed: {side:?}");
+        assert_eq!(side.answer, "Read-only side answer: 42");
+        assert!(!side.truncated);
+
+        // Wait for the main turn to finish.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while snapshot_of(&main_session_id).state != "ready" && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(snapshot_of(&main_session_id).state, "ready");
+        let final_snap = snapshot_of(&main_session_id);
+        assert!(final_snap.pending.is_empty(), "side permission must never leak to main");
+        let main_texts: Vec<String> = final_snap
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Message(m) => Some(m.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            main_texts.iter().any(|t| t.contains("Main reply intact")),
+            "main turn reply must arrive intact: {main_texts:?}"
+        );
+        assert!(
+            main_texts.iter().all(|t| !t.contains("Read-only side answer")),
+            "side answer must never pollute main timeline: {main_texts:?}"
+        );
+
+        close(&main_session_id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn side_question_degrades_gracefully_when_adapter_rejects_or_reuses_main_session_id() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "native-main-same" }));
+
+            // First /btw attempt: agent erroneously returns the main sessionId.
+            let side_new_1 = agent.next_line();
+            assert_eq!(side_new_1["method"], "session/new");
+            reply(&agent, &side_new_1, json!({ "sessionId": "native-main-same" }));
+
+            // Second /btw attempt: agent returns JSON-RPC error.
+            let side_new_2 = agent.next_line();
+            assert_eq!(side_new_2["method"], "session/new");
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "id": side_new_2["id"],
+                "error": { "code": -32601, "message": "parallel sessions unsupported" }
+            }));
+            agent.stay_connected();
+        });
+
+        let snap = open(spec(directory.path()), io).unwrap();
+        let r1 = side_question(&snap.id, "Check reuse").unwrap();
+        assert!(!r1.supported);
+        assert!(r1.notice.as_deref().unwrap_or_default().contains("复用"));
+
+        let r2 = side_question(&snap.id, "Check error").unwrap();
+        assert!(!r2.supported);
+        assert!(r2.notice.as_deref().unwrap_or_default().contains("parallel sessions unsupported"));
+
+        // Main session remains ready and untouched.
+        assert_eq!(snapshot_of(&snap.id).state, "ready");
 
         close(&snap.id).unwrap();
         worker.join().unwrap();

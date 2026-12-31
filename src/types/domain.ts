@@ -15,6 +15,8 @@ export type Preferences = {
   notifications?: NotificationPreferences;
   /** Keep the system from idle sleep while an ACP turn generates (ADR-8). Absent means on. */
   keep_awake_while_generating?: boolean;
+  /** Whether first-run onboarding has been completed or dismissed (R5). */
+  onboarding_completed?: boolean;
 };
 
 export type ToolSummary = {
@@ -50,7 +52,7 @@ export const CLI_NAMES: Record<CliId, string> = {
 
 export function browserBootstrap(): Bootstrap {
   return {
-    preferences: { schema_version: 1, managed_tools: [...CLI_IDS], theme: 'system', tool_icons: {}, remote_ssh_enabled: false, notifications: DEFAULT_NOTIFICATION_PREFERENCES, keep_awake_while_generating: true },
+    preferences: { schema_version: 1, managed_tools: [...CLI_IDS], theme: 'system', tool_icons: {}, remote_ssh_enabled: false, notifications: DEFAULT_NOTIFICATION_PREFERENCES, keep_awake_while_generating: true, onboarding_completed: true },
     tools: CLI_IDS.map((id) => ({
       id,
       name: CLI_NAMES[id],

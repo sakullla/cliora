@@ -423,6 +423,7 @@ export async function installWorkbenchFixture(page, { theme, empty = false, acpM
           if (command === 'acp_revert_hunk') return { status: 'unavailable', reason: 'not_found', path: String(args.path ?? ''), undoId: null };
           if (command === 'acp_undo_revert') return { status: 'expired', reason: null, paths: [] };
           if (command === 'acp_fork_session') return acpFixture?.[0] ?? null;
+          if (command === 'acp_side_question') return { supported: true, question: String(args.question ?? ''), answer: 'Side answer', thought: null, truncated: false, latencyMs: 40, notice: null };
           if (command === 'acp_export_markdown') return null;
           if (command === 'acp_draft_attachments_get') return [];
           if (command === 'acp_draft_attachments_set') return null;

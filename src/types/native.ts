@@ -332,8 +332,74 @@ export type ModelSummary = { providerId: string | null; model: string };
 export type RegisteredToolContext = { effectiveContextId: string | null; nativeContextError: string | null };
 export type ApplyOutcome = { transactionId: string; changedFiles: string[]; status: 'written_for_next_session' | 'already_matching' };
 export type ModelDirectory = { models: string[]; status: 'ready' | 'empty' | 'stale' | 'error'; fetchedAt: number | null; error: string | null; source: string };
-export type CheckStep = { state: 'passed' | 'partial' | 'failed' | 'skipped'; message: string };
+export type CheckStep = {
+  state: 'passed' | 'partial' | 'failed' | 'skipped';
+  message: string;
+  /** End-to-end HTTP probe latency in milliseconds (R4). */
+  latencyMs?: number | null;
+  /** HTTP status code observed during non-billing probe (R4). */
+  httpStatus?: number | null;
+};
 export type ConnectionCheck = { format: CheckStep; connectivity: CheckStep; modelRequest: CheckStep };
+export type BatchConnectionCheckItem = { id: string; toolId: string; connection: Connection };
+export type BatchConnectionCheckResult = {
+  id: string;
+  toolId: string;
+  check: ConnectionCheck;
+  checkedAt: number;
+  cancelled: boolean;
+};
+
+export type DoctorSeverity = 'ok' | 'info' | 'warning' | 'error';
+export type DoctorCategory = 'environment' | 'installation' | 'configuration' | 'acp' | 'account' | 'mcp';
+export type DoctorFixAction = {
+  kind: 'open_install' | 'open_config' | 'open_recovery' | 'open_accounts' | 'open_acp_bridge' | 'open_mcp' | 'copy_command' | 'open_url' | string;
+  label: string;
+  toolId?: string | null;
+  command?: string | null;
+  url?: string | null;
+};
+export type DoctorCheckItem = {
+  id: string;
+  category: DoctorCategory;
+  severity: DoctorSeverity;
+  toolId?: string | null;
+  toolName?: string | null;
+  title: string;
+  detail: string;
+  actions?: DoctorFixAction[];
+};
+export type DoctorSummary = {
+  total: number;
+  ok: number;
+  info: number;
+  warnings: number;
+  errors: number;
+};
+export type DoctorReport = {
+  checkedAt: number;
+  scopeToolId?: string | null;
+  summary: DoctorSummary;
+  items: DoctorCheckItem[];
+};
+export type ToolCapabilityTags = {
+  acp: boolean;
+  accounts: boolean;
+  officialQuota: boolean;
+  mcp: boolean;
+  skills: boolean;
+  memory: boolean;
+};
+export type InstalledToolScanItem = {
+  toolId: string;
+  name: string;
+  installed: boolean;
+  version?: string | null;
+  executablePath?: string | null;
+  launchForm: string;
+  managed: boolean;
+  capabilities: ToolCapabilityTags;
+};
 export type NativeInspection = { providerId: string | null; model: string | null; connection: Connection | null; reasoningEffort: string | null; projectedModels: ModelRecord[] | null };
 export type NativeImport = { files: Record<string, string>; inspection: NativeInspection; migratedSecret: boolean; nativeCredentials: Record<string, Record<string, string>> };
 

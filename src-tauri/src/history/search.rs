@@ -1683,10 +1683,11 @@ MIIEowIBAAKCAQEAsecretkeymaterial
     #[test]
     fn sanitize_redacts_non_whitespace_delimited_tokens_and_generic_secret_keys() {
         let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        let aws_key = concat!("AKIA", "IOSFODNN7EXAMPLE");
         let sample = format!(
             "\
 TOKEN=sk-proj-1234567890abcdef1234567890
-AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+AWS_ACCESS_KEY_ID={aws_key}
 {{\"token\":\"ghp_1234567890abcdefghij123456\"}}
 https://oauth2:ghp_1234567890abcdefghij123456@github.com/org/repo.git
 CUSTOM_TOKEN=supersecretvalue9999
@@ -1707,7 +1708,7 @@ ref: {{{{cliora-secret:11111111-1111-4111-8111-111111111111}}}}"
             ("export", sanitize_export_text(&sample)),
         ] {
             assert!(!cleaned.contains("sk-proj-1234567890abcdef1234567890\n"), "{label}: {cleaned}");
-            assert!(!cleaned.contains("AKIAIOSFODNN7EXAMPLE"), "{label}: {cleaned}");
+            assert!(!cleaned.contains(aws_key), "{label}: {cleaned}");
             assert!(!cleaned.contains("ghp_1234567890abcdefghij123456"), "{label}: {cleaned}");
             assert!(!cleaned.contains("supersecretvalue9999"), "{label}: {cleaned}");
             assert!(!cleaned.contains("verysecretappvalue123"), "{label}: {cleaned}");

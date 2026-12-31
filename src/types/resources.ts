@@ -70,7 +70,24 @@ export type SkillManifestField = { key: string; value: string };
 /** SKILL.md read by `analyze_skill_document`; `bodyLine` is the zero-based line where Markdown starts (lines split on \n). */
 export type SkillManifest = { name: string | null; description: string; license: string | null; compatibility: string | null; metadata: SkillManifestField[]; allowedTools: string[]; extra: SkillManifestField[]; bodyLine: number; issues: SkillIssue[] };
 // `issues` is absent on remote stores saved before the field existed; treat as empty.
-export type SkillPackage = { id: string; name: string; description: string; compatibility: string | null; source: string; digest: string; fileCount: number; updatedAt: number; inLibrary: boolean; issues?: SkillIssueCode[] };
+export type SkillPackage = {
+  id: string;
+  name: string;
+  description: string;
+  compatibility: string | null;
+  source: string;
+  digest: string;
+  fileCount: number;
+  updatedAt: number;
+  inLibrary: boolean;
+  issues?: SkillIssueCode[];
+  sourceKind?: string;
+  upstreamRepo?: string | null;
+  upstreamRef?: string | null;
+  upstreamSubpath?: string | null;
+  upstreamEtag?: string | null;
+  lastCheckedAt?: number | null;
+};
 export type SkillFileChange = { path: string; before: string | null; after: string | null; beforeSize: number | null; afterSize: number | null; beforeDigest: string | null; afterDigest: string | null };
 export type SkillImportPreview = { name: string; source: string; digest: string; fileCount: number; compatibility: string | null; manifest?: SkillManifest; existingDigest: string | null; changedFiles: string[]; changes: SkillFileChange[] };
 export type SkillInstallation = { contextId?: string | null; packageId: string; toolId: string; scope: Scope; projectPath: string | null; targetPath: string; digest: string; state: 'current' | 'update_available' | 'missing' | 'conflict' | 'unavailable' | 'disabled' };
@@ -91,3 +108,92 @@ export type AgentEntry = { id: string; name: string; description: string; path: 
 export type AgentSnapshot = { target: PluginTarget; capability: { version: string; supported: boolean; format: 'toml' | 'markdown' | 'text'; detail: string; template: string }; entries: AgentEntry[]; baseline: string; detail: string };
 export type AgentRequest = { target: PluginTarget; action: 'create' | 'save' | 'enable' | 'disable' | 'delete' | 'restore'; id: string | null; name: string; content: string; baseline: string; transactionId: string | null };
 export type AgentResult = { transactionId: string; changedPaths: string[]; restorePath: string; snapshot: AgentSnapshot; detail: string };
+
+/** On-demand MCP probe target resolved on the backend (R6). */
+export type McpProbeTarget =
+  | { kind: 'definition'; definitionId: string }
+  | { kind: 'native'; target: McpTargetRequest; name: string }
+  | {
+      kind: 'spec';
+      name: string;
+      transport: McpTransport;
+      command?: string;
+      args?: string[];
+      cwd?: string;
+      url?: string;
+      env?: Record<string, string>;
+      headers?: Record<string, string>;
+    };
+
+export type McpProbedTool = {
+  name: string;
+  description?: string | null;
+  parameters: string[];
+  schemaBytes: number;
+};
+
+export type McpProbeResult = {
+  ok: boolean;
+  transport: McpTransport;
+  latencyMs: number;
+  serverName?: string | null;
+  serverVersion?: string | null;
+  protocolVersion?: string | null;
+  tools: McpProbedTool[];
+  resourceCount?: number | null;
+  promptCount?: number | null;
+  estimatedContextTokens: number;
+  estimatedContextIsApproximate: boolean;
+  errorCategory?: string | null;
+  error?: string | null;
+  stderrExcerpt?: string | null;
+  checkedAt: number;
+};
+
+/** One valid skill package discovered inside a GitHub repository archive (R7). */
+export type RemoteSkillEntry = {
+  name: string;
+  subpath: string;
+  description: string;
+  compatibility?: string | null;
+  fileCount: number;
+  digest: string;
+  issues: string[];
+};
+
+export type GitHubSkillDiscovery = {
+  repo: string;
+  gitRef: string;
+  etag?: string | null;
+  skills: RemoteSkillEntry[];
+};
+
+export type PublicSkillEntry = {
+  id: string;
+  name: string;
+  description: string;
+  repo: string;
+  gitRef?: string | null;
+  subpath?: string | null;
+  sourceUrl?: string | null;
+  installs?: number | null;
+};
+
+export type PublicSkillSearchResult = {
+  indexUrl: string;
+  entries: PublicSkillEntry[];
+  degraded: boolean;
+  notice?: string | null;
+};
+
+export type SkillUpdateCheck = {
+  packageId: string;
+  name: string;
+  status: 'up_to_date' | 'update_available' | 'unsupported_source' | 'error';
+  currentDigest: string;
+  upstreamDigest?: string | null;
+  upstreamEtag?: string | null;
+  preview?: SkillImportPreview | null;
+  error?: string | null;
+  checkedAt: number;
+};

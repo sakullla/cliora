@@ -180,3 +180,30 @@ export interface UsageCache {
   authPaused: boolean;
   refreshing: boolean;
 }
+
+/** Deduplicated low-remaining, depletion-risk, or budget alert (R8). */
+export interface QuotaAlert {
+  key: string;
+  kind: 'low_remaining' | 'depletion_risk' | 'daily_budget' | 'monthly_budget' | string;
+  severity: 'warning' | 'critical' | string;
+  queryId?: string | null;
+  toolId?: string | null;
+  profileId?: string | null;
+  title: string;
+  detail: string;
+  remainingPct?: number | null;
+  createdAt: number;
+}
+
+export interface TrayQuotaSummary {
+  queryId: string;
+  label: string;
+  toolId?: string | null;
+  profileId?: string | null;
+  status: 'ok' | 'low' | 'depletion_risk' | 'error' | 'stale' | 'unknown' | string;
+  remainingPct?: number | null;
+  resetsAt?: string | null;
+  displayText: string;
+}
+
+export const USAGE_UPDATED_EVENT = 'cliora:usage-updated';

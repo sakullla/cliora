@@ -437,9 +437,12 @@ pub async fn refresh_usage_query(
     id: String,
 ) -> Result<(), crate::usage::UsageError> {
     let db = opened_database(&app).await.map_err(|_| crate::usage::UsageError::storage())?;
-    tauri::async_runtime::spawn_blocking(move || crate::usage::refresh_query(db, &id, true))
-        .await
-        .map_err(|_| crate::usage::UsageError::storage())?
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::usage::refresh_query_with_app(db, &id, true, Some(app_handle))
+    })
+    .await
+    .map_err(|_| crate::usage::UsageError::storage())?
 }
 
 #[tauri::command]
@@ -455,7 +458,7 @@ pub fn usage_background_tick(app: &AppHandle) -> Result<(), crate::usage::UsageE
         .state::<AppState>()
         .database(app)
         .map_err(|_| crate::usage::UsageError::storage())?;
-    crate::usage::scheduler_tick(db)
+    crate::usage::scheduler_tick_with_app(db, Some(app.clone()))
 }
 
 #[tauri::command]
@@ -5031,8 +5034,8 @@ pub async fn acp_fork_session(
     blocking(move || {
         let target = crate::acp::fork_session_prepare(&session_id, source_native_id.as_deref(), message_id.as_deref(), initial_prompt)
             .map_err(fork_error)?;
-        match target {
-            crate::acp::ForkTarget::Endpoint(snapshot) => Ok(*snapshot),
+        let snapshot = match target {
+            crate::acp::ForkTarget::Endpoint(snapshot) => *snapshot,
             crate::acp::ForkTarget::Launch(envelope) => {
                 let cleanup_key = envelope
                     .fork_source
@@ -5049,9 +5052,23 @@ pub async fn acp_fork_session(
                 let new_id = started
                     .session_id
                     .ok_or_else(|| fork_error(crate::acp::ForkError::Start("分叉会话已创建但未返回会话编号".into())))?;
-                crate::acp::snapshot(&new_id).map_err(native_error)
+                crate::acp::snapshot(&new_id).map_err(native_error)?
             }
-        }
+        };
+        // Persist parent-child fork lineage in local-only `workbench_session_meta` (R3).
+        let _ = app.state::<AppState>().with_database(&app, |db| {
+            let _ = upsert_workbench_session_meta_in_db(
+                db,
+                WorkbenchSessionMetaPatch {
+                    session_id: snapshot.id.clone(),
+                    parent_session_id: Some(Some(session_id.clone())),
+                    fork_anchor_id: Some(message_id.clone()),
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        });
+        Ok(snapshot)
     })
     .await
 }
@@ -6848,9 +6865,18 @@ fn launch_with_stage_and_policy(
     envelope: launch::LaunchEnvelope,
     policy: launch::TerminalPolicy,
 ) -> Result<launch::LaunchResult, Box<LaunchFailure>> {
+    launch_with_stage_and_policy_and_team(app, envelope, policy, None)
+}
+
+fn launch_with_stage_and_policy_and_team(
+    app: &AppHandle,
+    envelope: launch::LaunchEnvelope,
+    policy: launch::TerminalPolicy,
+    team_context: Option<&crate::team::MemberLaunchContext>,
+) -> Result<launch::LaunchResult, Box<LaunchFailure>> {
     let reporter = WorktreeLaunchReporter::new(app, &envelope);
     reporter.stage(crate::git_worktree::STAGE_CREATING, None, None, None, None);
-    match launch_now_reported(app, envelope, &reporter, policy) {
+    match launch_now_reported(app, envelope, &reporter, policy, team_context) {
         Ok((result, directory)) => {
             reporter.stage(
                 crate::git_worktree::STAGE_SUCCEEDED,
@@ -6877,6 +6903,7 @@ fn launch_now_reported(
     envelope: launch::LaunchEnvelope,
     reporter: &WorktreeLaunchReporter,
     policy: launch::TerminalPolicy,
+    team_context: Option<&crate::team::MemberLaunchContext>,
 ) -> Result<(launch::LaunchResult, String), Box<LaunchFailure>> {
     use launch::LaunchStage;
     let home = home().map_err(|error| LaunchFailure::new(LaunchStage::ProjectDirectory, error))?;
@@ -6947,7 +6974,7 @@ fn launch_now_reported(
     }
     let project_path = project.as_ref().and_then(|item| item.path.clone());
     let mut progress = |update: crate::git_worktree::WorktreeProgress| reporter.progress(update);
-    let plan = app
+    let mut plan = app
         .state::<AppState>()
         .with_database(app, |db| {
             Ok(launch::plan_envelope_with_progress(
@@ -6980,6 +7007,9 @@ fn launch_now_reported(
             project_path,
             profile_id: None,
         })?;
+    if let Some(ctx) = team_context {
+        launch::inject_team_member_context(&mut plan, ctx);
+    }
     let db = app
         .state::<AppState>()
         .database(app)
@@ -10529,7 +10559,1577 @@ pub async fn mobile_remote_list_pty_grids() -> Result<Vec<mobile_protocol::PtyGr
     blocking(|| Ok(crate::session_host::list_grid_states())).await
 }
 
+// ============================================================================
+// Onboarding preference (R5)
+// ============================================================================
+
+#[tauri::command]
+pub async fn set_onboarding_completed(
+    app: AppHandle,
+    completed: bool,
+) -> Result<Bootstrap, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |database| {
+            database
+                .update_preferences(|preferences| {
+                    preferences.onboarding_completed = completed;
+                })
+                .map(Bootstrap::new)
+                .map_err(storage_error)
+        })
+    })
+    .await
+}
+
+// ============================================================================
+// Autonomous Cross-CLI Agent Team commands (R1 / R2)
+// ============================================================================
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamMemberLaunchResult {
+    pub member: crate::team::store::TeamMemberRecord,
+    pub launch: launch::LaunchResult,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamResumeResult {
+    pub team: crate::team::store::TeamRecord,
+    pub dispatched: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCreateTasksResult {
+    pub tasks: Vec<crate::team::store::TeamTaskRecord>,
+    pub dispatched: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamTaskActionResult {
+    pub task: crate::team::store::TeamTaskRecord,
+    pub dispatched: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn team_list(app: AppHandle) -> Result<Vec<crate::team::store::TeamRecord>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::list_teams(&db).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_get_detail(
+    app: AppHandle,
+    team_id: String,
+) -> Result<crate::team::store::TeamDetail, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::get_team_detail(&db, &team_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_create(
+    app: AppHandle,
+    input: crate::team::store::CreateTeamInput,
+) -> Result<crate::team::store::TeamDetail, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::create_team(&db, input).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_add_member(
+    app: AppHandle,
+    team_id: String,
+    member: crate::team::store::CreateTeamMemberInput,
+) -> Result<crate::team::store::TeamMemberRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::add_member(&db, &team_id, member).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_launch_member(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+    request: launch::LaunchEnvelope,
+) -> Result<TeamMemberLaunchResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let ctx = crate::team::prepare_member_launch(&db, &team_id, &member_id)
+            .map_err(native_error)?;
+        let launched = launch_with_stage_and_policy_and_team(
+            &app,
+            request,
+            launch::TerminalPolicy::Workbench,
+            Some(&ctx),
+        )
+        .map_err(|failure| {
+            let mut err = failure.error;
+            err.launch_stage = Some(failure.stage);
+            err
+        })?;
+        let session_id = launched
+            .session_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| native_error("团队成员会话已启动但未返回会话编号".into()))?;
+        let member = crate::team::bind_member_session(
+            &db,
+            &team_id,
+            &member_id,
+            session_id,
+            Some(&ctx.token),
+        )
+        .map_err(native_error)?;
+        Ok(TeamMemberLaunchResult {
+            member,
+            launch: launched,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_bind_member_session(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+    session_id: String,
+) -> Result<crate::team::store::TeamMemberRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::bind_member_session(&db, &team_id, &member_id, &session_id, None)
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_stop_member(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+) -> Result<crate::team::store::TeamMemberRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::stop_member(&db, &team_id, &member_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_pause(
+    app: AppHandle,
+    team_id: String,
+    reason: Option<String>,
+) -> Result<crate::team::store::TeamRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::pause_team(&db, &team_id, reason.as_deref()).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_resume(
+    app: AppHandle,
+    team_id: String,
+) -> Result<TeamResumeResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let (team, dispatched) = crate::team::resume_team(&db, &team_id).map_err(native_error)?;
+        Ok(TeamResumeResult { team, dispatched })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_disband(
+    app: AppHandle,
+    team_id: String,
+) -> Result<crate::team::store::TeamRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::disband_team(&db, &team_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_complete(
+    app: AppHandle,
+    team_id: String,
+) -> Result<crate::team::store::TeamRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::complete_team(&db, &team_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_create_tasks(
+    app: AppHandle,
+    team_id: String,
+    tasks: Vec<crate::team::store::CreateTeamTaskInput>,
+) -> Result<TeamCreateTasksResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let (created, dispatched) =
+            crate::team::create_tasks(&db, &team_id, &tasks).map_err(native_error)?;
+        Ok(TeamCreateTasksResult {
+            tasks: created,
+            dispatched,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_update_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    patch: crate::team::store::UpdateTeamTaskInput,
+) -> Result<crate::team::store::TeamTaskRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::update_task(&db, &team_id, &task_id, patch).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_claim_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    member_id: String,
+) -> Result<crate::team::store::ClaimOutcome, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::claim_task(&db, &team_id, &task_id, &member_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn team_complete_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    result_summary: String,
+    actor_member_id: Option<String>,
+    reviewer_decision: Option<String>,
+    reviewer_notes: Option<String>,
+) -> Result<crate::team::scheduler::CompleteTaskResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::complete_task(
+            &db,
+            &team_id,
+            actor_member_id.as_deref(),
+            &task_id,
+            &result_summary,
+            reviewer_decision.as_deref(),
+            reviewer_notes.as_deref(),
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_approve_task_gate(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    note: Option<String>,
+) -> Result<crate::team::scheduler::CompleteTaskResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::approve_task_gate(&db, &team_id, &task_id, note.as_deref())
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_retry_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    reassign_member_id: Option<Option<String>>,
+) -> Result<TeamTaskActionResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let member_ref = reassign_member_id
+            .as_ref()
+            .map(|inner| inner.as_deref());
+        let (task, dispatched) =
+            crate::team::retry_task(&db, &team_id, &task_id, member_ref).map_err(native_error)?;
+        Ok(TeamTaskActionResult { task, dispatched })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_reassign_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    member_id: Option<String>,
+) -> Result<TeamTaskActionResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let (task, dispatched) =
+            crate::team::reassign_task(&db, &team_id, &task_id, member_id.as_deref())
+                .map_err(native_error)?;
+        Ok(TeamTaskActionResult { task, dispatched })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_skip_task(
+    app: AppHandle,
+    team_id: String,
+    task_id: String,
+    reason: Option<String>,
+) -> Result<crate::team::store::TeamTaskRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::skip_task(&db, &team_id, &task_id, reason.as_deref()).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn team_send_message(
+    app: AppHandle,
+    team_id: String,
+    from_member_id: Option<String>,
+    to_member_id: Option<String>,
+    task_id: Option<String>,
+    kind: Option<crate::team::dag::MailboxKind>,
+    subject: String,
+    body: String,
+) -> Result<crate::team::scheduler::SendMessageResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let resolved_kind = kind.unwrap_or_else(|| {
+            if to_member_id.is_some() {
+                crate::team::dag::MailboxKind::Direct
+            } else {
+                crate::team::dag::MailboxKind::Broadcast
+            }
+        });
+        crate::team::send_message(
+            &db,
+            &team_id,
+            from_member_id.as_deref(),
+            to_member_id.as_deref(),
+            task_id.as_deref(),
+            resolved_kind,
+            &subject,
+            &body,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_list_mailbox(
+    app: AppHandle,
+    team_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<crate::team::store::TeamMailboxRecord>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::list_mailbox(&db, &team_id, limit.unwrap_or(200)).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_read_inbox(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+    include_read: Option<bool>,
+    mark_read: Option<bool>,
+) -> Result<Vec<crate::team::store::TeamMailboxRecord>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::read_inbox(
+            &db,
+            &team_id,
+            &member_id,
+            include_read.unwrap_or(false),
+            mark_read.unwrap_or(true),
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_check_lease_conflicts(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+    task_id: String,
+) -> Result<Vec<crate::team::dag::LeaseConflict>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::check_lease_conflicts(&db, &team_id, &member_id, &task_id)
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_record_member_usage(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+    delta_tokens: u64,
+    delta_cost_usd: f64,
+) -> Result<bool, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::record_member_usage(&db, &team_id, &member_id, delta_tokens, delta_cost_usd)
+            .map_err(native_error)
+    })
+    .await
+}
+
+// ============================================================================
+// Workbench Compare Groups & Session Meta SQLite persistence (R2 / R3)
+// ============================================================================
+
+fn default_json_object() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchCompareGroupRecord {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub repository_root: String,
+    #[serde(default)]
+    pub adopted_candidate_id: Option<String>,
+    pub data: serde_json::Value,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchSessionMetaRecord {
+    pub session_id: String,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub sort_order: Option<i64>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub custom_name: Option<String>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub fork_anchor_id: Option<String>,
+    #[serde(default)]
+    pub handoff_source_id: Option<String>,
+    #[serde(default = "default_json_object")]
+    pub meta: serde_json::Value,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchSessionMetaPatch {
+    pub session_id: String,
+    #[serde(default)]
+    pub starred: Option<bool>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub sort_order: Option<Option<i64>>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub custom_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub parent_session_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub fork_anchor_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub handoff_source_id: Option<Option<String>>,
+    #[serde(default)]
+    pub meta: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchLegacyMetaMigration {
+    #[serde(default)]
+    pub compare_groups: Vec<WorkbenchCompareGroupRecord>,
+    #[serde(default)]
+    pub session_meta: Vec<WorkbenchSessionMetaRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchMetaMigrationResult {
+    pub imported_compare_groups: usize,
+    pub imported_session_meta: usize,
+    pub already_migrated: bool,
+}
+
+const WORKBENCH_LEGACY_MIGRATED_KEY: &str = "workbench_legacy_meta_migrated";
+
+fn list_workbench_compare_groups_in_db(
+    db: &Database,
+) -> Result<Vec<WorkbenchCompareGroupRecord>, String> {
+    db.with_read_connection(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, repository_root, adopted_candidate_id, data_json, created_at, updated_at
+                 FROM workbench_compare_groups
+                 ORDER BY updated_at DESC, created_at DESC, id
+                 LIMIT 50",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                let data_json: String = row.get(4)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    data_json,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, title, repository_root, adopted_candidate_id, data_json, created_at, updated_at) =
+                row.map_err(|e| e.to_string())?;
+            let data = serde_json::from_str(&data_json).unwrap_or_else(|_| default_json_object());
+            out.push(WorkbenchCompareGroupRecord {
+                id,
+                title,
+                repository_root,
+                adopted_candidate_id,
+                data,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+fn save_workbench_compare_group_in_db(
+    db: &Database,
+    mut group: WorkbenchCompareGroupRecord,
+) -> Result<WorkbenchCompareGroupRecord, String> {
+    let id = group.id.trim().to_owned();
+    if id.is_empty() || id.len() > 128 {
+        return Err("对比分组 ID 无效".into());
+    }
+    group.id = id;
+    let now = crate::team::store::now_ms();
+    if group.created_at <= 0 {
+        group.created_at = now;
+    }
+    group.updated_at = now;
+    let data_json = serde_json::to_string(&group.data).map_err(|e| e.to_string())?;
+    db.with_connection(|conn| {
+        conn.execute(
+            "INSERT INTO workbench_compare_groups
+               (id, title, repository_root, adopted_candidate_id, data_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               repository_root = excluded.repository_root,
+               adopted_candidate_id = excluded.adopted_candidate_id,
+               data_json = excluded.data_json,
+               updated_at = excluded.updated_at",
+            rusqlite::params![
+                group.id,
+                group.title,
+                group.repository_root,
+                group.adopted_candidate_id,
+                data_json,
+                group.created_at,
+                group.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(group)
+    })
+}
+
+fn delete_workbench_compare_group_in_db(db: &Database, id: &str) -> Result<(), String> {
+    db.with_connection(|conn| {
+        conn.execute("DELETE FROM workbench_compare_groups WHERE id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+fn list_workbench_session_meta_in_db(
+    db: &Database,
+) -> Result<Vec<WorkbenchSessionMetaRecord>, String> {
+    db.with_read_connection(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, starred, pinned, sort_order, archived, custom_name,
+                        parent_session_id, fork_anchor_id, handoff_source_id, meta_json, updated_at
+                 FROM workbench_session_meta
+                 ORDER BY archived ASC, pinned DESC, sort_order ASC, updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                let meta_json: String = row.get(9)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, i64>(2)? != 0,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, i64>(4)? != 0,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    meta_json,
+                    row.get::<_, i64>(10)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                session_id,
+                starred,
+                pinned,
+                sort_order,
+                archived,
+                custom_name,
+                parent_session_id,
+                fork_anchor_id,
+                handoff_source_id,
+                meta_json,
+                updated_at,
+            ) = row.map_err(|e| e.to_string())?;
+            let meta = serde_json::from_str(&meta_json).unwrap_or_else(|_| default_json_object());
+            out.push(WorkbenchSessionMetaRecord {
+                session_id,
+                starred,
+                pinned,
+                sort_order,
+                archived,
+                custom_name,
+                parent_session_id,
+                fork_anchor_id,
+                handoff_source_id,
+                meta,
+                updated_at,
+            });
+        }
+        Ok(out)
+    })
+}
+
+fn upsert_workbench_session_meta_in_db(
+    db: &Database,
+    patch: WorkbenchSessionMetaPatch,
+) -> Result<WorkbenchSessionMetaRecord, String> {
+    use rusqlite::OptionalExtension;
+    let session_id = patch.session_id.trim().to_owned();
+    if session_id.is_empty() || session_id.len() > 256 {
+        return Err("会话元数据 ID 无效".into());
+    }
+    let now = crate::team::store::now_ms();
+    db.with_connection(|conn| {
+        let existing: Option<WorkbenchSessionMetaRecord> = conn
+            .query_row(
+                "SELECT session_id, starred, pinned, sort_order, archived, custom_name,
+                        parent_session_id, fork_anchor_id, handoff_source_id, meta_json, updated_at
+                 FROM workbench_session_meta WHERE session_id = ?1",
+                [&session_id],
+                |row| {
+                    let meta_json: String = row.get(9)?;
+                    Ok(WorkbenchSessionMetaRecord {
+                        session_id: row.get(0)?,
+                        starred: row.get::<_, i64>(1)? != 0,
+                        pinned: row.get::<_, i64>(2)? != 0,
+                        sort_order: row.get(3)?,
+                        archived: row.get::<_, i64>(4)? != 0,
+                        custom_name: row.get(5)?,
+                        parent_session_id: row.get(6)?,
+                        fork_anchor_id: row.get(7)?,
+                        handoff_source_id: row.get(8)?,
+                        meta: serde_json::from_str(&meta_json)
+                            .unwrap_or_else(|_| default_json_object()),
+                        updated_at: row.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut next = existing.unwrap_or(WorkbenchSessionMetaRecord {
+            session_id: session_id.clone(),
+            starred: false,
+            pinned: false,
+            sort_order: None,
+            archived: false,
+            custom_name: None,
+            parent_session_id: None,
+            fork_anchor_id: None,
+            handoff_source_id: None,
+            meta: default_json_object(),
+            updated_at: now,
+        });
+        if let Some(v) = patch.starred {
+            next.starred = v;
+        }
+        if let Some(v) = patch.pinned {
+            next.pinned = v;
+        }
+        if let Some(v) = patch.sort_order {
+            next.sort_order = v;
+        }
+        if let Some(v) = patch.archived {
+            next.archived = v;
+        }
+        if let Some(v) = patch.custom_name {
+            next.custom_name = v.and_then(|s| {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+        }
+        if let Some(v) = patch.parent_session_id {
+            next.parent_session_id = v.and_then(|s| {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+        }
+        if let Some(v) = patch.fork_anchor_id {
+            next.fork_anchor_id = v.and_then(|s| {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+        }
+        if let Some(v) = patch.handoff_source_id {
+            next.handoff_source_id = v.and_then(|s| {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+        }
+        if let Some(v) = patch.meta {
+            next.meta = if v.is_object() {
+                v
+            } else {
+                default_json_object()
+            };
+        }
+        next.updated_at = now;
+        let meta_json = serde_json::to_string(&next.meta).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO workbench_session_meta
+               (session_id, starred, pinned, sort_order, archived, custom_name,
+                parent_session_id, fork_anchor_id, handoff_source_id, meta_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(session_id) DO UPDATE SET
+               starred = excluded.starred,
+               pinned = excluded.pinned,
+               sort_order = excluded.sort_order,
+               archived = excluded.archived,
+               custom_name = excluded.custom_name,
+               parent_session_id = excluded.parent_session_id,
+               fork_anchor_id = excluded.fork_anchor_id,
+               handoff_source_id = excluded.handoff_source_id,
+               meta_json = excluded.meta_json,
+               updated_at = excluded.updated_at",
+            rusqlite::params![
+                next.session_id,
+                i64::from(next.starred),
+                i64::from(next.pinned),
+                next.sort_order,
+                i64::from(next.archived),
+                next.custom_name,
+                next.parent_session_id,
+                next.fork_anchor_id,
+                next.handoff_source_id,
+                meta_json,
+                next.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(next)
+    })
+}
+
+fn delete_workbench_session_meta_in_db(db: &Database, session_id: &str) -> Result<(), String> {
+    db.with_connection(|conn| {
+        conn.execute(
+            "DELETE FROM workbench_session_meta WHERE session_id = ?1",
+            [session_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+fn migrate_workbench_meta_from_legacy_in_db(
+    db: &Database,
+    payload: WorkbenchLegacyMetaMigration,
+) -> Result<WorkbenchMetaMigrationResult, String> {
+    let now = crate::team::store::now_ms();
+    db.with_connection(|conn| {
+        let already: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_settings WHERE key = ?1)",
+                [WORKBENCH_LEGACY_MIGRATED_KEY],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if already {
+            return Ok(WorkbenchMetaMigrationResult {
+                imported_compare_groups: 0,
+                imported_session_meta: 0,
+                already_migrated: true,
+            });
+        }
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut imported_compare_groups = 0usize;
+        for group in payload.compare_groups.into_iter().take(50) {
+            let id = group.id.trim().to_owned();
+            if id.is_empty() || id.len() > 128 {
+                continue;
+            }
+            let created_at = if group.created_at > 0 { group.created_at } else { now };
+            let updated_at = if group.updated_at > 0 { group.updated_at } else { created_at };
+            let data_json = serde_json::to_string(&group.data).map_err(|e| e.to_string())?;
+            let changed = tx
+                .execute(
+                    "INSERT OR IGNORE INTO workbench_compare_groups
+                       (id, title, repository_root, adopted_candidate_id, data_json, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![
+                        id,
+                        group.title,
+                        group.repository_root,
+                        group.adopted_candidate_id,
+                        data_json,
+                        created_at,
+                        updated_at,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            imported_compare_groups += changed;
+        }
+        let mut imported_session_meta = 0usize;
+        for meta in payload.session_meta.into_iter().take(1000) {
+            let sid = meta.session_id.trim().to_owned();
+            if sid.is_empty() || sid.len() > 256 {
+                continue;
+            }
+            let updated_at = if meta.updated_at > 0 { meta.updated_at } else { now };
+            let meta_val = if meta.meta.is_object() {
+                meta.meta
+            } else {
+                default_json_object()
+            };
+            let meta_json = serde_json::to_string(&meta_val).map_err(|e| e.to_string())?;
+            let changed = tx
+                .execute(
+                    "INSERT OR IGNORE INTO workbench_session_meta
+                       (session_id, starred, pinned, sort_order, archived, custom_name,
+                        parent_session_id, fork_anchor_id, handoff_source_id, meta_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    rusqlite::params![
+                        sid,
+                        i64::from(meta.starred),
+                        i64::from(meta.pinned),
+                        meta.sort_order,
+                        i64::from(meta.archived),
+                        meta.custom_name,
+                        meta.parent_session_id,
+                        meta.fork_anchor_id,
+                        meta.handoff_source_id,
+                        meta_json,
+                        updated_at,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            imported_session_meta += changed;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, '1')",
+            [WORKBENCH_LEGACY_MIGRATED_KEY],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(WorkbenchMetaMigrationResult {
+            imported_compare_groups,
+            imported_session_meta,
+            already_migrated: false,
+        })
+    })
+}
+
+#[tauri::command]
+pub async fn list_workbench_compare_groups(
+    app: AppHandle,
+) -> Result<Vec<WorkbenchCompareGroupRecord>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            list_workbench_compare_groups_in_db(db).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_workbench_compare_group(
+    app: AppHandle,
+    group: WorkbenchCompareGroupRecord,
+) -> Result<WorkbenchCompareGroupRecord, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            save_workbench_compare_group_in_db(db, group).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_workbench_compare_group(
+    app: AppHandle,
+    id: String,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            delete_workbench_compare_group_in_db(db, &id).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_workbench_session_meta(
+    app: AppHandle,
+) -> Result<Vec<WorkbenchSessionMetaRecord>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            list_workbench_session_meta_in_db(db).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn upsert_workbench_session_meta(
+    app: AppHandle,
+    meta: WorkbenchSessionMetaPatch,
+) -> Result<WorkbenchSessionMetaRecord, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            upsert_workbench_session_meta_in_db(db, meta).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_workbench_session_meta(
+    app: AppHandle,
+    session_id: String,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            delete_workbench_session_meta_in_db(db, &session_id).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn migrate_workbench_meta_from_legacy(
+    app: AppHandle,
+    payload: WorkbenchLegacyMetaMigration,
+) -> Result<WorkbenchMetaMigrationResult, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            migrate_workbench_meta_from_legacy_in_db(db, payload).map_err(native_error)
+        })
+    })
+    .await
+}
+
+// ============================================================================
+// ACP `/btw` read-only side question (R3)
+// ============================================================================
+
+#[tauri::command]
+pub async fn acp_side_question(
+    session_id: String,
+    question: String,
+) -> Result<crate::acp::AcpSideQuestionResult, ApiError> {
+    blocking(move || crate::acp::side_question(&session_id, &question).map_err(native_error)).await
+}
+
+// ============================================================================
+// Provider batch connectivity check (R4)
+// ============================================================================
+
+static BATCH_CHECK_CANCELS: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+> = std::sync::OnceLock::new();
+
+fn batch_check_cancels(
+) -> &'static Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>> {
+    BATCH_CHECK_CANCELS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+#[tauri::command]
+pub async fn batch_check_registered_connections(
+    app: AppHandle,
+    tool_id: String,
+    profile_ids: Option<Vec<String>>,
+    batch_id: Option<String>,
+) -> Result<Vec<models::BatchConnectionCheckResult>, ApiError> {
+    blocking(move || {
+        let key = batch_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let mut map = batch_check_cancels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.insert(key.clone(), Arc::clone(&cancel_flag));
+        }
+        struct CancelGuard(String);
+        impl Drop for CancelGuard {
+            fn drop(&mut self) {
+                if let Ok(mut map) = batch_check_cancels().lock() {
+                    map.remove(&self.0);
+                }
+            }
+        }
+        let _guard = CancelGuard(key);
+        let db = app.state::<AppState>().database(&app)?;
+        crate::native::workspace::batch_check_saved_profiles(
+            &adapters::Registry::builtins(),
+            &db,
+            &tool_id,
+            profile_ids.as_deref(),
+            &AppCredentialStore,
+            || cancel_flag.load(std::sync::atomic::Ordering::Acquire),
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_batch_connection_check(batch_id: String) -> Result<(), ApiError> {
+    if let Ok(map) = batch_check_cancels().lock() {
+        if let Some(flag) = map.get(&batch_id) {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Cross-CLI Doctor & fast first-run tool scan (R5)
+// ============================================================================
+
+#[tauri::command]
+pub async fn run_doctor(
+    app: AppHandle,
+    tool_id: Option<String>,
+    project_path: Option<String>,
+) -> Result<crate::native::doctor::DoctorReport, ApiError> {
+    blocking(move || {
+        let home = home()?;
+        let db = app.state::<AppState>().database(&app)?;
+        let project = project_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Path::new);
+        crate::native::doctor::run_doctor(
+            &db,
+            &adapters::Registry::builtins(),
+            &home,
+            tool_id.as_deref(),
+            project,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn scan_installed_tools_fast(
+    app: AppHandle,
+    probe_versions: Option<bool>,
+) -> Result<Vec<crate::native::doctor::InstalledToolScanItem>, ApiError> {
+    blocking(move || {
+        let home = home()?;
+        let db = app.state::<AppState>().database(&app)?;
+        crate::native::doctor::scan_installed_tools_fast(
+            &db,
+            &adapters::Registry::builtins(),
+            &home,
+            probe_versions.unwrap_or(true),
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+// ============================================================================
+// On-demand MCP server runtime probe (R6)
+// ============================================================================
+
+#[tauri::command]
+pub async fn probe_mcp_server(
+    app: AppHandle,
+    target: resources::mcp_probe::McpProbeTarget,
+) -> Result<resources::mcp_probe::McpProbeResult, ApiError> {
+    let spec = blocking(move || {
+        let home = home()?;
+        let db = app.state::<AppState>().database(&app)?;
+        resources::mcp_probe::resolve_target(&db, &adapters::Registry::builtins(), &home, target)
+            .map_err(native_error)
+    })
+    .await?;
+    Ok(resources::mcp_probe::probe_mcp_spec(spec, std::time::Duration::from_secs(10)).await)
+}
+
+// ============================================================================
+// Remote Skill discovery, GitHub import, public index search & updates (R7)
+// ============================================================================
+
+#[tauri::command]
+pub async fn inspect_github_skills(
+    source: String,
+) -> Result<resources::skill_remote::GitHubSkillDiscovery, ApiError> {
+    blocking(move || resources::skill_remote::inspect_github_skills(&source).map_err(native_error))
+        .await
+}
+
+#[tauri::command]
+pub async fn preview_github_skill(
+    app: AppHandle,
+    source: String,
+    subpath: Option<String>,
+    source_kind: Option<String>,
+) -> Result<resources::skills::SkillImportPreview, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            resources::skill_remote::preview_github_skill(
+                db,
+                &source,
+                subpath.as_deref(),
+                source_kind.as_deref(),
+            )
+            .map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_github_skill(
+    app: AppHandle,
+    source: String,
+    subpath: Option<String>,
+    source_kind: Option<String>,
+    expected_new: Option<String>,
+    expected_existing: Option<String>,
+) -> Result<resources::skills::SkillPackage, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            resources::skill_remote::import_github_skill(
+                db,
+                &source,
+                subpath.as_deref(),
+                source_kind.as_deref(),
+                expected_new.as_deref(),
+                expected_existing.as_deref(),
+            )
+            .map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn search_public_skill_index(
+    query: String,
+    index_url: Option<String>,
+) -> Result<resources::skill_remote::PublicSkillSearchResult, ApiError> {
+    blocking(move || {
+        resources::skill_remote::search_public_skill_index(&query, index_url.as_deref())
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn check_skill_updates(
+    app: AppHandle,
+    package_id: String,
+) -> Result<resources::skill_remote::SkillUpdateCheck, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            resources::skills::check_skill_updates(db, &package_id).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn check_all_skill_updates(
+    app: AppHandle,
+) -> Result<Vec<resources::skill_remote::SkillUpdateCheck>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            resources::skills::check_all_skill_updates(db).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_skill_update(
+    app: AppHandle,
+    package_id: String,
+    expected_new: String,
+    expected_existing: String,
+) -> Result<resources::skills::SkillPackage, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            resources::skill_remote::apply_skill_update(
+                db,
+                &package_id,
+                &expected_new,
+                &expected_existing,
+            )
+            .map_err(native_error)
+        })
+    })
+    .await
+}
+
+// ============================================================================
+// Global Quota Alerts evaluation (R8)
+// ============================================================================
+
+#[tauri::command]
+pub async fn list_quota_alerts(
+    app: AppHandle,
+) -> Result<Vec<crate::usage::QuotaAlert>, crate::usage::UsageError> {
+    usage_blocking(app, crate::usage::evaluate_all_alerts).await
+}
+
+// ============================================================================
+// History FTS5 backfill & batch export (R11)
+// ============================================================================
+
+#[tauri::command]
+pub async fn start_history_fts_backfill(
+    app: AppHandle,
+) -> Result<history::FtsBackfillProgress, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        history::start_fts_backfill(db).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_history_fts_backfill_progress(
+    app: AppHandle,
+) -> Result<history::FtsBackfillProgress, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            history::fts_backfill_progress(db).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_history_fts_backfill() -> Result<(), ApiError> {
+    history::cancel_fts_backfill();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_history_sessions_batch(
+    app: AppHandle,
+    ids: Vec<String>,
+    format: String,
+    destination: String,
+) -> Result<history::BatchExportResult, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            history::export_history_sessions_batch(db, &ids, &format, Path::new(&destination))
+                .map_err(native_error)
+        })
+    })
+    .await
+}
+
+// ============================================================================
+// SSH config read-only import & remote host health probe (R12)
+// ============================================================================
+
+#[tauri::command]
+pub async fn preview_ssh_config_import(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<crate::remote::SshConfigImportPreview, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::remote::ensure_enabled(&db).map_err(|e| native_error(e.to_string()))?;
+        let path_ref = path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Path::new);
+        crate::remote::preview_ssh_config_import(&db, path_ref)
+            .map_err(|e| native_error(e.to_string()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_ssh_config_hosts(
+    app: AppHandle,
+    path: Option<String>,
+    selections: Vec<crate::remote::SshConfigImportSelection>,
+) -> Result<crate::remote::SshConfigImportResult, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::remote::ensure_enabled(&db).map_err(|e| native_error(e.to_string()))?;
+        let path_ref = path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Path::new);
+        crate::remote::import_ssh_config_hosts(&db, path_ref, &selections)
+            .map_err(|e| native_error(e.to_string()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn probe_remote_target_health(
+    app: AppHandle,
+    target_id: String,
+) -> Result<crate::remote::RemoteProbe, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::remote::ensure_enabled(&db).map_err(|e| native_error(e.to_string()))?;
+        let target = crate::remote::target(&db, &target_id)
+            .map_err(|e| native_error(e.to_string()))?;
+        Ok(crate::remote::probe_target_health(&target))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod remote_project_ref_tests {
+    use super::*;
+    use serde_json::json;
 
+    #[test]
+    fn workbench_meta_compare_groups_and_idempotent_legacy_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("cliora.db")).unwrap();
+
+        // Save and read compare group.
+        let saved = save_workbench_compare_group_in_db(
+            &db,
+            WorkbenchCompareGroupRecord {
+                id: "cmp-1".into(),
+                title: "Auth Refactor".into(),
+                repository_root: "/repo".into(),
+                adopted_candidate_id: None,
+                data: json!({ "prompt": "Refactor auth", "candidates": [] }),
+                created_at: 1000,
+                updated_at: 1000,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.id, "cmp-1");
+        assert_eq!(list_workbench_compare_groups_in_db(&db).unwrap().len(), 1);
+
+        // Partial upsert preserves existing fields; explicit null clears a field.
+        let meta1 = upsert_workbench_session_meta_in_db(
+            &db,
+            WorkbenchSessionMetaPatch {
+                session_id: "s-child".into(),
+                starred: Some(true),
+                custom_name: Some(Some("Branch A".into())),
+                parent_session_id: Some(Some("s-parent".into())),
+                fork_anchor_id: Some(Some("msg-3".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(meta1.starred);
+        assert_eq!(meta1.custom_name.as_deref(), Some("Branch A"));
+        assert_eq!(meta1.parent_session_id.as_deref(), Some("s-parent"));
+        assert_eq!(meta1.fork_anchor_id.as_deref(), Some("msg-3"));
+
+        let meta2 = upsert_workbench_session_meta_in_db(
+            &db,
+            WorkbenchSessionMetaPatch {
+                session_id: "s-child".into(),
+                pinned: Some(true),
+                custom_name: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(meta2.starred, "omitted fields must be preserved");
+        assert!(meta2.pinned);
+        assert_eq!(meta2.custom_name, None, "explicit null clears field");
+        assert_eq!(meta2.parent_session_id.as_deref(), Some("s-parent"));
+
+        // One-time legacy migration imports missing rows without overwriting existing rows.
+        let first = migrate_workbench_meta_from_legacy_in_db(
+            &db,
+            WorkbenchLegacyMetaMigration {
+                compare_groups: vec![
+                    WorkbenchCompareGroupRecord {
+                        id: "cmp-1".into(),
+                        title: "Stale Legacy".into(),
+                        repository_root: "/old".into(),
+                        adopted_candidate_id: None,
+                        data: json!({}),
+                        created_at: 1,
+                        updated_at: 1,
+                    },
+                    WorkbenchCompareGroupRecord {
+                        id: "cmp-2".into(),
+                        title: "Migrated Group".into(),
+                        repository_root: "/repo2".into(),
+                        adopted_candidate_id: None,
+                        data: json!({ "prompt": "Hello" }),
+                        created_at: 2,
+                        updated_at: 2,
+                    },
+                ],
+                session_meta: vec![
+                    WorkbenchSessionMetaRecord {
+                        session_id: "s-child".into(),
+                        starred: false,
+                        pinned: false,
+                        sort_order: None,
+                        archived: true,
+                        custom_name: Some("Old Name".into()),
+                        parent_session_id: None,
+                        fork_anchor_id: None,
+                        handoff_source_id: None,
+                        meta: json!({}),
+                        updated_at: 1,
+                    },
+                    WorkbenchSessionMetaRecord {
+                        session_id: "s-legacy".into(),
+                        starred: true,
+                        pinned: false,
+                        sort_order: Some(3),
+                        archived: false,
+                        custom_name: Some("Legacy Session".into()),
+                        parent_session_id: None,
+                        fork_anchor_id: None,
+                        handoff_source_id: Some("s-src".into()),
+                        meta: json!({}),
+                        updated_at: 2,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert!(!first.already_migrated);
+        assert_eq!(first.imported_compare_groups, 1);
+        assert_eq!(first.imported_session_meta, 1);
+
+        // Second call is strictly a no-op.
+        let second = migrate_workbench_meta_from_legacy_in_db(
+            &db,
+            WorkbenchLegacyMetaMigration {
+                compare_groups: vec![WorkbenchCompareGroupRecord {
+                    id: "cmp-3".into(),
+                    title: "Should Not Import".into(),
+                    repository_root: "/repo3".into(),
+                    adopted_candidate_id: None,
+                    data: json!({}),
+                    created_at: 3,
+                    updated_at: 3,
+                }],
+                session_meta: vec![],
+            },
+        )
+        .unwrap();
+        assert!(second.already_migrated);
+        assert_eq!(second.imported_compare_groups, 0);
+        assert_eq!(list_workbench_compare_groups_in_db(&db).unwrap().len(), 2);
+
+        // Delete works cleanly.
+        delete_workbench_compare_group_in_db(&db, "cmp-2").unwrap();
+        assert_eq!(list_workbench_compare_groups_in_db(&db).unwrap().len(), 1);
+        delete_workbench_session_meta_in_db(&db, "s-legacy").unwrap();
+        assert_eq!(list_workbench_session_meta_in_db(&db).unwrap().len(), 1);
+    }
 }

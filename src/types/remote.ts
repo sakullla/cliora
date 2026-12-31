@@ -88,6 +88,8 @@ export type RemoteProbe = {
   pathSep?: '/' | '\\' | string | null;
   drives?: string[] | null;
   agentVersion?: string | null;
+  /** End-to-end SSH probe round-trip latency in milliseconds (R12). */
+  rttMs?: number | null;
 };
 
 export type RemoteCliProbe = {
@@ -159,3 +161,48 @@ export type RemoteResourceLayout = {
 };
 
 export type RemoteSkillDirectory = { relative: string; readOnly: boolean; detail: string };
+
+/** One concrete host parsed from ~/.ssh/config for read-only import preview (R12). */
+export type SshConfigImportCandidate = {
+  alias: string;
+  hostName: string;
+  user: string;
+  userInferred: boolean;
+  port: number;
+  identityFile?: string | null;
+  proxyJump?: string | null;
+  sshConfig?: string | null;
+  unsupportedDirectives: string[];
+  sourceFile: string;
+  duplicate: boolean;
+  duplicateTargetId?: string | null;
+  duplicateReason?: string | null;
+};
+
+export type SshConfigImportPreview = {
+  sourcePath: string;
+  candidates: SshConfigImportCandidate[];
+  skippedPatterns: string[];
+  warnings: string[];
+};
+
+export type SshConfigImportSelection = {
+  alias: string;
+  name?: string | null;
+  user?: string | null;
+  port?: number | null;
+  defaultPath?: string | null;
+  overwriteDuplicate?: boolean;
+};
+
+export type SshConfigImportSkipped = {
+  alias: string;
+  reason: string;
+};
+
+export type SshConfigImportResult = {
+  sourcePath: string;
+  imported: RemoteTarget[];
+  skipped: SshConfigImportSkipped[];
+  warnings: string[];
+};

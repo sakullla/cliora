@@ -17,7 +17,27 @@ export type HistorySession = { id: string; toolId: string; nativeId: string | nu
 /** What a record lacks to be continued; mirrors `history::ResumeBlock`. */
 export type ResumeBlock = 'missing_id' | 'missing_directory' | 'source_unreadable';
 export type HistoryDetail = { session: HistorySession; messages: HistoryMessage[]; usage: UsageEvent[]; children?: ChildSession[]; totals: UsageTotals; resumeReason: string | null; resumeBlock?: ResumeBlock | null; originalCwdMissing?: boolean; effectiveCwd?: string | null };
-export type HistoryFilter = { toolId?: string | null; model?: string | null; projectId?: string | null; search?: string | null; fromMs?: number | null; toMs?: number | null; favoriteOnly?: boolean; tools?: string[] | null; limit?: number | null };
+export type HistorySort = 'recent' | 'relevance';
+export type HistoryFilter = { toolId?: string | null; model?: string | null; projectId?: string | null; search?: string | null; fromMs?: number | null; toMs?: number | null; favoriteOnly?: boolean; tools?: string[] | null; limit?: number | null; filePath?: string | null; sortBy?: HistorySort | null };
+export type FtsBackfillProgress = {
+  running: boolean;
+  cancelled: boolean;
+  completed: number;
+  total: number;
+  indexedTotal: number;
+  sessionTotal: number;
+  complete: boolean;
+  error?: string | null;
+};
+export type BatchExportSkippedItem = { sessionId: string; reason: string };
+export type BatchExportResult = {
+  destination: string;
+  format: string;
+  requestedCount: number;
+  exportedCount: number;
+  skipped: BatchExportSkippedItem[];
+  files: string[];
+};
 export type HistoryPrice = { toolId: string; model: string; currency: string; inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion: number; cacheWritePerMillion: number; source: string; updatedAt: number };
 /** Disjoint token buckets: `input` is fresh prompt tokens, never including cache. */
 export type UsageTotals = { nativeCostUsd?: number | null; nativeUsage?: NativeUsageTotal[]; unknownTokenRecords?: number; requests: number; usageRecords: number; unknownRequestRecords: number; sessions: number; input: number; cacheRead: number; cacheWrite: number; output: number; total: number; cost: number | null; unpricedTokens: number };

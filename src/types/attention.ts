@@ -32,6 +32,16 @@ export type NotificationPreferences = {
   dndEnd: string;
   shortcutEnabled: boolean;
   shortcut: string;
+  /** Enable quota low-remaining, depletion-risk, and budget alerts (R8). */
+  quotaAlertsEnabled?: boolean;
+  /** Alert threshold in percent remaining (0..100, default 20). */
+  quotaLowThresholdPct?: number;
+  /** Alert when projected burn-down hits exhaustion before window reset. */
+  quotaDepletionAlert?: boolean;
+  /** Optional daily estimated cost budget threshold in USD. */
+  dailyCostBudgetUsd?: number | null;
+  /** Optional monthly estimated cost budget threshold in USD. */
+  monthlyCostBudgetUsd?: number | null;
 };
 
 export type NotificationStatus = {
@@ -56,6 +66,11 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   dndEnd: '08:00',
   shortcutEnabled: true,
   shortcut: 'CmdOrCtrl+Shift+U',
+  quotaAlertsEnabled: true,
+  quotaLowThresholdPct: 20,
+  quotaDepletionAlert: true,
+  dailyCostBudgetUsd: null,
+  monthlyCostBudgetUsd: null,
 };
 
 /** Older UI stubs and browser defaults may omit the object; one default keeps them readable. */
