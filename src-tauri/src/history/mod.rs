@@ -3288,5 +3288,138 @@ mod fts_and_export_tests {
         assert!(dir_file_text.contains("Exportable session"));
         assert!(!dir_file_text.contains("sk-proj-secret1234567890"));
     }
+
+    #[test]
+    fn chinese_sessions_non_whitespace_secrets_and_root_files_end_to_end() {
+        let temp = tempfile::tempdir().unwrap();
+        let native_dir = temp.path().join("native");
+        let export_dir = temp.path().join("exports");
+        fs::create_dir_all(&native_dir).unwrap();
+        fs::create_dir_all(&export_dir).unwrap();
+        let db = Database::open(&temp.path().join("rework-e2e.db")).unwrap();
+
+        let source = HistorySource {
+            native_title: None,
+            path: native_dir.join("rollout-cn.jsonl"),
+            native_id: Some("nat-cn-1".into()),
+            fingerprint: "fp-cn-1".into(),
+            fingerprint_error: None,
+        };
+        let mut parsed = ParsedSession::new();
+        parsed.title = "工具: codex 配置=1 说明: 检查登录".into();
+        parsed.cwd = Some("/workspace/cliora".into());
+        parsed.updated_at = Some(5_000);
+        parsed.add_message(
+            "m1".into(),
+            "user",
+            "说明: 检查登录\nTOKEN=sk-proj-1234567890abcdef1234567890\nAWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n{\"token\":\"ghp_1234567890abcdefghij123456\"}\nhttps://oauth2:ghp_1234567890abcdefghij123456@github.com/org/repo.git".into(),
+            Some(5_000),
+        );
+        parsed.add_message(
+            "m2".into(),
+            "assistant",
+            "🚀: 已修改根目录文件\n+++ b/Cargo.toml\n*** Update File: package.json".into(),
+            Some(5_001),
+        );
+
+        let encoded = EncodedSession::new(parsed).unwrap();
+        db.with_connection(|conn| {
+            store_encoded_session(conn, "codex", &source, &encoded, &HashMap::new())
+        })
+        .unwrap();
+
+        // Also test unindexed backfill path with Chinese text + separators.
+        insert_raw_session(
+            &db,
+            "cn-legacy",
+            "codex",
+            "/tmp/cn-legacy.jsonl",
+            "工具: claude_code 说明: 回归",
+            Some("/workspace/cliora"),
+            None,
+            6_000,
+            false,
+            &serde_json::json!([
+                {"id":"1","role":"user","text":"配置=2 TOKEN=sk-proj-legacy1234567890abcdef1234"}
+            ])
+            .to_string(),
+            false,
+        );
+        let backfill = backfill_fts_controlled(&db, &|| false).unwrap();
+        assert!(backfill.complete);
+        assert_eq!(backfill.indexed_total, 2);
+
+        // Verify FTS5 content has zero leaked secrets and indexes root files `Cargo.toml` / `package.json`.
+        let (fts_body, fts_paths): (String, String) = db
+            .with_read_connection(|conn| {
+                conn.query_row(
+                    "SELECT body, file_paths FROM history_sessions_fts WHERE title LIKE '%工具: codex%'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        for secret in [
+            "sk-proj-1234567890abcdef1234567890",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ghp_1234567890abcdefghij123456",
+        ] {
+            assert!(!fts_body.contains(secret), "secret leaked into FTS5 body: {fts_body}");
+        }
+        assert!(fts_paths.contains("Cargo.toml"), "missing Cargo.toml in {fts_paths}");
+        assert!(fts_paths.contains("package.json"), "missing package.json in {fts_paths}");
+
+        // FTS5 file_path filter must match root-level modified files.
+        let cargo_hits = list(
+            &db,
+            &HistoryFilter {
+                file_path: Some("Cargo.toml".into()),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cargo_hits.len(), 1);
+        let pkg_hits = list(
+            &db,
+            &HistoryFilter {
+                file_path: Some("package.json".into()),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(pkg_hits.len(), 1);
+
+        // Single export & batch export must succeed without panic and redact all 4 secret formats.
+        let cn_id = cargo_hits[0].id.clone();
+        let single_md = export_dir.join("single-cn.md");
+        export(&db, &cn_id, "markdown", &single_md).unwrap();
+        let batch_json = export_dir.join("batch-cn.json");
+        let batch = export_history_sessions_batch(
+            &db,
+            &[cn_id, "cn-legacy".into()],
+            "json",
+            &batch_json,
+        )
+        .unwrap();
+        assert_eq!(batch.exported_count, 2);
+
+        for exported_path in [&single_md, &batch_json] {
+            let text = fs::read_to_string(exported_path).unwrap();
+            assert!(text.contains("工具: codex"));
+            for secret in [
+                "sk-proj-1234567890abcdef1234567890",
+                "AKIAIOSFODNN7EXAMPLE",
+                "ghp_1234567890abcdefghij123456",
+                "sk-proj-legacy1234567890abcdef1234",
+            ] {
+                assert!(
+                    !text.contains(secret),
+                    "secret {secret} leaked into {}",
+                    exported_path.display()
+                );
+            }
+        }
+    }
 }
 

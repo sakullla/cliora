@@ -3592,22 +3592,23 @@ fn expand_ssh_config_input_path(path: &Path) -> std::path::PathBuf {
 
 fn find_duplicate_target<'a>(
     existing: &'a [RemoteTarget],
-    alias: &str,
-    host_name: &str,
+    target_name: &str,
+    candidate_hosts: &[&str],
     port: u16,
     user: &str,
 ) -> Option<(&'a RemoteTarget, &'static str)> {
     if let Some(found) = existing
         .iter()
-        .find(|target| target.name.eq_ignore_ascii_case(alias))
+        .find(|target| target.name.eq_ignore_ascii_case(target_name))
     {
         return Some((found, "name"));
     }
     if let Some(found) = existing.iter().find(|target| {
         target.port == port
             && target.user.eq_ignore_ascii_case(user)
-            && (target.host.eq_ignore_ascii_case(host_name)
-                || target.host.eq_ignore_ascii_case(alias))
+            && candidate_hosts
+                .iter()
+                .any(|host| !host.is_empty() && target.host.eq_ignore_ascii_case(host))
     }) {
         return Some((found, "endpoint"));
     }
@@ -3664,7 +3665,7 @@ pub fn preview_ssh_config_import(
             let duplicate = find_duplicate_target(
                 &existing,
                 &entry.alias,
-                &entry.host_name,
+                &[entry.alias.as_str(), entry.host_name.as_str()],
                 entry.port,
                 &user,
             );
@@ -3777,7 +3778,11 @@ pub fn import_ssh_config_hosts(
         let existing_match = find_duplicate_target(
             &existing,
             &target_name,
-            &candidate.host_name,
+            &[
+                target_host.as_str(),
+                candidate.alias.as_str(),
+                candidate.host_name.as_str(),
+            ],
             target_port,
             &target_user,
         );
@@ -5046,6 +5051,89 @@ Host *.wildcard !negated
             assert_eq!(health.stage, PROBE_ERROR_REMOTE_PATH);
             assert!(health.rtt_ms.is_some());
         });
+    }
+
+    #[test]
+    fn ssh_config_reimport_proxy_jump_with_different_custom_name_detects_duplicate() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("remote-proxyjump-dup.db")).unwrap();
+        let config_path = temp.path().join("ssh_config");
+        std::fs::write(
+            &config_path,
+            r#"
+Host bastion-box
+  HostName 10.1.0.20
+  User deploy
+  Port 2200
+  ProxyJump jump.example.com
+"#,
+        )
+        .unwrap();
+
+        // First import under custom name "Bastion A" (stored target.host = "bastion-box").
+        let first = import_ssh_config_hosts(
+            &db,
+            Some(&config_path),
+            &[SshConfigImportSelection {
+                alias: "bastion-box".into(),
+                name: Some("Bastion A".into()),
+                user: None,
+                port: None,
+                default_path: None,
+                overwrite_duplicate: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(first.imported.len(), 1);
+        let original_id = first.imported[0].id.clone();
+        assert_eq!(first.imported[0].host, "bastion-box");
+
+        // Preview must mark duplicate = true via endpoint match.
+        let preview = preview_ssh_config_import(&db, Some(&config_path)).unwrap();
+        assert_eq!(preview.candidates.len(), 1);
+        assert!(preview.candidates[0].duplicate);
+        assert_eq!(
+            preview.candidates[0].duplicate_target_id.as_deref(),
+            Some(original_id.as_str())
+        );
+
+        // Re-import with a DIFFERENT custom name and overwrite_duplicate = false -> must skip!
+        let second = import_ssh_config_hosts(
+            &db,
+            Some(&config_path),
+            &[SshConfigImportSelection {
+                alias: "bastion-box".into(),
+                name: Some("Bastion B".into()),
+                user: None,
+                port: None,
+                default_path: None,
+                overwrite_duplicate: false,
+            }],
+        )
+        .unwrap();
+        assert!(second.imported.is_empty(), "must not create duplicate target: {:?}", second.imported);
+        assert_eq!(second.skipped.len(), 1);
+        assert_eq!(second.skipped[0].alias, "bastion-box");
+        assert_eq!(list_targets(&db).unwrap().len(), 1);
+
+        // Re-import with overwrite_duplicate = true -> must update existing target in place.
+        let third = import_ssh_config_hosts(
+            &db,
+            Some(&config_path),
+            &[SshConfigImportSelection {
+                alias: "bastion-box".into(),
+                name: Some("Bastion B".into()),
+                user: None,
+                port: None,
+                default_path: None,
+                overwrite_duplicate: true,
+            }],
+        )
+        .unwrap();
+        assert_eq!(third.imported.len(), 1);
+        assert_eq!(third.imported[0].id, original_id);
+        assert_eq!(third.imported[0].name, "Bastion B");
+        assert_eq!(list_targets(&db).unwrap().len(), 1);
     }
 
 }

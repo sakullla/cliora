@@ -560,10 +560,60 @@ fn strip_cliora_secret_refs(input: &str) -> String {
 fn redact_line_credentials(line: &str) -> String {
     // Handle `Authorization: Bearer <tok>` / `Authorization: Basic <tok>` and `Bearer <tok>`.
     let mut working = redact_auth_headers(line);
+    // Handle `scheme://user:password@host` URL userinfo credentials.
+    working = redact_url_userinfo(&working);
     // Handle `SENSITIVE_KEY = value` / `"api_key": "value"` assignments.
     working = redact_sensitive_assignments(&working);
-    // Handle standalone well-known token prefixes (sk-..., ghp_..., AKIA..., xoxb-..., glpat-..., AIza..., JWTs).
+    // Handle standalone and delimited well-known token prefixes (sk-..., ghp_..., AKIA..., xoxb-..., glpat-..., AIza..., JWTs).
     redact_known_token_prefixes(&working)
+}
+
+fn redact_url_userinfo(line: &str) -> String {
+    if !line.contains("://") || !line.contains('@') {
+        return line.to_owned();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(scheme_sep) = rest.find("://") {
+        let authority_start = scheme_sep + 3;
+        let after_scheme = &rest[authority_start..];
+        let authority_end = after_scheme
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '}' | '>' | ',' | ';'
+                    )
+            })
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            let userinfo = &authority[..at_pos];
+            if let Some(colon_pos) = userinfo.find(':') {
+                let secret = &userinfo[colon_pos + 1..];
+                let is_placeholder = secret.len() < 4
+                    || secret.starts_with("{{cliora-secret:")
+                    || secret.starts_with('$')
+                    || secret.starts_with('<')
+                    || secret.starts_with("[REDACTED")
+                    || secret.eq_ignore_ascii_case("redacted")
+                    || secret.eq_ignore_ascii_case("password")
+                    || secret.eq_ignore_ascii_case("pass")
+                    || secret.chars().all(|c| c == '*' || c == 'x' || c == 'X' || c == '.');
+                if !is_placeholder {
+                    out.push_str(&rest[..authority_start + colon_pos + 1]);
+                    out.push_str("[REDACTED]");
+                    out.push_str(&authority[at_pos..]);
+                    rest = &after_scheme[authority_end..];
+                    continue;
+                }
+            }
+        }
+        out.push_str(&rest[..authority_start + authority_end]);
+        rest = &after_scheme[authority_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn redact_auth_headers(line: &str) -> String {
@@ -620,29 +670,41 @@ fn redact_auth_headers(line: &str) -> String {
 }
 
 fn is_sensitive_key_name(key: &str) -> bool {
-    let lower = key.trim().trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase();
+    let lower = key
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_ascii_lowercase();
     if lower.len() < 4 || lower.len() > 64 {
         return false;
     }
-    // Avoid matching descriptive prose or normal non-secret identifiers.
-    if lower.contains(' ') || lower.contains('/') {
+    // Avoid matching descriptive prose, normal non-secret identifiers, or Cliora's own secret reference syntax.
+    if lower.contains(' ') || lower.contains('/') || lower == "cliora-secret" {
         return false;
     }
     matches!(
         lower.as_str(),
-        "api_key"
+        "token"
+            | "secret"
+            | "api_key"
+            | "api-key"
             | "apikey"
             | "secret_key"
+            | "secret-key"
             | "secretkey"
             | "access_token"
+            | "access-token"
             | "accesstoken"
             | "refresh_token"
+            | "refresh-token"
             | "refreshtoken"
             | "auth_token"
+            | "auth-token"
             | "authtoken"
             | "client_secret"
+            | "client-secret"
             | "clientsecret"
             | "private_key"
+            | "private-key"
             | "privatekey"
             | "password"
             | "passwd"
@@ -653,15 +715,28 @@ fn is_sensitive_key_name(key: &str) -> bool {
             | "gemini_api_key"
             | "github_token"
             | "gh_token"
+            | "aws_access_key_id"
             | "aws_secret_access_key"
+            | "aws_session_token"
             | "x-api-key"
-    ) || lower.ends_with("_api_key")
+            | "x-auth-token"
+            | "x-access-token"
+    ) || lower.ends_with("_token")
+        || lower.ends_with("-token")
+        || lower.ends_with("_secret")
+        || lower.ends_with("-secret")
+        || lower.ends_with("_api_key")
+        || lower.ends_with("-api-key")
+        || lower.ends_with("_apikey")
         || lower.ends_with("_secret_key")
-        || lower.ends_with("_access_token")
-        || lower.ends_with("_auth_token")
-        || lower.ends_with("_client_secret")
+        || lower.ends_with("-secret-key")
         || lower.ends_with("_private_key")
+        || lower.ends_with("-private-key")
         || lower.ends_with("_password")
+        || lower.ends_with("-password")
+        || lower.ends_with("_passwd")
+        || lower.ends_with("_access_key_id")
+        || lower.ends_with("_secret_access_key")
 }
 
 fn looks_like_placeholder_value(val: &str) -> bool {
@@ -693,7 +768,12 @@ fn redact_sensitive_assignments(line: &str) -> String {
             .rfind(|c: char| {
                 !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '"' | '\''))
             })
-            .map_or(0, |idx| idx + 1);
+            .map_or(0, |idx| {
+                idx + trimmed_before[idx..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8)
+            });
         let candidate_key = &trimmed_before[key_start..];
         if !is_sensitive_key_name(candidate_key) {
             out.push_str(&rest[..sep_idx + 1]);
@@ -719,7 +799,9 @@ fn redact_sensitive_assignments(line: &str) -> String {
             }
         } else {
             let end = val_slice
-                .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}'))
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\'')
+                })
                 .unwrap_or(val_slice.len());
             (end, None)
         };
@@ -776,16 +858,24 @@ fn is_known_secret_token(token: &str) -> bool {
         || trimmed.starts_with("xoxa-")
         || trimmed.starts_with("xoxs-"))
         && trimmed.len() >= 20
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
     {
         return true;
     }
-    if trimmed.starts_with("AKIA")
+    if (trimmed.starts_with("AKIA") || trimmed.starts_with("ASIA"))
         && trimmed.len() == 20
         && trimmed.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     {
         return true;
     }
-    if trimmed.starts_with("AIza") && trimmed.len() >= 32 {
+    if trimmed.starts_with("AIza")
+        && trimmed.len() >= 32
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
         return true;
     }
     // JWT: three base64url segments starting with `eyJ`.
@@ -809,39 +899,67 @@ fn is_known_secret_token(token: &str) -> bool {
     false
 }
 
+fn is_token_delimiter(c: char) -> bool {
+    !c.is_ascii()
+        || c.is_ascii_whitespace()
+        || matches!(
+            c,
+            '=' | ':'
+                | '@'
+                | '"'
+                | '\''
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ';'
+                | '`'
+                | '<'
+                | '>'
+                | '?'
+                | '&'
+        )
+}
+
 fn redact_known_token_prefixes(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut pos = 0usize;
-    let bytes = line.as_bytes();
-    while pos < bytes.len() {
-        if bytes[pos].is_ascii_whitespace() {
-            out.push(bytes[pos] as char);
-            pos += 1;
-            continue;
-        }
-        let start = pos;
-        while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
-        let word = &line[start..pos];
-        if is_known_secret_token(word) {
-            // Preserve leading/trailing quote or punctuation around the secret.
-            let prefix_len = word
-                .find(|c: char| !matches!(c, '"' | '\'' | '(' | '[' | '{' | '`'))
-                .unwrap_or(0);
-            let suffix_start = word
-                .rfind(|c: char| !matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '`' | '.'))
-                .map_or(word.len(), |idx| idx + word[idx..].chars().next().unwrap().len_utf8());
+    let mut seg_start: Option<usize> = None;
+
+    let flush_segment = |out: &mut String, segment: &str| {
+        if is_known_secret_token(segment) {
+            let prefix_len = segment.find(|c: char| c != '.').unwrap_or(0);
+            let suffix_start = segment
+                .rfind(|c: char| c != '.')
+                .map_or(segment.len(), |idx| {
+                    idx + segment[idx..].chars().next().map_or(1, char::len_utf8)
+                });
             if prefix_len < suffix_start {
-                out.push_str(&word[..prefix_len]);
+                out.push_str(&segment[..prefix_len]);
                 out.push_str("[REDACTED]");
-                out.push_str(&word[suffix_start..]);
+                out.push_str(&segment[suffix_start..]);
             } else {
                 out.push_str("[REDACTED]");
             }
         } else {
-            out.push_str(word);
+            out.push_str(segment);
         }
+    };
+
+    for (idx, ch) in line.char_indices() {
+        if is_token_delimiter(ch) {
+            if let Some(start) = seg_start.take() {
+                flush_segment(&mut out, &line[start..idx]);
+            }
+            out.push(ch);
+        } else if seg_start.is_none() {
+            seg_start = Some(idx);
+        }
+    }
+    if let Some(start) = seg_start {
+        flush_segment(&mut out, &line[start..]);
     }
     out
 }
@@ -1020,7 +1138,7 @@ fn record_file_path(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str
     let cleaned = raw
         .trim()
         .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | ':'));
-    if cleaned.len() < 3 || cleaned.len() > 512 {
+    if cleaned.len() < 3 || cleaned.len() > 512 || cleaned == "/dev/null" {
         return;
     }
     if cleaned.starts_with("http://") || cleaned.starts_with("https://") || cleaned.contains("://") {
@@ -1042,22 +1160,50 @@ fn extract_file_paths(text: &str, out: &mut Vec<String>, seen: &mut HashSet<Stri
             break;
         }
         let trimmed = line.trim();
+
+        // `diff --git a/<path> b/<path>` header.
+        if let Some(rest) = trimmed.strip_prefix("diff --git ") {
+            let mut matched_any = false;
+            for part in rest.split_whitespace() {
+                if let Some(candidate) = part.strip_prefix("a/").or_else(|| part.strip_prefix("b/")) {
+                    if looks_like_file_path_ex(candidate, true) {
+                        record_file_path(out, seen, candidate);
+                        matched_any = true;
+                    }
+                }
+            }
+            if matched_any {
+                continue;
+            }
+        }
+
         // Patch / unified diff headers.
-        for prefix in [
-            "+++ b/",
-            "--- a/",
-            "+++ ",
-            "--- ",
-            "*** Update File: ",
-            "*** Add File: ",
-            "*** Delete File: ",
+        let mut handled_header = false;
+        for (prefix, strict_header) in [
+            ("+++ b/", true),
+            ("--- a/", true),
+            ("+++ ", false),
+            ("--- ", false),
+            ("*** Update File: ", true),
+            ("*** Add File: ", true),
+            ("*** Delete File: ", true),
+            ("*** Move to: ", true),
         ] {
             if let Some(rest) = trimmed.strip_prefix(prefix) {
                 let candidate = rest.split_whitespace().next().unwrap_or("");
-                if candidate != "/dev/null" && looks_like_file_path(candidate) {
+                if candidate == "/dev/null" {
+                    handled_header = true;
+                } else if looks_like_file_path_ex(candidate, true) {
                     record_file_path(out, seen, candidate);
+                    handled_header = true;
+                } else if strict_header {
+                    handled_header = true;
                 }
+                break;
             }
+        }
+        if handled_header {
+            continue;
         }
 
         // Scan whitespace/punctuation-delimited tokens for file paths.
@@ -1068,7 +1214,7 @@ fn extract_file_paths(text: &str, out: &mut Vec<String>, seen: &mut HashSet<Stri
                 break;
             }
             let candidate = strip_line_col_suffix(token.trim_end_matches(['.', ':']));
-            if looks_like_file_path(candidate) {
+            if looks_like_file_path_ex(candidate, false) {
                 record_file_path(out, seen, candidate);
             }
         }
@@ -1098,15 +1244,58 @@ fn strip_line_col_suffix(token: &str) -> &str {
     &token[..end]
 }
 
-fn looks_like_file_path(token: &str) -> bool {
+fn is_known_root_basename(name: &str) -> bool {
+    matches!(
+        name,
+        "Dockerfile"
+            | "Makefile"
+            | "Cargo.toml"
+            | "Cargo.lock"
+            | "package.json"
+            | "package-lock.json"
+            | "tsconfig.json"
+            | "SKILL.md"
+            | "README.md"
+            | "README"
+            | "LICENSE"
+            | "AGENTS.md"
+    )
+}
+
+fn looks_like_file_path_ex(token: &str, allow_bare_filename: bool) -> bool {
     if token.len() < 3 || token.len() > 512 {
         return false;
     }
-    if token.contains("://") || token.starts_with("http:") || token.starts_with("https:") {
+    if token == "/dev/null"
+        || token.contains("://")
+        || token.starts_with("http:")
+        || token.starts_with("https:")
+    {
+        return false;
+    }
+    if !token
+        .chars()
+        .all(|c| !c.is_control() && !matches!(c, '*' | '?' | '|'))
+    {
         return false;
     }
     let has_slash = token.contains('/') || token.contains('\\');
     if !has_slash {
+        if is_known_root_basename(token) {
+            return true;
+        }
+        if !allow_bare_filename {
+            return false;
+        }
+        // In explicit diff/patch headers, allow bare root-level filenames with a valid extension
+        // or dotfiles (e.g. `.gitignore`, `custom_root.py`).
+        if let Some((stem, ext)) = token.rsplit_once('.') {
+            return (!stem.is_empty() || !ext.is_empty())
+                && !ext.is_empty()
+                && ext.len() <= 16
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                && token.chars().any(|c| c.is_ascii_alphabetic());
+        }
         return false;
     }
     // Reject obvious non-paths like `a/b` ratios, dates `2026/12/31`, or `foo/bar` with no extension unless rooted.
@@ -1135,15 +1324,9 @@ fn looks_like_file_path(token: &str) -> bool {
                 && ext.len() <= 16
                 && ext.chars().all(|c| c.is_ascii_alphanumeric())
         });
-    let known_basename = matches!(
-        last_segment,
-        "Dockerfile" | "Makefile" | "Cargo.toml" | "package.json" | "SKILL.md" | "README"
-    );
 
-    if has_extension || known_basename {
-        return token
-            .chars()
-            .all(|c| !c.is_control() && !matches!(c, '*' | '?' | '|'));
+    if has_extension || is_known_root_basename(last_segment) {
+        return true;
     }
     // Allow multi-segment rooted paths like `/Users/alice/project` or `C:\repo\app`.
     is_rooted && token.matches(['/', '\\']).count() >= 2
@@ -1477,5 +1660,102 @@ MIIEowIBAAKCAQEAsecretkeymaterial
         assert!(doc.file_paths.contains("/repo/cliora"));
         assert!(doc.file_paths.contains("src/auth/oauth.ts"));
         assert!(doc.file_paths.contains("src-tauri/src/history/mod.rs"));
+    }
+
+    #[test]
+    fn sanitize_handles_multibyte_utf8_and_emoji_before_separators() {
+        let sample = "工具: codex\n说明: 检查登录\n配置=1\n🚀: deploy\n中文API_KEY=sk-proj-1234567890abcdef1234567890\n密钥：sk-proj-abcdef1234567890abcdef123456";
+        let fts = sanitize_fts_text(sample);
+        assert!(fts.contains("工具: codex"));
+        assert!(fts.contains("说明: 检查登录"));
+        assert!(fts.contains("配置=1"));
+        assert!(fts.contains("🚀: deploy"));
+        assert!(!fts.contains("sk-proj-1234567890"));
+        assert!(!fts.contains("sk-proj-abcdef1234567890"));
+
+        let exp = sanitize_export_text(sample);
+        assert!(exp.contains("工具: codex"));
+        assert!(exp.contains("配置=1"));
+        assert!(!exp.contains("sk-proj-1234567890"));
+        assert!(!exp.contains("sk-proj-abcdef1234567890"));
+    }
+
+    #[test]
+    fn sanitize_redacts_non_whitespace_delimited_tokens_and_generic_secret_keys() {
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        let sample = format!(
+            "\
+TOKEN=sk-proj-1234567890abcdef1234567890
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+{{\"token\":\"ghp_1234567890abcdefghij123456\"}}
+https://oauth2:ghp_1234567890abcdefghij123456@github.com/org/repo.git
+CUSTOM_TOKEN=supersecretvalue9999
+MY_APP_SECRET=verysecretappvalue123
+{{\"val\":\"ghp_abcdef12345678901234567890\"}}
+FOO=sk-proj-9999999999abcdef1234567890
+{{\"jwt\":\"{jwt}\"}}
+postgres://admin:mySecretPass1234@db.internal:5432/app
+https://api.example.com/v1?key=AIzaSyA1234567890abcdef1234567890abcd&page=1
+Safe path /Users/dev/docs/sk-proj-1234567890abcdef1234567890.md and https://github.com/org/repo.git
+total_tokens: 123456789
+token: $MY_TOKEN
+ref: {{{{cliora-secret:11111111-1111-4111-8111-111111111111}}}}"
+        );
+
+        for (label, cleaned) in [
+            ("fts", sanitize_fts_text(&sample)),
+            ("export", sanitize_export_text(&sample)),
+        ] {
+            assert!(!cleaned.contains("sk-proj-1234567890abcdef1234567890\n"), "{label}: {cleaned}");
+            assert!(!cleaned.contains("AKIAIOSFODNN7EXAMPLE"), "{label}: {cleaned}");
+            assert!(!cleaned.contains("ghp_1234567890abcdefghij123456"), "{label}: {cleaned}");
+            assert!(!cleaned.contains("supersecretvalue9999"), "{label}: {cleaned}");
+            assert!(!cleaned.contains("verysecretappvalue123"), "{label}: {cleaned}");
+            assert!(!cleaned.contains("ghp_abcdef12345678901234567890"), "{label}: {cleaned}");
+            assert!(!cleaned.contains("sk-proj-9999999999abcdef1234567890"), "{label}: {cleaned}");
+            assert!(!cleaned.contains(jwt), "{label}: {cleaned}");
+            assert!(!cleaned.contains("mySecretPass1234"), "{label}: {cleaned}");
+            assert!(!cleaned.contains("AIzaSyA1234567890abcdef1234567890abcd"), "{label}: {cleaned}");
+
+            assert!(cleaned.contains("/Users/dev/docs/sk-proj-1234567890abcdef1234567890.md"), "{label}: {cleaned}");
+            assert!(cleaned.contains("https://github.com/org/repo.git"), "{label}: {cleaned}");
+            assert!(cleaned.contains("total_tokens: 123456789"), "{label}: {cleaned}");
+            assert!(cleaned.contains("token: $MY_TOKEN"), "{label}: {cleaned}");
+            assert!(cleaned.contains("&page=1"), "{label}: {cleaned}");
+        }
+        assert!(sanitize_export_text(&sample)
+            .contains("{{cliora-secret:11111111-1111-4111-8111-111111111111}}"));
+        assert!(!sanitize_fts_text(&sample).contains("11111111-1111-4111-8111-111111111111"));
+    }
+
+    #[test]
+    fn extract_fts_document_indexes_root_level_files_from_diffs_and_patches() {
+        let messages = serde_json::json!([
+            {
+                "id": "1",
+                "role": "assistant",
+                "text": "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Makefile\n+++ b/Cargo.toml\n*** Update File: package.json\n*** Add File: Dockerfile\n*** Delete File: custom_root.py\n*** Move to: SKILL.md\n+++ /dev/null\nAlso see example.com and v1.2"
+            }
+        ])
+        .to_string();
+        let doc = extract_fts_document("codex", "Root file updates", None, &messages);
+        let paths: Vec<&str> = doc.file_paths.lines().collect();
+        for expected in [
+            "Cargo.lock",
+            "Makefile",
+            "Cargo.toml",
+            "package.json",
+            "Dockerfile",
+            "custom_root.py",
+            "SKILL.md",
+        ] {
+            assert!(
+                paths.contains(&expected),
+                "expected {expected:?} in file_paths: {paths:?}"
+            );
+        }
+        assert!(!paths.contains(&"/dev/null"));
+        assert!(!paths.contains(&"example.com"));
+        assert!(!paths.contains(&"v1.2"));
     }
 }
