@@ -120,6 +120,8 @@
 .line:is([data-level="over"], [data-level="spent"]) .level { color: var(--danger); }
 .line:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
 :is(.line, .wrap)[data-level="expired"] :is(.level, .value > strong) { color: var(--danger); }
+:is(.line, .wrap)[data-critical] :is(.level, .value > strong) { color: var(--danger); }
+:is(.line, .wrap)[data-critical] .fill { background: var(--danger); }
 :is(.line, .wrap)[data-level="expired"] .fill { background: var(--text-3); }
 
 /* Nothing is left to draw, so the empty track carries a crisp Rose tint instead of a harsh slab. */

@@ -940,7 +940,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
       </div>}
     </div>
 
-    {!compact && !narrow && footerSlot}
+    {!narrow && footerSlot}
 
     {!narrow && !docked && !drawer && <div className={styles.railFoot}>
       <IconButton size="sm" className={styles.railIconBtn} aria-label={toggleLabel} title={toggleTitle} onClick={onToggleSlim} icon={<Icon name={compact ? 'sidebarOpen' : 'sidebarClose'} size={16} />} />

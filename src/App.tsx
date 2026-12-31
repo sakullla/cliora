@@ -48,6 +48,7 @@ const AgentTeamSettings = lazy(() => import('./features/settings/AgentTeamSettin
 const TerminalDisplaySettings = lazy(() => import('./features/settings/TerminalSettings').then((module) => ({ default: module.TerminalDisplaySettings })));
 const WorktreeSettings = lazy(() => import('./features/settings/WorktreeSettings').then((module) => ({ default: module.WorktreeSettings })));
 const ToolWorkspacePage = lazy(() => import('./features/tools/ToolWorkspace').then((module) => ({ default: module.ToolWorkspacePage })));
+import type { ProfileTarget } from './features/sessions/effectiveProfile';
 import type { QuotaProfileSwitch } from './features/sessions/WorkbenchQuotaHint';
 import type { WorkspaceOpenIntent } from './features/tools/ToolWorkspace';
 import type { LibraryMcpSpotlight, LibrarySkillSpotlight } from './features/library/LibraryPage';
@@ -1474,9 +1475,15 @@ export default function App() {
       } : undefined,
     };
   });
-  async function switchPaletteProfile(item: { toolId: string; toolName: string; profileId: string; profileName: string }, projectPath: string | null = null): Promise<boolean> {
+  async function switchPaletteProfile(item: { toolId: string; toolName: string; profileId: string; profileName: string }, target: ProfileTarget = { scope: 'global' }): Promise<boolean> {
     if (!nativeAvailable || activeHost.current !== 'local') return false;
-    const scope = projectPath ? 'project' : 'global';
+    const { scope } = target;
+    const projectPath = target.scope === 'project' ? target.path : '';
+    // Without its folder a project switch is refused; it must never reach the global configuration.
+    if (scope === 'project' && !projectPath.trim()) {
+      toasts.showError(t('common.paletteSwitch.noFolder', { tool: item.toolName }));
+      return false;
+    }
     const pending = pendingProfileSwitches.current;
     if (pending.has(item.toolId)) {
       toasts.showWarning(t('common.paletteSwitch.pending', { tool: item.toolName }));
@@ -1484,7 +1491,7 @@ export default function App() {
     }
     pending.add(item.toolId);
     try {
-      const outcome = await native.applyRegisteredNativeProfile(item.toolId, item.profileId, scope, projectPath ?? undefined, false);
+      const outcome = await native.applyRegisteredNativeProfile(item.toolId, item.profileId, scope, projectPath || undefined, false);
       if (outcome.status === 'already_matching') {
         toasts.showNotice(t('common.paletteSwitch.alreadyMatching', { tool: item.toolName, profile: item.profileName }));
       } else {
@@ -1500,14 +1507,14 @@ export default function App() {
       if (isConflict) {
         let comparison: ApplyComparison | undefined;
         try {
-          const compared = await native.compareRegisteredApplication(item.profileId, scope, projectPath ?? '');
+          const compared = await native.compareRegisteredApplication(item.profileId, scope, projectPath);
           if (compared && compared.files.length > 0) comparison = compared;
         } catch { /* ToolWorkspace will retry compareRegisteredApplication on landing */ }
         toasts.showWarning(t('common.paletteSwitch.conflictWarning', { tool: item.toolName, profile: item.profileName }));
-        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope, projectPath: projectPath ?? '', compareProfileId: item.profileId, comparison, preserveFeedback: true });
+        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope, projectPath, compareProfileId: item.profileId, comparison, preserveFeedback: true });
       } else {
         toasts.showError(t('common.paletteSwitch.failed', { tool: item.toolName, detail: message || t('common.operationFailed') }));
-        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope, projectPath: projectPath ?? '', preserveFeedback: true });
+        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope, projectPath, preserveFeedback: true });
       }
       return false;
     } finally {
@@ -1517,7 +1524,7 @@ export default function App() {
 
   const switchProfileRef = useRef(switchPaletteProfile);
   switchProfileRef.current = switchPaletteProfile;
-  const switchWorkbenchProfile = useCallback((target: QuotaProfileSwitch) => switchProfileRef.current(target, target.projectPath), []);
+  const switchWorkbenchProfile = useCallback((target: QuotaProfileSwitch) => switchProfileRef.current(target, target.target), []);
 
   const profileSwitchCommands: CommandItem[] = remoteTargetId !== 'local' ? [] : paletteProfiles.map((item) => ({
     id: `profile-switch-${item.toolId}-${item.profileId}`,

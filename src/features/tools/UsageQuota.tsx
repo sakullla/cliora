@@ -11,7 +11,7 @@ import type { AuthAccount } from '../../types/accounts';
 import type { CredentialDraft, DraftTestReport, QueryConfig, UsageCache, UsageMetric, UsagePreset, UsageQuery, UsageQueryDraft, UsageResult, UsageSample } from '../../types/usage';
 import { GuideDialog } from '../../components/GuideDialog';
 import { CodeEditor } from '../../components/CodeEditor';
-import { quotaPreview, quotaShortLabels, quotaTime, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } from './usageDisplay';
+import { quotaPreview, quotaShortLabels, quotaTime, quotaTone, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } from './usageDisplay';
 import { BurnDown, depletionBeforeReset } from './UsageBurnDown';
 import { QuotaBar } from './QuotaBar';
 import { useQuotaPreferences } from './useQuotaAlerts';
@@ -288,15 +288,16 @@ function QuotaMetric({ metric, label, shortLabel, now, samples, detail = false, 
   const depletion = !detail && samples ? depletionBeforeReset(metric, samples, now) : null;
   const { lowPct } = useQuotaPreferences();
   const level = usageLevel(metric, now, lowPct);
+  const tone = quotaTone(metric, now, lowPct);
   const amounts = usageAmounts(metric);
   // On a row a quota is one line. Its end says the one thing that matters most: a warning, that the reading
   // is old, or when it resets. The tooltip has all of them.
   if (!detail) return <div className={styles.metricLine} data-quota-metric={metric.id} data-level={level} title={[label, left, used, resetText, expiryText].filter(Boolean).join(' · ')}>
-    <QuotaBar inline label={label} shortLabel={shortLabel} percent={usagePercent(metric)} left={left} used={used} level={level} unlimited={metric.unlimited} ariaLabel={t('tools.quota.percentAria', { label })}
+    <QuotaBar inline label={label} shortLabel={shortLabel} percent={usagePercent(metric)} left={left} used={used} level={level} tone={tone} unlimited={metric.unlimited} ariaLabel={t('tools.quota.percentAria', { label })}
       note={outdated || depletion ? <>{outdated && <span className={styles.outdated} data-short={level !== 'normal' || !!depletion || undefined}>{outdated}</span>}{depletion && <span className={styles.depletion} data-quota-depletion><Icon name="alert" size={12} /><span>{t('tools.burnDown.beforeReset', { duration: depletion })}</span></span>}</> : level === 'normal' && resetText ? <span className={styles.reset} title={`${usageResetShort(metric, now)} · ${resetText}`}>{usageResetShort(metric, now)}</span> : undefined} />
   </div>;
   return <div className={styles.summaryMetric} title={t(`tools.quota.subject.${metric.subject}`) + t('tools.quota.unitSuffix', { unit: usageUnit(metric) })} data-quota-metric={metric.id} data-detail data-level={level}>
-    <QuotaBar stacked label={label} percent={usagePercent(metric)} left={left} used={usageReading(metric, true).used} level={level} unlimited={metric.unlimited} ariaLabel={t('tools.quota.percentAria', { label })} />
+    <QuotaBar stacked label={label} percent={usagePercent(metric)} left={left} used={usageReading(metric, true).used} level={level} tone={tone} unlimited={metric.unlimited} ariaLabel={t('tools.quota.percentAria', { label })} />
     <>
       {amounts.length > 0 && <span className={styles.values}>{amounts.map(amount => <span key={amount}>{amount}</span>)}</span>}
       {metric.missingReason && metric.missingReason !== left && <small>{metric.missingReason}</small>}

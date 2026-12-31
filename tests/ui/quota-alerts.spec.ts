@@ -199,7 +199,7 @@ test('a project with its own configuration shows and switches that one', async (
   await page.goto('/');
   await expect(summaryLine(page)).toContainText('备用网关');
   await summaryLine(page).click();
-  await expect(hint(page)).toContainText('只切换项目“relay”的配置');
+  await expect(hint(page)).toContainText('只切换项目“relay”的配置，不改全局配置');
   await hint(page).getByRole('button', { name: '切换到 主力订阅' }).click();
   await expect(summaryLine(page)).toContainText('主力订阅');
   expect(await quotaCalls(page, 'apply_registered_native_profile')).toMatchObject([{ profileId: 'p1', scope: 'project', projectPath: '/tmp/repo' }]);

@@ -27,7 +27,7 @@ import { beginAcpSend, endAcpSend } from './acp/acpQueue';
 import { broadcastToCandidates, terminalBroadcastInput } from './compare/compareBroadcast';
 import { SessionDistillDialog, type SessionDistillKind, type SessionDistillRequest } from './SessionDistillDialog';
 import { QuickHandoffDialog, type QuickHandoffLaunchPayload, type QuickHandoffSource } from './QuickHandoffDialog';
-import { WorkbenchQuotaHint } from './WorkbenchQuotaHint';
+import { WorkbenchQuotaHint, WorkbenchQuotaMark } from './WorkbenchQuotaHint';
 import { buildAcpConversationSummary } from './acp/acpSummary';
 import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
@@ -9128,15 +9128,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       });
     }
   }
-  const railFooterSlot = (
+  const quotaRemote = selected ? !!selected.projectId?.startsWith('remote:') || (selected.targetId ?? 'local') !== 'local' : activeTargetId !== 'local';
+  const railFooterSlot = railDocked && railSlim ? <WorkbenchQuotaMark active={active} remote={quotaRemote} onOpenPlace={onOpenQuotaPlace} /> : (
     <div className={styles.railAuxFooter}>
       <WorkbenchQuotaHint
         activeToolId={selected?.toolId ?? null}
         tools={tools}
         active={active}
-        project={selected?.projectId ? projects.find((item) => item.id === selected.projectId) ?? null : null}
-        remote={selected ? !!selected.projectId?.startsWith('remote:') || (selected.targetId ?? 'local') !== 'local' : activeTargetId !== 'local'}
+        directory={selected ? selected.directory ?? '' : null}
+        remote={quotaRemote}
         onOpenPlace={onOpenQuotaPlace}
+        onOpenTool={onOpenTool}
         onSwitchProfile={onSwitchProfile}
       />
     </div>

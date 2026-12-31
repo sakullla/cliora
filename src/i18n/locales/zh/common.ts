@@ -565,6 +565,7 @@ export default {
     emptyFailed: '部分来源暂时无法读取，修复后刷新即可看到其中的记忆。',
   },
   paletteSwitch: {
+    noFolder: '未切换 {{tool}} 的配置：缺少项目目录。',
     pending: '正在切换 {{tool}} 的配置，请稍候。',
     group: '快速切换配置',
     label: '切换配置 · {{tool}} → {{profile}}',

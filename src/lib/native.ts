@@ -1121,6 +1121,8 @@ export const native = {
   setRegisteredManagedTools: (managedIds: string[]) => inOrder(PREFERENCES, () => command<AdapterCatalog>('set_registered_managed_tools', { managedIds })),
   listProfileChoices: () => afterPending(PREFERENCES, () => command<ProfileChoice[]>('list_profile_choices')),
   getRegisteredToolWorkspace: readWorkspace,
+  /** After a change: the next read starts anew instead of joining one that began before it. */
+  dropWorkspaceReads: () => workspaceReads.clear(),
   getRegisteredToolContext: readToolContext,
   setRegisteredCustomCliPath: (toolId: string, path: string | null) => command<void>('set_registered_custom_cli_path', { toolId, path }),
   saveRegisteredNativeProfile: (profile: RegisteredProfile, expectedVersion: number | null) => command<RegisteredProfile>('save_registered_native_profile', { profile, expectedVersion }),

@@ -53,6 +53,7 @@ test('a passive quota hint merges events, preserves newer alerts and detaches wh
           },
         },
       }];
+      if (cmd === 'get_registered_tool_workspace') return { binding: null, profiles: [] };
       if (cmd === 'list_quota_alerts') {
         state.includes.push(args.includeBudgets !== false);
         if (state.hold) await new Promise<void>(resolve => { state.release = resolve; });

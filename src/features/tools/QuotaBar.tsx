@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
-import type { UsageLevel } from './usageDisplay';
+import type { QuotaTone, UsageLevel } from './usageDisplay';
 import styles from './QuotaBar.module.css';
 
 export function QuotaBar({
@@ -11,6 +11,7 @@ export function QuotaBar({
   left,
   used,
   level = 'normal',
+  tone,
   unlimited = false,
   ariaLabel,
   inline = false,
@@ -25,6 +26,8 @@ export function QuotaBar({
   used?: string;
   /** Anything but normal is named and marked beside the value, not only colored. */
   level?: UsageLevel;
+  /** From `quotaTone`: a low limit that is nearly gone has the color of a spent one, as in every other view. */
+  tone?: QuotaTone;
   unlimited?: boolean;
   ariaLabel: string;
   /** One line: name, bar, what is left and a note. The used share moves to the tooltip. */
@@ -37,7 +40,8 @@ export function QuotaBar({
   const clamped = percent === null ? null : Math.min(100, Math.max(0, percent));
   // Semantic meter tone: abundant remaining (>=60% left) reads Emerald, active usage reads Cobalt,
   // low capacity reads Amber, and exhausted/over reads Rose.
-  const health = level === 'over' || level === 'spent' || level === 'expired' ? 'critical'
+  const critical = level === 'near' && tone === 'danger' || undefined;
+  const health = critical || level === 'over' || level === 'spent' || level === 'expired' ? 'critical'
     : level === 'near' ? 'near'
       : clamped !== null && clamped <= 40 ? 'abundant'
         : 'normal';
@@ -57,7 +61,7 @@ export function QuotaBar({
   const warning = level !== 'normal' && <span className={styles.level}><Icon name={level === 'near' ? 'info' : level === 'spent' ? 'ban' : 'alert'} size={12} /><span title={t(`tools.quota.level.${level}`)}>{t(`tools.quota.level.${level}`)}</span></span>;
   const displayLabel = shortLabel ?? label ?? '';
   const divider = displayLabel.lastIndexOf(' · ');
-  if (inline) return <div className={styles.line} data-level={level} data-health={health} data-unlimited={unlimited || undefined}>
+  if (inline) return <div className={styles.line} data-level={level} data-critical={critical} data-health={health} data-unlimited={unlimited || undefined}>
     {label && <span className={styles.label} title={label}>
       {divider > 0 ? <><span>{displayLabel.slice(0, divider)}</span><span>{displayLabel.slice(divider)}</span></> : displayLabel}
     </span>}
@@ -66,7 +70,7 @@ export function QuotaBar({
     <span className={styles.note}>{warning}{note}</span>
   </div>;
   return (
-    <div className={styles.wrap} data-stacked={stacked || undefined} data-level={level} data-health={health}>
+    <div className={styles.wrap} data-stacked={stacked || undefined} data-level={level} data-critical={critical} data-health={health}>
       {(label || left || used || level !== 'normal') && (
         <div className={styles.head}>
           {label && <span className={styles.label} title={label}>{label}</span>}

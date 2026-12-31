@@ -565,6 +565,7 @@ export default {
     emptyFailed: 'Some sources could not be read; refresh after fixing them to see their entries.',
   },
   paletteSwitch: {
+    noFolder: 'The configuration of {{tool}} was not switched: the project folder is missing.',
     pending: 'A configuration switch for {{tool}} is already in progress.',
     group: 'Switch Configuration',
     label: 'Switch config · {{tool}} → {{profile}}',

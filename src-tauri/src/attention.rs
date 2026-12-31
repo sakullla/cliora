@@ -519,11 +519,13 @@ fn click_target(extra: &std::collections::HashMap<String, serde_json::Value>) ->
     if let Some(session_id) = text("sessionId") {
         return ClickTarget::Session { session_id, target_id: text("targetId") };
     }
-    match text(QUOTA_VIEW) {
+    let tool_id = text("quotaToolId");
+    // Notifications sent before the view was named carry the CLI alone, and all of them were quotas.
+    match text(QUOTA_VIEW).or_else(|| tool_id.as_ref().map(|_| "quota".to_owned())) {
         Some(view) => ClickTarget::Quota(serde_json::json!({
             "page": "connections",
             "resourceView": view,
-            "toolId": text("quotaToolId"),
+            "toolId": tool_id,
         })),
         None => ClickTarget::Main,
     }
@@ -1107,6 +1109,12 @@ mod tests {
         assert_eq!(clicked("depletion_risk", None), payload("quota", None));
         assert_eq!(clicked("daily_budget", None), payload("usage", None));
         assert_eq!(clicked("monthly_budget", None), payload("usage", None));
+    }
+
+    #[test]
+    fn a_quota_notification_from_before_the_view_was_named_opens_the_quota() {
+        let extra = [("quotaToolId".to_owned(), "codex".into())].into();
+        assert_eq!(click_target(&extra), ClickTarget::Quota(serde_json::json!({ "page": "connections", "resourceView": "quota", "toolId": "codex" })));
     }
 
     #[test]

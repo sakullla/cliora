@@ -17,7 +17,7 @@
 
 .panel { display: grid; gap: var(--space-1_5); min-width: 0; max-height: min(50vh, 420px); padding: var(--space-2); overflow-y: auto; border-radius: var(--radius); background: var(--surface); }
 /* The switcher of a narrow window is short: the line that folds this away stays in it, below the sessions. */
-:global([data-narrow-session-popover]) .panel { max-height: 260px; }
+:global([data-narrow-session-popover]) .panel { max-height: min(40vh, 300px); }
 :global([data-narrow-session-popover]) .hint:has([data-quota-notice]) .panel { max-height: 180px; }
 .heading { color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .reading { display: grid; gap: var(--space-1); }
@@ -36,3 +36,11 @@
 .choices button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .choices span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .choices small { flex: none; color: var(--text-2); font-weight: var(--fw-regular); }
+
+/* The folded sidebar: one 36px target like the sessions above it. */
+.mark { display: grid; flex: none; justify-content: center; padding: var(--space-1) 0; }
+.mark > button { position: relative; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--radius); background: var(--warning-soft); color: var(--warning); cursor: pointer; }
+.mark > button[data-critical] { background: var(--danger-soft); color: var(--danger); }
+.mark > button:hover { background: var(--row-hover); }
+.mark > button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.mark > button > span { position: absolute; top: 2px; right: 3px; font-size: var(--fs-caption); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 1; }
