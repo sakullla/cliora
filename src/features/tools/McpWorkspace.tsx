@@ -93,6 +93,8 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   const [search, setSearch] = useState('');
   const [probeResults, setProbeResults] = useState<Record<string, McpProbeResult>>({});
   const [probingName, setProbingName] = useState<string | null>(null);
+  const [probingAll, setProbingAll] = useState(false);
+  const probeScopeSeq = useRef(0);
   const project = scope === 'project' ? projectPath || null : null;
   const target = useMemo<McpTargetRequest>(() => ({ toolId, scope, projectPath: project, enabled, contextId }), [toolId, scope, project, enabled, contextId]);
   const readTarget = useMemo<McpTargetRequest>(() => ({ toolId, scope, projectPath: project, contextId, enabled: true }), [toolId, scope, project, contextId]);
@@ -103,7 +105,13 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   // The confirmation takes the keyboard, so Enter/S keeps confirming and cancelling stays one press away.
   const confirmRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (preview) confirmRef.current?.focus(); }, [preview]);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; loadSequence.current++; }; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; loadSequence.current++; probeScopeSeq.current++; }; }, []);
+  useEffect(() => {
+    probeScopeSeq.current++;
+    setProbeResults({});
+    setProbingName(null);
+    setProbingAll(false);
+  }, [toolId, scope, project, contextId, remoteTargetId]);
 
   const opened = creating || !!selected;
   const currentFingerprint = JSON.stringify([draft, envRows, headerRows, enabled, syncLibrary]);
@@ -431,7 +439,8 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
     const inLibrary = libraryFor(item.name);
     const remote = isRemoteMcp(item.transport);
     const probe = probeResults[item.name];
-    return <li key={item.name}>
+    const rowProbing = probingName === item.name;
+    return <li key={item.name} className={remoteTargetId ? undefined : styles.rowItem}>
       <button type="button" className={doc.row} aria-current={!creating && selected?.name === item.name ? 'true' : undefined} data-disabled={!item.enabled || undefined} aria-label={t('tools.mcp.rowOpen', { name: item.name })} title={t('tools.mcp.doubleClickHint')} disabled={busy} onClick={() => void openEntry(item)} onDoubleClick={() => void openEntry(item, true)}>
         <span className={doc.rowTitle}><strong title={item.name}><MatchedText text={item.name} query={search} /></strong></span>
         <span className={doc.rowSummary} title={summary || undefined}>{summary ? <MatchedText text={summary} query={search} /> : t(remote ? 'library.resources.noUrl' : 'library.resources.noCommand')}</span>
@@ -445,6 +454,18 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
           <Badge tone={item.enabled ? 'success' : 'neutral'}>{item.enabled ? t('tools.plugins.enabled') : t('tools.quota.disabled')}</Badge>
         </span>
       </button>
+      {!remoteTargetId && (
+        <IconButton
+          size="sm"
+          className={styles.rowProbe}
+          data-probing={rowProbing || undefined}
+          aria-label={`${t('tools.mcpProbe.action')} · ${item.name}`}
+          title={rowProbing ? t('tools.mcpProbe.probing') : t('tools.mcpProbe.action')}
+          disabled={busy || !!probingName || probingAll}
+          icon={<Icon name="plug" size={14} />}
+          onClick={() => void probeEntry(item)}
+        />
+      )}
     </li>;
   })}</ul></div>;
 
@@ -502,17 +523,15 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       </DocumentFoot>
       : null;
 
-  async function probeEntry(entry: NativeMcpEntry) {
-    if (remoteTargetId || probingName) return;
-    const lib = libraryFor(entry.name);
-    const probeTarget: McpProbeTarget = lib && !entry.readOnly
-      ? { kind: 'definition', definitionId: lib.id }
-      : { kind: 'native', target: readTarget, name: entry.name };
-    setProbingName(entry.name);
+  async function runNativeProbe(entry: NativeMcpEntry, seq: number) {
+    // Always probe the actual native entry effective in this tool/scope rather than a same-named library definition.
+    const probeTarget: McpProbeTarget = { kind: 'native', target: readTarget, name: entry.name };
     try {
       const result = await native.probeMcpServer(probeTarget);
+      if (!mounted.current || seq !== probeScopeSeq.current) return;
       setProbeResults(current => ({ ...current, [entry.name]: result }));
     } catch (err) {
+      if (!mounted.current || seq !== probeScopeSeq.current) return;
       setProbeResults(current => ({
         ...current,
         [entry.name]: {
@@ -528,8 +547,39 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
           checkedAt: Math.floor(Date.now() / 1000),
         },
       }));
+    }
+  }
+
+  async function probeEntry(entry: NativeMcpEntry) {
+    if (remoteTargetId || probingName || probingAll) return;
+    const seq = probeScopeSeq.current;
+    setProbingName(entry.name);
+    try {
+      await runNativeProbe(entry, seq);
     } finally {
-      setProbingName(current => (current === entry.name ? null : current));
+      if (mounted.current && seq === probeScopeSeq.current) {
+        setProbingName(current => (current === entry.name ? null : current));
+      }
+    }
+  }
+
+  async function probeScope() {
+    if (remoteTargetId || probingName || probingAll || !shown.length) return;
+    const seq = probeScopeSeq.current;
+    const queue = [...shown];
+    const concurrency = Math.min(2, queue.length);
+    setProbingAll(true);
+    try {
+      const worker = async () => {
+        while (queue.length > 0 && mounted.current && seq === probeScopeSeq.current) {
+          const item = queue.shift();
+          if (!item) break;
+          await runNativeProbe(item, seq);
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    } finally {
+      if (mounted.current && seq === probeScopeSeq.current) setProbingAll(false);
     }
   }
 
@@ -558,7 +608,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
                 size="sm"
                 variant="ghost"
                 loading={probingName === selected.name}
-                disabled={busy || !!probingName}
+                disabled={busy || !!probingName || probingAll}
                 icon={<Icon name="plug" size={14} />}
                 onClick={() => void probeEntry(selected)}
               >
@@ -599,6 +649,17 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       heading={t('tools.mcp.title')}
       count={entries.length > 0 ? words.length ? t('tools.mcp.countFiltered', { filtered: shown.length, total: entries.length }) : t('tools.mcp.activeCount', { count: entries.length }) : undefined}
       actions={<>
+        {!remoteTargetId && shown.length > 0 && (
+          <IconButton
+            size="sm"
+            className={doc.iconButton}
+            aria-label={probingAll ? t('tools.mcpProbe.probing') : t('tools.mcpProbe.probeScope')}
+            title={probingAll ? t('tools.mcpProbe.probing') : t('tools.mcpProbe.probeScope')}
+            disabled={listLoading || busy || !!probingName || probingAll}
+            onClick={() => void probeScope()}
+            icon={<Icon name="plug" size={15} />}
+          />
+        )}
         <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.rescan')} title={t('tools.plugins.rescan')} disabled={listLoading || busy} data-spinning={listLoading || undefined} onClick={() => void refreshNative()} icon={<Icon name="refresh" size={15} />} />
         {entries.length > 0 && <IconButton variant={opened ? 'secondary' : 'primary'} size="sm" aria-label={t('tools.mcp.add')} title={t('tools.mcp.add')} disabled={!canAdd} onClick={() => void startNew()} icon={<Icon name="plus" size={16} />} />}
       </>}

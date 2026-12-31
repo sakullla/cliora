@@ -4,6 +4,9 @@
 .listWrap > :global(.empty-state) { flex: 1; min-height: 0; }
 .listWrap > :global(.skeleton-page) { flex: 1; min-height: 0; }
 .listWrap > ul { flex: none; overflow: visible; }
+.rowItem { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); }
+.rowProbe { flex: none; color: var(--text-3); }
+.rowProbe[data-probing] { color: var(--accent); }
 
 /* A list that could not be read keeps the error and a direct retry instead of an empty list. */
 .blocked { display: grid; flex: 1; align-content: center; justify-items: center; gap: var(--space-3); min-height: 0; padding: var(--space-8) var(--space-4); text-align: center; }

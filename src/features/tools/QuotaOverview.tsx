@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
@@ -57,20 +57,36 @@ export function QuotaOverview({
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  const hasQuota = Boolean(quota);
+  const quotaReloadRef = useRef(quota?.reload);
+  quotaReloadRef.current = quota?.reload;
+  const quotaRefreshRef = useRef(quota?.refresh);
+  quotaRefreshRef.current = quota?.refresh;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
   const queries = quota ? quota.queries : ownQueries;
   const cache = quota ? quota.cache : ownCache;
   const samples = quota ? quota.samples : ownSamples;
+  const cacheSignature = useMemo(
+    () => cache.map((item) => `${item.queryId}:${item.generation}:${item.attemptedAt ?? ''}:${item.authPaused ? '1' : '0'}`).join('|'),
+    [cache],
+  );
 
   const loadStandalone = useCallback(async () => {
     if (!nativeAvailable) return;
     try {
       const [q, c, alertList] = await Promise.all([
-        quota ? Promise.resolve(null) : native.listUsageQueries(),
-        quota ? Promise.resolve(null) : native.listUsageCache(),
+        hasQuota ? Promise.resolve(null) : native.listUsageQueries(),
+        hasQuota ? Promise.resolve(null) : native.listUsageCache(),
         native.listQuotaAlerts().catch(() => [] as QuotaAlert[]),
       ]);
+      if (!mountedRef.current) return;
       if (Array.isArray(alertList)) setAlerts(alertList);
-      if (!quota && Array.isArray(q) && Array.isArray(c)) {
+      if (!hasQuota && Array.isArray(q) && Array.isArray(c)) {
         setOwnQueries(q);
         setOwnCache(c);
         const sampleEntries = await Promise.all(
@@ -82,27 +98,40 @@ export function QuotaOverview({
             }
           }),
         );
+        if (!mountedRef.current) return;
         setOwnSamples(Object.fromEntries(sampleEntries));
       }
       setNow(Date.now());
     } catch {
       /* Preserve last successful view; never fabricate zero readings. */
     }
-  }, [quota]);
+  }, [hasQuota]);
 
   useEffect(() => {
     void loadStandalone();
-  }, [loadStandalone, queries.length, cache.length]);
+  }, [loadStandalone, queries.length, cacheSignature]);
 
   useEffect(() => {
     if (!nativeAvailable) return;
-    let dispose = () => {};
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
     void onUsageUpdated(() => {
+      if (disposed) return;
       void loadStandalone();
-      if (quota) void quota.reload(false);
-    }).then((unlisten) => { dispose = unlisten; });
-    return () => { dispose(); };
-  }, [loadStandalone, quota]);
+      if (hasQuota) void quotaReloadRef.current?.(false);
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+  }, [loadStandalone, hasQuota]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -125,12 +154,12 @@ export function QuotaOverview({
     setRefreshingAll(true);
     try {
       await Promise.allSettled(
-        enabledQueries.map((item) => (quota?.refresh ? quota.refresh(item) : native.refreshUsageQuery(item.id))),
+        enabledQueries.map((item) => (quotaRefreshRef.current ? quotaRefreshRef.current(item) : native.refreshUsageQuery(item.id))),
       );
-      if (quota) await quota.reload(true);
+      if (hasQuota) await quotaReloadRef.current?.(true);
       await loadStandalone();
     } finally {
-      setRefreshingAll(false);
+      if (mountedRef.current) setRefreshingAll(false);
     }
   }
 

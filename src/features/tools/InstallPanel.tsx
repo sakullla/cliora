@@ -38,7 +38,7 @@ function isBunCommand(command: string | null | undefined) {
  * uninstall, diagnostics) below. A maintenance run takes the place of the version, so starting one never
  * pushes the configurations down.
  */
-export function InstallPanel({ toolName, broken = false, probe, acp, remoteTargetId = null, acpRefreshToken = 0, customPath, busy, busyReason = '', loading, collapsed = false, progress, running = false, onStatus, diagnostics, diagnosticsFor = '', diagnosticsFirst = false, onCustomPath, onSavePath, onMaintain, onMaintainAcp, onUsePath }: {
+export function InstallPanel({ toolName, broken = false, probe, acp, remoteTargetId = null, acpRefreshToken = 0, customPath, busy, busyReason = '', loading, collapsed = false, progress, running = false, onStatus, diagnostics, diagnosticsFor = '', diagnosticsFirst = false, openRequest = null, onCustomPath, onSavePath, onMaintain, onMaintainAcp, onUsePath }: {
   toolName: string;
   /** Keeps the panel to its one-line summary (the page shows another task); closes it if open. */
   collapsed?: boolean;
@@ -56,6 +56,8 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
   diagnosticsFor?: string;
   /** Something needs attention: the diagnostics stand on the header line instead of inside the rows. */
   diagnosticsFirst?: boolean;
+  /** External request (e.g. cross-CLI Doctor fix) to expand the installation rows for this tool. */
+  openRequest?: { tool: string; token: number } | null;
   probe: Omit<ToolProbe, 'tool'> & { tool: string };
   acp?: AcpCapability;
   remoteTargetId?: string | null;
@@ -111,6 +113,12 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
   const fold = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(startOpen);
   const openRows = () => { setOpen(true); fold.current?.focus({ preventScroll: true }); };
+  const appliedOpenToken = useRef(0);
+  useEffect(() => {
+    if (!openRequest || openRequest.tool !== probe.tool || appliedOpenToken.current === openRequest.token || collapsed) return;
+    appliedOpenToken.current = openRequest.token;
+    openRows();
+  }, [openRequest, probe.tool, collapsed]);
   const [diagnosing, setDiagnosing] = useState(false);
   const diagnosticsButton = useRef<HTMLButtonElement>(null);
   useEffect(() => setDiagnosing(false), [diagnosticsFor]);

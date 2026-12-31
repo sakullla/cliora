@@ -32,7 +32,7 @@ type Props = {
   openAccounts?: () => void;
   openMcp?: () => void;
   openInstall: () => void;
-  onSelectTool?: (toolId: string, resource?: 'config' | 'accounts' | 'mcp') => void;
+  onSelectTool?: (toolId: string, options?: { resource?: 'config' | 'accounts' | 'mcp'; openInstall?: boolean }) => void;
 };
 
 type DoctorScope = 'current' | 'all';
@@ -223,8 +223,13 @@ export function ToolHealth({
       case 'open_install':
       case 'open_acp_bridge':
         if (isOtherTool && onSelectTool) {
+          setRestoreDialogFocus(false);
           onClose();
-          onSelectTool(targetToolId, 'config');
+          onSelectTool(targetToolId, { resource: 'config', openInstall: true });
+        } else if (onSelectTool) {
+          setRestoreDialogFocus(false);
+          onClose();
+          requestAnimationFrame(() => onSelectTool(tool.id, { resource: 'config', openInstall: true }));
         } else {
           openInstallPanel();
         }
@@ -233,7 +238,7 @@ export function ToolHealth({
       case 'open_recovery':
         if (isOtherTool && onSelectTool) {
           onClose();
-          onSelectTool(targetToolId, 'config');
+          onSelectTool(targetToolId, { resource: 'config' });
         } else {
           go(openConfig);
         }
@@ -241,7 +246,7 @@ export function ToolHealth({
       case 'open_accounts':
         if (isOtherTool && onSelectTool) {
           onClose();
-          onSelectTool(targetToolId, 'accounts');
+          onSelectTool(targetToolId, { resource: 'accounts' });
         } else if (openAccounts) {
           go(openAccounts);
         }
@@ -249,7 +254,7 @@ export function ToolHealth({
       case 'open_mcp':
         if (isOtherTool && onSelectTool) {
           onClose();
-          onSelectTool(targetToolId, 'mcp');
+          onSelectTool(targetToolId, { resource: 'mcp' });
         } else if (openMcp) {
           go(openMcp);
         }
@@ -257,7 +262,7 @@ export function ToolHealth({
       default:
         if (isOtherTool && onSelectTool) {
           onClose();
-          onSelectTool(targetToolId, 'config');
+          onSelectTool(targetToolId, { resource: 'config' });
         } else {
           go(openConfig);
         }

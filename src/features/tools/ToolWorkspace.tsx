@@ -68,7 +68,16 @@ function cleanRemoteVersion(value?: string | null) {
 
 type ResourceView = 'config' | 'accounts' | 'mcp' | 'skills' | 'plugins' | 'agents' | 'memory';
 type EditFrame = { key: string; subject: ConfigurationSubject; profile: RegisteredProfile | null; title: string };
-export type WorkspaceOpenIntent = { resource?: ResourceView; create?: boolean };
+export type WorkspaceOpenIntent = {
+  resource?: ResourceView;
+  create?: boolean;
+  scope?: Scope;
+  projectPath?: string;
+  openInstall?: boolean;
+  compareProfileId?: string;
+  comparison?: ApplyComparison;
+  preserveFeedback?: boolean;
+};
 
 const resourceViews: ResourceView[] = ['config', 'accounts', 'mcp', 'skills', 'agents', 'plugins', 'memory'];
 /** On a page narrower than this only a few tools are cards; more of them are a searchable dropdown. */
@@ -96,7 +105,7 @@ function navigateRadios(event: ReactKeyboardEvent<HTMLElement>) {
   radios[next]?.focus();
 }
 
-export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', initialTool, openSequence = 0, openIntent = null, active = true, repair, onDirtyChange, discardSignal = 0, onWorkbenchSession, onWorkbenchFailure, onOpenMcpLibrary, onOpenSkillLibrary, onToolChange, onPickTool, onManageTools }: { active?: boolean; managedTools: AdapterDescriptor[]; remoteTargetId?: string; initialTool?: string; openSequence?: number; openIntent?: WorkspaceOpenIntent | null; repair?: TrayRepairTarget | null; onDirtyChange?: (dirty: boolean) => void; discardSignal?: number; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenMcpLibrary?: (definitionId: string) => void; onOpenSkillLibrary?: (packageId?: string) => void; onToolChange?: (toolId: string) => void; onPickTool?: (toolId: string) => void; onManageTools?: () => void }) {
+export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', initialTool, openSequence = 0, openIntent = null, active = true, repair, onDirtyChange, discardSignal = 0, onWorkbenchSession, onWorkbenchFailure, onOpenMcpLibrary, onOpenSkillLibrary, onToolChange, onPickTool, onManageTools }: { active?: boolean; managedTools: AdapterDescriptor[]; remoteTargetId?: string; initialTool?: string; openSequence?: number; openIntent?: WorkspaceOpenIntent | null; repair?: TrayRepairTarget | null; onDirtyChange?: (dirty: boolean) => void; discardSignal?: number; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenMcpLibrary?: (definitionId: string) => void; onOpenSkillLibrary?: (packageId?: string) => void; onToolChange?: (toolId: string) => void; onPickTool?: (toolId: string, intent?: WorkspaceOpenIntent | null) => void; onManageTools?: () => void }) {
   const { t } = useTranslation();
   const [tool, setTool] = useState(repair?.toolId ?? initialTool ?? managedTools[0]?.id ?? '');
   const descriptor = managedTools.find(item => item.id === tool) ?? managedTools[0];
@@ -227,6 +236,11 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const appliedOpen = useRef(0);
   const appliedDiscard = useRef(0);
   const pendingCreate = useRef(false);
+  const pendingComparison = useRef<{ context: string; profileId: string; scope: Scope; projectPath: string; comparison: ApplyComparison | null } | null>(null);
+  const pendingOpenInstall = useRef<string | null>(null);
+  const preserveFeedback = useRef(Boolean(openIntent?.preserveFeedback));
+  const installOpenToken = useRef(0);
+  const [installOpenRequest, setInstallOpenRequest] = useState<{ tool: string; token: number } | null>(null);
   const management = descriptor?.management;
   const isRemote = remoteTargetId !== 'local';
   const remotePicker = useRemoteFolderPicker();
@@ -384,7 +398,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       const controller = new AbortController(); remoteLoad.current = controller;
       const request = ++loadSequence.current;
       const storeKey = JSON.stringify([remoteReads.identity, nextTool, nextScope, nextProject]);
-      setLoading(true); setError(''); setRemoteAgentError(null);
+      setLoading(true);
+      if (preserveFeedback.current) preserveFeedback.current = false;
+      else setError('');
+      setRemoteAgentError(null);
       try {
         let latestProbe: RemoteCliProbe | null = null;
         let latestStore: RemoteToolStore | null = null;
@@ -438,7 +455,9 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       } finally { if (alive.current && request === loadSequence.current) setLoading(false); }
     }
     if (!nativeAvailable || !nextTool) { setLoading(false); setWorkspace(null); return null; }
-    const request = ++loadSequence.current; setLoading(true); setError('');
+    const request = ++loadSequence.current; setLoading(true);
+    if (preserveFeedback.current) preserveFeedback.current = false;
+    else setError('');
     const key = JSON.stringify([nextTool, nextScope, nextProject]);
     let completed = false;
     // Resource pages need the binding, not CLI version processes. A full
@@ -475,9 +494,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     setDirty(false);
     setComparison(null);
     setCompareError('');
+    setInstallOpenRequest(null);
     setFilter('');
     setCategory(null);
-    if (active) setNotice('');
+    if (active && !preserveFeedback.current) setNotice('');
     setCustomPath('');
     setResourceDirty({ mcp: false, skills: false, agents: false, memory: false });
     setResourceEpoch(value => value + 1);
@@ -663,6 +683,24 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     appliedRepair.current = repair.sequence;
     void (async () => { if (!await mayLeave()) return; discard(); setTool(repair.toolId!); setScope(repair.scope ?? 'global'); setProjectPath(repair.projectPath ?? ''); setResource(repair.resourceView ?? 'config'); if (repair.profileId && !isRemote) { const value = await native.getRegisteredToolWorkspace(repair.toolId!, repair.scope ?? 'global', repair.projectPath ?? '', false, true).catch(() => null); const profile = value?.profiles.find(item => item.id === repair.profileId); if (alive.current && profile) setTimeout(() => void openFrame('profile', profile, true), 0); } })();
   }, [repair]);
+  async function openPendingComparison() {
+    const pending = pendingComparison.current;
+    if (!pending || pending.context !== currentContext.current || isRemote) return;
+    pendingComparison.current = null;
+    const identity = currentContext.current;
+    if (pending.comparison) {
+      setCompareError('');
+      setComparison(pending.comparison);
+      return;
+    }
+    try {
+      const value = await native.compareRegisteredApplication(pending.profileId, pending.scope, pending.projectPath);
+      if (alive.current && identity === currentContext.current) {
+        setCompareError('');
+        setComparison(value);
+      }
+    } catch { /* Keep the tools page open on config tab when comparison cannot be constructed. */ }
+  }
   useEffect(() => {
     if (!openSequence || appliedOpen.current === openSequence) return; appliedOpen.current = openSequence;
     void (async () => {
@@ -670,21 +708,56 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       discard();
       const nextTool = initialTool ?? toolId;
       const stored = readStoredContexts()[nextTool];
-      const nextScope = stored ? stored.scope ?? 'global' : scope;
-      const nextPath = stored ? stored.projectPath ?? '' : projectPath;
-      setResource(openIntent?.resource ?? stored?.resource ?? 'config');
+      const nextScope = openIntent?.scope ?? (stored ? stored.scope ?? 'global' : scope);
+      const nextPath = nextScope === 'global'
+        ? ''
+        : (openIntent?.projectPath ?? (stored ? stored.projectPath ?? '' : projectPath));
+      const nextResource = openIntent?.resource ?? stored?.resource ?? 'config';
+      const targetContext = JSON.stringify([nextTool, nextScope, nextPath]);
+      if (openIntent?.preserveFeedback) preserveFeedback.current = true;
+      setResource(nextResource);
       setScope(nextScope); setProjectPath(nextPath);
       if (initialTool) setTool(initialTool);
+      if (openIntent?.openInstall) {
+        if (nextTool === toolId && workspace?.probe.tool === nextTool && nextResource === 'config') {
+          setInstallOpenRequest({ tool: nextTool, token: ++installOpenToken.current });
+        } else {
+          pendingOpenInstall.current = nextTool;
+        }
+      }
+      if (openIntent?.compareProfileId && !isRemote) {
+        pendingComparison.current = {
+          context: targetContext,
+          profileId: openIntent.compareProfileId,
+          scope: nextScope,
+          projectPath: nextPath,
+          comparison: openIntent.comparison ?? null,
+        };
+        if (targetContext === context && workspace) {
+          void openPendingComparison();
+          void reload(nextTool, nextScope, nextPath, true);
+        }
+      }
       if (!openIntent?.create) return;
-      if (JSON.stringify([nextTool, nextScope, nextPath]) === context) await createProfile();
+      if (targetContext === context) await createProfile();
       else pendingCreate.current = true;
     })();
   }, [openSequence]);
   useEffect(() => {
-    if (!pendingCreate.current || !workspace) return;
-    pendingCreate.current = false;
-    void createProfile();
-  }, [workspace]);
+    if (!workspace) return;
+    if (pendingCreate.current) {
+      pendingCreate.current = false;
+      void createProfile();
+    }
+    if (pendingComparison.current && pendingComparison.current.context === context) {
+      void openPendingComparison();
+    }
+    if (pendingOpenInstall.current && workspace.probe.tool === pendingOpenInstall.current && resource === 'config') {
+      const targetTool = pendingOpenInstall.current;
+      pendingOpenInstall.current = null;
+      setInstallOpenRequest({ tool: targetTool, token: ++installOpenToken.current });
+    }
+  }, [workspace, context, resource]);
   useEffect(() => {
     if (!toolId) return;
     try {
@@ -1163,14 +1236,21 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const title = active && <h1 ref={pageTitle} className={styles.pageTitle} tabIndex={-1}>{t('common.pages.connections.title')}</h1>;
   const manage = onManageTools && <IconButton size="sm" icon={<Icon name="sliders" size={15} />} aria-label={t('tools.list.manage')} title={t('tools.list.manage')} onClick={onManageTools} />;
   // Picking routes through the app's open sequence, so the unsaved-changes prompt stays the single confirmation.
-  const pick = (id: string) => { if (id !== toolId) onPickTool?.(id); };
+  const pick = (id: string) => { if (id !== toolId) onPickTool?.(id, null); };
   const diagnostics = workspace?.probe.tool === toolId ? (dialog: { open: boolean; onClose: () => void; openInstall: () => void }) => <ToolHealth key={context} {...dialog} tool={descriptor} workspace={workspace}
     remote={isRemote} source={[liveText.label, liveText.value].filter(Boolean).join(' · ')} projectPath={scope === 'project' ? projectPath : undefined} loading={loading}
     retry={() => void reload(toolId, scope, projectPath, true)} openConfig={() => void switchResource('config')}
     openAccounts={supported.accounts ? () => void switchResource('accounts') : undefined}
     openMcp={supported.mcp ? () => void switchResource('mcp') : undefined}
-    onSelectTool={(id, targetTab) => { if (id !== toolId) pick(id); if (targetTab) void switchResource(targetTab); }} /> : undefined;
-  const installRows = workspace && <InstallPanel diagnostics={diagnostics} diagnosticsFor={context} diagnosticsFirst={toolNeedsAttention(workspace)} toolName={descriptor.name} collapsed={resource !== 'config'} progress={progress} running={!!maintenance?.running} broken={!!workspace.nativeContextError || workspace.recoveryNeeded.length > 0} onStatus={status => { if (!workspace.probe.tool || workspace.probe.tool === toolId) list.report(toolId, status); }} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy || !!applying || installing} busyReason={installing ? t(updatingHere ? 'tools.workspace.updateBlocksInstallSelf' : 'tools.workspace.updateBlocksInstall', { headline }) : ''} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} />;
+    onSelectTool={(id, options) => {
+      if (id !== toolId) {
+        onPickTool?.(id, { resource: options?.resource ?? 'config', openInstall: options?.openInstall });
+      } else {
+        if (options?.resource) void switchResource(options.resource);
+        if (options?.openInstall) setInstallOpenRequest({ tool: id, token: ++installOpenToken.current });
+      }
+    }} /> : undefined;
+  const installRows = workspace && <InstallPanel diagnostics={diagnostics} diagnosticsFor={context} diagnosticsFirst={toolNeedsAttention(workspace)} openRequest={installOpenRequest} toolName={descriptor.name} collapsed={resource !== 'config'} progress={progress} running={!!maintenance?.running} broken={!!workspace.nativeContextError || workspace.recoveryNeeded.length > 0} onStatus={status => { if (!workspace.probe.tool || workspace.probe.tool === toolId) list.report(toolId, status); }} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy || !!applying || installing} busyReason={installing ? t(updatingHere ? 'tools.workspace.updateBlocksInstallSelf' : 'tools.workspace.updateBlocksInstall', { headline }) : ''} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} />;
   return <RemoteReadVisibility.Provider value={active}><section ref={page} className={styles.workspace} aria-label={t('common.nav.connections')} data-host-target={remoteTargetId} data-tools-page data-list={listShown || undefined}>
     <RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void reload(toolId, scope, projectPath, true)} />
     <div className={styles.chrome} data-workspace-chrome>

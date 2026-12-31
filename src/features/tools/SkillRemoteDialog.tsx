@@ -179,6 +179,7 @@ export function SkillRemoteDialog({
   const { t } = useTranslation();
   const [tab, setTab] = useState<RemoteTab>('github');
   const [githubInput, setGithubInput] = useState('');
+  const [scannedSource, setScannedSource] = useState('');
   const [discovery, setDiscovery] = useState<GitHubSkillDiscovery | null>(null);
   const [selectedSubpaths, setSelectedSubpaths] = useState<Set<string>>(() => new Set());
   const [dirQuery, setDirQuery] = useState('');
@@ -205,10 +206,12 @@ export function SkillRemoteDialog({
     setLoading(true);
     setError('');
     setDiscovery(null);
+    setScannedSource('');
     setSelectedSubpaths(new Set());
     try {
       const result = await native.inspectGithubSkills(source);
       setDiscovery(result);
+      setScannedSource(source);
       if (result.skills.length === 1) {
         setSelectedSubpaths(new Set([result.skills[0].subpath]));
       }
@@ -242,15 +245,16 @@ export function SkillRemoteDialog({
     setError('');
     try {
       const chosen = discovery.skills.filter((skill) => selectedSubpaths.has(skill.subpath));
+      const lockedSource = scannedSource || discovery.repo;
       const items: PreviewQueueItem[] = [];
       for (const skill of chosen) {
         const preview = await native.previewGithubSkill(
-          githubInput.trim() || discovery.repo,
+          lockedSource,
           skill.subpath || null,
           'github',
         );
         items.push({
-          source: githubInput.trim() || discovery.repo,
+          source: lockedSource,
           subpath: skill.subpath || null,
           sourceKind: 'github',
           preview,
@@ -420,10 +424,18 @@ export function SkillRemoteDialog({
                       value={githubInput}
                       disabled={loading}
                       placeholder={t('tools.skillRemote.githubPlaceholder')}
-                      onChange={(event) => setGithubInput(event.target.value)}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setGithubInput(next);
+                        if (discovery && next.trim() !== scannedSource) {
+                          setDiscovery(null);
+                          setScannedSource('');
+                          setSelectedSubpaths(new Set());
+                        }
+                      }}
                       onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void scanGithub(); } }}
                     />
-                    <Button variant="primary" loading={loading} disabled={loading || !githubInput.trim()} onClick={() => void scanGithub()}>
+                    <Button variant={discovery ? 'secondary' : 'primary'} loading={loading} disabled={loading || !githubInput.trim()} onClick={() => void scanGithub()}>
                       {loading ? t('tools.skillRemote.githubScanning') : t('tools.skillRemote.githubScan')}
                     </Button>
                   </div>

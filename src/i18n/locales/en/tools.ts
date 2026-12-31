@@ -1708,6 +1708,7 @@ export default {
   },
   mcpProbe: {
     action: 'Probe connection',
+    probeScope: 'Probe all in current scope',
     probing: 'Probing…',
     remoteUnsupported: 'On-demand local probing is unavailable for remote hosts',
     panelTitle: 'Runtime connection probe',

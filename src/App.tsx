@@ -69,7 +69,7 @@ import type { HistorySession } from './types/history';
 import type { Project, TrayRepairTarget, TwiglaneFeedbackPreview, TwiglaneReviewSignal, WorkbenchSession } from './types/launch';
 import type { LaunchMode } from './types/launch';
 import type { LibraryTitle, LibraryKind } from './types/library';
-import type { AdapterCatalog, AdapterDescriptor } from './types/native';
+import type { AdapterCatalog, AdapterDescriptor, ApplyComparison } from './types/native';
 import type { RemoteTarget } from './types/remote';
 import type { MobileRemoteStatus } from './types/mobileRemote';
 
@@ -977,11 +977,12 @@ export default function App() {
   }
   newSessionRef.current = canStartSession ? startNewSession : null;
 
-  // The header CLI switcher and palette tool items share one channel. On the tools page only the
-  // open sequence moves, so ToolWorkspace's own discard prompt is the single confirmation.
-  function openTool(id: string) {
+  // The header CLI switcher, Doctor cross-CLI actions, and palette tool/profile items share one
+  // channel. On the tools page only the open sequence moves, so ToolWorkspace's own discard prompt
+  // is the single confirmation.
+  function openTool(id: string, intent: WorkspaceOpenIntent | null = null) {
     setTool(id);
-    setToolIntent(null);
+    setToolIntent(intent);
     setToolOpenSequence((value) => value + 1);
     if (activePage.current !== 'connections') void go('connections');
   }
@@ -1080,15 +1081,19 @@ export default function App() {
     if (!nativeAvailable || !loaded || onboardingEvaluated.current) return;
     onboardingEvaluated.current = true;
     const prefCompleted = bootstrap.preferences.onboarding_completed;
+    if (prefCompleted === false) {
+      if (onboardingComplete) {
+        reopenOnboarding();
+        setOnboardingComplete(false);
+      }
+      setOnboardingVisible(true);
+      return;
+    }
     if (prefCompleted === true || onboardingComplete) {
       if (prefCompleted === true && !onboardingComplete) {
         completeOnboarding();
         setOnboardingComplete(true);
       }
-      return;
-    }
-    if (prefCompleted === false) {
-      setOnboardingVisible(true);
       return;
     }
     let active = true;
@@ -1151,11 +1156,19 @@ export default function App() {
   }
 
   async function batchEnableManagedTools(ids: string[]) {
-    if (!nativeAvailable || !ids.length) return;
+    if (!nativeAvailable || busy || !ids.length) return;
     const next = [...new Set([...managed, ...ids])];
-    const saved = await native.setRegisteredManagedTools(next);
-    pendingCatalog.current = null;
-    setCatalog(saved);
+    ++preferenceEdits.current.managed;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await native.setRegisteredManagedTools(next);
+      pendingCatalog.current = null;
+      setCatalog(saved);
+    } finally {
+      ++preferenceEdits.current.managed;
+      setBusy(false);
+    }
   }
 
   // Checklist step entries: the managed-CLI checkboxes, profile creation, and the launch area.
@@ -1361,13 +1374,20 @@ export default function App() {
       const apiErr = err as { code?: string; message?: string } | null;
       const code = apiErr?.code ?? '';
       const message = apiErr?.message ?? '';
-      const isConflict = /conflict|takeover|external|modified|changed|recovery/i.test(`${code} ${message}`);
+      const isConflict = code === 'native_takeover_required'
+        || /conflict|takeover|external|modified|changed|recovery|外部修改|请确认接管|不同的字段值|发生变化|冲突|恢复/i.test(`${code} ${message}`);
       if (isConflict) {
+        let comparison: ApplyComparison | undefined;
+        try {
+          const compared = await native.compareRegisteredApplication(item.profileId, 'global', '');
+          if (compared && compared.files.length > 0) comparison = compared;
+        } catch { /* ToolWorkspace will retry compareRegisteredApplication on landing */ }
         toasts.showWarning(t('common.paletteSwitch.conflictWarning', { tool: item.toolName, profile: item.profileName }));
+        openTool(item.toolId, { resource: 'config', scope: 'global', compareProfileId: item.profileId, comparison, preserveFeedback: true });
       } else {
         toasts.showError(t('common.paletteSwitch.failed', { tool: item.toolName, detail: message || t('common.operationFailed') }));
+        openTool(item.toolId, { resource: 'config', scope: 'global', preserveFeedback: true });
       }
-      openTool(item.toolId);
     }
   }
 

@@ -1708,6 +1708,7 @@ export default {
   },
   mcpProbe: {
     action: '探测连接',
+    probeScope: '探测当前范围全部连接',
     probing: '探测中…',
     remoteUnsupported: '远程主机暂不支持直接运行本机探活',
     panelTitle: '运行时连接探测',

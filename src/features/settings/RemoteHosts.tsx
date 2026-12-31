@@ -19,6 +19,8 @@ import styles from './RemoteHosts.module.css';
 export type PasswordStatus = boolean | 'failed';
 
 const knownAgentSources = new Set(['cache', 'download', 'manual', 'dev_override']);
+/** Cap automatic health refresh on entering the Remote Hosts page so large host lists remain bounded. */
+const AUTO_HEALTH_LIMIT = 12;
 
 function formatBytes(sizeBytes: number): string {
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return '0 B';
@@ -67,6 +69,8 @@ export function RemoteHosts() {
   const [sshOverwrite, setSshOverwrite] = useState<Set<string>>(() => new Set());
   const [checkingAll, setCheckingAll] = useState<{ done: number; total: number } | null>(null);
   const batchCheckSeq = useRef(0);
+  const batchCancelledIds = useRef(new Set<string>());
+  const initialHealthChecked = useRef(false);
   const testRequests = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
   useEffect(() => {
@@ -80,6 +84,7 @@ export function RemoteHosts() {
     };
   }, []);
   function cancelTest(id: string) {
+    batchCancelledIds.current.add(id);
     testRequests.current.get(id)?.abort();
     testRequests.current.delete(id);
     setTests(old => { const next = { ...old }; delete next[id]; return next; });
@@ -173,9 +178,15 @@ export function RemoteHosts() {
     try {
       const list = await native.listRemoteTargets();
       if (!mounted.current || request !== targetRead.current) return;
-      setTargets(Array.isArray(list) ? list : []);
+      const resolved = Array.isArray(list) ? list : [];
+      setTargets(resolved);
       if (Array.isArray(list)) keepHosts(list.map((target) => target.id));
       setLoadError('');
+      if (!initialHealthChecked.current) {
+        initialHealthChecked.current = true;
+        const autoTargets = resolved.filter((item) => item.enabled !== false).slice(0, AUTO_HEALTH_LIMIT);
+        if (autoTargets.length > 0) void checkAllHealth(autoTargets);
+      }
     } catch { if (request === targetRead.current) setLoadError(t('settings.remoteSsh.loadFailed')); }
     finally { if (request === targetRead.current) setLoaded(true); }
   }
@@ -205,7 +216,7 @@ export function RemoteHosts() {
       }
       const result = await native.testRemoteTarget(target, null, { signal: controller.signal });
       if (!current()) return;
-      if (result.reachable || result.stage === 'remote_path') {
+      if (result.reachable) {
         setTests((old) => ({
           ...old,
           [target.id]: {
@@ -234,9 +245,10 @@ export function RemoteHosts() {
 
   async function checkAllHealth(subset?: RemoteTarget[]) {
     if (!nativeAvailable || checkingAll) return;
-    const candidates = (subset ?? targetsRef.current).filter((item) => item.enabled !== false);
+    const candidates = (subset ?? targetsRef.current).filter((item) => item.enabled !== false && !testRequests.current.has(item.id));
     if (!candidates.length) return;
     const seq = ++batchCheckSeq.current;
+    batchCancelledIds.current.clear();
     let done = 0;
     setCheckingAll({ done: 0, total: candidates.length });
     for (const item of candidates) {
@@ -248,10 +260,20 @@ export function RemoteHosts() {
       while (queue.length > 0 && mounted.current && batchCheckSeq.current === seq) {
         const target = queue.shift();
         if (!target) break;
+        if (batchCancelledIds.current.has(target.id)) {
+          done += 1;
+          if (mounted.current && batchCheckSeq.current === seq) {
+            setCheckingAll({ done, total: candidates.length });
+          }
+          continue;
+        }
         try {
           const probe = await native.probeRemoteTargetHealth(target.id);
           if (!mounted.current || batchCheckSeq.current !== seq) return;
-          if (probe.reachable) {
+          if (batchCancelledIds.current.has(target.id)) continue;
+          if (!probe || typeof probe !== 'object' || typeof probe.reachable !== 'boolean') {
+            setTests((old) => { const next = { ...old }; if (next[target.id]?.state === 'running') delete next[target.id]; return next; });
+          } else if (probe.reachable) {
             setTests((old) => ({
               ...old,
               [target.id]: {
@@ -272,6 +294,7 @@ export function RemoteHosts() {
           }
         } catch (error) {
           if (!mounted.current || batchCheckSeq.current !== seq) return;
+          if (batchCancelledIds.current.has(target.id)) continue;
           setTests((old) => ({
             ...old,
             [target.id]: {
