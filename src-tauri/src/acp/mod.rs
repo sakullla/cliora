@@ -13110,6 +13110,8 @@ mod refinement_tests {
         let ipc_token = launch_ctx.token.clone();
         let task1_for_worker = task1_id.clone();
         let task2_for_worker = task2_id.clone();
+        let turn2_completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let turn2_completed_worker = Arc::clone(&turn2_completed);
         let (io, mut agent) = pair();
         let worker = std::thread::spawn(move || {
             let init = agent.next_line();
@@ -13166,6 +13168,7 @@ mod refinement_tests {
                 "downstream task prompt should carry upstream summary: {text2}"
             );
             reply(&agent, &prompt2, json!({ "stopReason": "end_turn" }));
+            turn2_completed_worker.store(true, std::sync::atomic::Ordering::SeqCst);
             agent.stay_connected();
         });
 
@@ -13184,7 +13187,8 @@ mod refinement_tests {
             || {
                 let t1 = crate::team::store::get_task(&db, &task1_id).ok()?;
                 let t2 = crate::team::store::get_task(&db, &task2_id).ok()?;
-                (t1.status == crate::team::dag::TaskStatus::Completed
+                (turn2_completed.load(std::sync::atomic::Ordering::SeqCst)
+                    && t1.status == crate::team::dag::TaskStatus::Completed
                     && t2.status == crate::team::dag::TaskStatus::InProgress
                     && t2.claimed_by_member_id.as_deref() == Some("worker-1")
                     && snapshot_of(&snap.id).state == "ready")
