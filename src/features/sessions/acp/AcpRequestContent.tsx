@@ -1,0 +1,64 @@
+import { useId, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Icon } from '../../../components/Icon';
+import type { AcpInboxRequest } from '../acpStore';
+import { clipText, type PreviewField } from '../requestPreview';
+import styles from './AcpRequestContent.module.css';
+
+const PROSE = new Set<PreviewField['role']>(['title', 'reason', 'question', 'options']);
+/** Names shown for the parameters that are folded away. */
+const NAMED = 6;
+
+/**
+ * What a waiting request asks for, in fields. The global inbox and the team workspace both show
+ * this one, so a request reads the same in both. A secret request has no preview and shows nothing.
+ */
+export function AcpRequestContent({ request, id }: { request?: AcpInboxRequest; id?: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const preview = request?.preview;
+  if (!preview) return null;
+  const { main, more, raw, incomplete, masked, marked } = preview;
+  const foldable = more.length > 0 || main.some((field) => clipText(field.text).hidden > 0) || (raw !== null && clipText(raw).hidden > 0);
+
+  function label(field: PreviewField) {
+    if (field.role === 'other') return field.key ?? '';
+    return field.access ? t(`sessions.inboxAccess_${field.access}`)
+      : field.change ? t(`sessions.inboxChange_${field.change}`) : t(`sessions.inboxField_${field.role}`);
+  }
+  function value(text: string, prose = false) {
+    const clip = clipText(text);
+    // An opened long value scrolls, so the keyboard has to reach it.
+    const scrolls = open && clip.hidden > 0;
+    return <pre className={styles.value} data-prose={prose || undefined} dir={prose ? 'auto' : 'ltr'} tabIndex={scrolls ? 0 : undefined}>
+      {open || !clip.hidden ? text : <>{clip.head}{'\n'}<em className={styles.gap} data-request-clipped={clip.hidden}>{t('sessions.inboxClipped', { count: clip.hidden })}</em>{'\n'}{clip.tail}</>}
+    </pre>;
+  }
+
+  return <div className={styles.content} id={id} data-request-content="">
+    <dl className={styles.fields} id={bodyId}>
+      {[...main, ...(open ? more : [])].map((field, index) => <div key={index} className={styles.field} data-request-field={field.role} data-request-key={field.key}>
+        <dt>{label(field)}</dt>
+        <dd>{value(field.key && field.role !== 'other' ? `${field.key}: ${field.text}` : field.text, PROSE.has(field.role))}</dd>
+      </div>)}
+      {raw !== null && <div className={styles.field} data-request-field="raw">
+        <dt>{t('sessions.inboxField_raw')}</dt>
+        <dd>{value(raw)}</dd>
+      </div>}
+    </dl>
+    {(masked > 0 || incomplete || marked) && <ul className={styles.notes}>
+      {masked > 0 && <li data-request-masked={masked}>{t(request.kind === 'approval' ? 'sessions.inboxMaskedApproval' : 'sessions.inboxMasked', { count: masked })}</li>}
+      {incomplete && <li data-request-incomplete="">{t(request.kind === 'approval' ? 'sessions.inboxIncompleteApproval' : 'sessions.inboxIncomplete')}</li>}
+      {marked && <li data-request-marked="">{t('sessions.inboxMarked')}</li>}
+    </ul>}
+    {!open && more.length > 0 && <p className={styles.rest} data-request-rest={more.length}>
+      {t('sessions.inboxMoreFields', { count: more.length, names: more.slice(0, NAMED).map((field) => field.key ?? label(field)).join(', ') + (more.length > NAMED ? ', …' : '') })}
+    </p>}
+    {foldable && <button type="button" className={styles.toggle} data-request-toggle="" aria-expanded={open} aria-controls={bodyId}
+      onClick={() => setOpen((shown) => !shown)}>
+      <Icon name={open ? 'chevronUp' : 'chevronDown'} size={11} />
+      {t(open ? 'sessions.inboxShowLess' : 'sessions.inboxShowAll')}
+    </button>}
+  </div>;
+}

@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, IconButton } from '../../components/ui';
-import { modLabel } from '../../lib/shortcut';
+import { isEditableTarget, isMac, modAria, modLabel } from '../../lib/shortcut';
 import { formatFailure } from '../../lib/feedback';
-import { inlineActions, jumpReason } from './inboxDecision';
+import { AcpRequestContent } from './acp/AcpRequestContent';
+import { createDecisionGate, inboxKey, inlineActions, jumpReason, requestKindLabel, sameInboxApproval } from './inboxDecision';
 import styles from './GlobalInboxPopover.module.css';
 import type { AcpInboxRequest } from './acpStore';
 
@@ -59,6 +60,8 @@ type Props = {
   onMarkAllDoneRead: () => void;
   compact?: boolean;
 };
+
+type Decision = 'approve' | 'deny';
 
 const SECTION_ORDER: InboxSectionKind[] = ['blocking', 'failed', 'review', 'done'];
 
@@ -130,9 +133,15 @@ export function GlobalInboxPanel({
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
-  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [answering, setAnswering] = useState<{ id: string; decision: 'approve' | 'deny' } | null>(null);
-  const [inlineError, setInlineError] = useState<{ id: string; message: string } | null>(null);
+  const [answering, setAnswering] = useState<{ id: string; decision: Decision } | null>(null);
+  const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
+  const baseId = useId();
+  const busy = useRef(false);
+  const [gate] = useState(() => createDecisionGate(isMac));
+  /** The row the keyboard is on, with the request as it was when the row got the focus. */
+  const current = useRef<{ index: number; item: GlobalInboxItem } | null>(null);
+  /** The request under a button when it was pressed: a click answers that one, or none. */
+  const pressed = useRef<GlobalInboxItem | null>(null);
 
   const grouped = useMemo(() => {
     const map: Record<InboxSectionKind, GlobalInboxItem[]> = {
@@ -159,7 +168,7 @@ export function GlobalInboxPanel({
       const rect = anchor?.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const panelWidth = Math.min(360, vw - 16);
+      const panelWidth = Math.min(420, vw - 16);
       const margin = 8;
       if (!rect) {
         setBox({ top: 48, left: Math.max(margin, vw - panelWidth - margin), maxHeight: Math.max(200, vh - 64) });
@@ -181,16 +190,25 @@ export function GlobalInboxPanel({
 
   useEffect(() => {
     if (!open) return;
+    gate.reset();
+    current.current = null;
+    pressed.current = null;
+    setErrors({});
     panelRef.current?.focus({ preventScroll: true });
-  }, [open]);
+    const onKeyUp = (event: KeyboardEvent) => gate.release(event.key);
+    document.addEventListener('keyup', onKeyUp, true);
+    return () => document.removeEventListener('keyup', onKeyUp, true);
+  }, [open, gate]);
 
   useEffect(() => {
-    if (!open || items.length > 0) return;
+    if (!open) return;
+    // A row that was settled elsewhere takes the focus with it. The panel keeps the keyboard, but
+    // no other row becomes the current one: a key on its way down must not answer that one.
     const active = document.activeElement;
     if (!active || active === document.body || !active.isConnected) {
       panelRef.current?.focus({ preventScroll: true });
     }
-  }, [open, items.length]);
+  }, [open, items]);
 
   useEffect(() => {
     if (!open) return;
@@ -224,37 +242,108 @@ export function GlobalInboxPanel({
     }
   };
 
-  function toggleExpanded(id: string) {
-    setExpandedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
+  const openButtons = () => [...panelRef.current?.querySelectorAll<HTMLButtonElement>('[data-inbox-open]') ?? []];
+  const fail = (id: string, message: string) => setErrors((prior) => ({ ...prior, [id]: message }));
 
-  async function handleInlineDecision(item: GlobalInboxItem, decision: 'approve' | 'deny') {
-    if (!onRespondInline || answering) return;
+  async function decide(item: GlobalInboxItem, decision: Decision) {
+    if (!onRespondInline || busy.current) return;
+    busy.current = true;
     const index = grouped.blocking.findIndex((entry) => entry.id === item.id);
     setAnswering({ id: item.id, decision });
-    setInlineError(null);
+    setErrors(({ [item.id]: _, ...rest }) => rest);
     try {
       await onRespondInline(item, decision);
       requestAnimationFrame(() => {
         const panel = panelRef.current;
-        if (!panel || (document.activeElement !== document.body && !panel.contains(document.activeElement))) return;
+        const active = document.activeElement;
+        // The user may have gone on to another row, or left, while the answer was on its way.
+        const row = active?.closest<HTMLElement>('[data-inbox-row]')?.dataset.inboxRow;
+        if (!panel || (active !== document.body && active !== panel && row !== item.id)) return;
         // Focus the next row, never an action that could approve on a second Enter.
         const rows = panel.querySelectorAll<HTMLButtonElement>('[data-section="blocking"] [data-inbox-open]');
         const next = rows[index] ?? rows[0] ?? panel.querySelector<HTMLButtonElement>('[data-inbox-open]');
         (next ?? panel).focus({ preventScroll: true });
-        next?.scrollIntoView({ block: 'nearest' });
+        next?.closest('li')?.scrollIntoView({ block: 'nearest' });
       });
     } catch (err) {
-      setInlineError({ id: item.id, message: formatFailure(err, t('sessions.inboxInlineFailed'), '') });
+      fail(item.id, formatFailure(err, t('sessions.inboxInlineFailed'), ''));
+      requestAnimationFrame(() => {
+        // The button was disabled meanwhile and lost the focus: stay on the request to try again.
+        const panel = panelRef.current;
+        if (!panel || (document.activeElement !== document.body && document.activeElement !== panel)) return;
+        panel.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(item.id)}"] [data-inbox-open]`)?.focus({ preventScroll: true });
+      });
     } finally {
+      busy.current = false;
       setAnswering(null);
     }
   }
+
+  function decideByKey(target: HTMLElement, decision: Decision) {
+    const rowId = target.closest<HTMLElement>('[data-inbox-row]')?.dataset.inboxRow;
+    // On another button the key would do something else than the button says.
+    if (!rowId || !target.closest('[data-inbox-open], [data-request-toggle]') || busy.current) return;
+    const item = items.find((entry) => entry.id === rowId);
+    if (!item || item.section !== 'blocking') return;
+    const eligible = inlineActions(onRespondInline ? item.request : undefined);
+    if (!eligible[decision]) {
+      const reason = jumpReason(item.request);
+      const masked = decision === 'approve' && !reason && item.request?.preview?.masked;
+      fail(item.id, masked ? t('sessions.inboxMaskedApproval', { count: masked }) : t(reason ?? 'sessions.inboxInlineBlocked'));
+      return;
+    }
+    const seen = current.current?.item;
+    if (seen?.id !== item.id || !seen.request || !sameInboxApproval(seen.request, item.request!)) {
+      current.current = { index: current.current?.index ?? 0, item };
+      fail(item.id, t('sessions.inboxContentChanged'));
+      return;
+    }
+    void decide(item, decision);
+  }
+
+  function onPanelKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    if (isEditableTarget(target)) return;
+    const { key, ctrlKey, metaKey, altKey, shiftKey, repeat, nativeEvent } = event;
+    const action = inboxKey({ key, ctrlKey, metaKey, altKey, shiftKey, isComposing: nativeEvent.isComposing, keyCode: nativeEvent.keyCode }, isMac);
+    // A held Enter must not press the button that the focus has moved to.
+    if (key === 'Enter' && (repeat || gate.locked) && action !== 'approve') { event.preventDefault(); event.stopPropagation(); return; }
+    if (action === 'open') gate.press(repeat);
+    if (!action || action === 'open') return;
+    if (action === 'approve' || action === 'deny') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (gate.press(repeat)) decideByKey(target, action);
+      return;
+    }
+    // An opened long value scrolls with the same keys.
+    if (target.closest('pre')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const buttons = openButtons();
+    if (!buttons.length) return;
+    const row = target.closest('[data-inbox-row]');
+    const at = row ? buttons.findIndex((button) => row.contains(button)) : -1;
+    const last = buttons.length - 1;
+    // Without a current row the keys go on from where the last one stood.
+    const kept = current.current?.index ?? (action === 'next' ? 0 : last);
+    const next = buttons[Math.max(0, Math.min(last, at < 0 ? (action === 'next' ? kept : current.current ? kept - 1 : last) : at + (action === 'next' ? 1 : -1)))];
+    next.focus({ preventScroll: true });
+    next.closest('li')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** Buttons that answer: what counts is the request that was shown when the button went down. */
+  const answerProps = (item: GlobalInboxItem, decision: Decision) => ({
+    disabled: !!answering,
+    loading: answering?.id === item.id && answering.decision === decision,
+    onPointerDown: () => { pressed.current = item; },
+    onKeyDown: () => { pressed.current = item; },
+    onClick: () => {
+      const shown = pressed.current?.id === item.id ? pressed.current : item;
+      pressed.current = null;
+      void decide(shown, decision);
+    },
+  });
 
   if (!open) return null;
 
@@ -267,6 +356,7 @@ export function GlobalInboxPanel({
       aria-label={t('sessions.inboxTitle')}
       data-global-inbox=""
       data-workbench-popover="open"
+      onKeyDown={onPanelKeyDown}
       style={box ? { top: box.top, left: box.left, maxHeight: box.maxHeight } : { top: 48, right: 12 }}
     >
       <header className={styles.head}>
@@ -320,15 +410,17 @@ export function GlobalInboxPanel({
                   <em>{list.length}</em>
                 </header>
                 <ul className={styles.list}>
-                  {list.map((item) => {
+                  {list.map((item, index) => {
                     const eligible = inlineActions(section === 'blocking' && onRespondInline ? item.request : undefined);
                     const hasInline = eligible.approve || eligible.deny;
-                    const expanded = expandedIds.has(item.id);
-                    const summary = item.request?.summary;
                     const jumpOnlyNote = section === 'blocking' && !hasInline ? jumpReason(item.request) : null;
-                    const isBusy = answering?.id === item.id;
+                    // A key that may not decide points at the reason that is already there.
+                    const refused = !!jumpOnlyNote && errors[item.id] === t(jumpOnlyNote);
+                    const contentId = `${baseId}${section}-${index}`;
                     return (
-                    <li key={item.id} className={styles.row} data-inbox-item={item.sessionId} data-section={section}
+                    <li key={item.id} className={styles.row} data-inbox-row={item.id}
+                      onFocus={(event) => { current.current = { index: openButtons().findIndex((button) => event.currentTarget.contains(button)), item }; }}
+                      data-inbox-item={item.sessionId} data-section={section}
                       data-inbox-request={item.request?.id} data-inbox-kind={item.request?.kind}
                       data-inbox-action-kind={item.request?.actionKind}
                       data-inbox-redline={item.request?.redline ? 'true' : undefined}>
@@ -336,6 +428,8 @@ export function GlobalInboxPanel({
                         <button
                           type="button"
                           className={styles.rowBtn} data-inbox-open=""
+                          aria-describedby={item.request?.preview ? contentId : undefined}
+                          aria-keyshortcuts={[eligible.approve && `${modAria}+Enter`, eligible.deny && `${modAria}+Backspace`].filter(Boolean).join(' ') || undefined}
                           title={`${item.title} · ${item.hostLabel}${item.branch ? ` · ${item.branch}` : ''}\n${t('sessions.inboxJumpHint')}`}
                           onClick={() => {
                             onSelectItem(item);
@@ -362,7 +456,7 @@ export function GlobalInboxPanel({
                               </span>
                             </span>
                             <span className={styles.rowSub}>
-                              <span className={styles.rowDetail} data-section={section}>{item.detail}</span>
+                              <span className={styles.rowDetail} data-section={section}>{item.request ? t(requestKindLabel(item.request)) : item.detail}</span>
                               {item.branch && (
                                 <span className={styles.rowBranch} data-inbox-branch="" title={item.branch}>
                                   <Icon name="branch" size={10} />
@@ -388,69 +482,26 @@ export function GlobalInboxPanel({
                           />
                         )}
                       </div>
-                      {(hasInline || jumpOnlyNote) && (
+                      {(hasInline || jumpOnlyNote || item.request?.preview || errors[item.id]) && (
                         <div className={styles.inlineArea}>
-                          {summary && expanded && (
-                            <pre className={styles.inlineSummary} data-inbox-summary="">{summary}</pre>
+                          <AcpRequestContent request={item.request} id={contentId} />
+                          {hasInline ? (
+                            <div className={styles.inlineButtons}>
+                              {eligible.deny && <Button size="sm" variant="ghost" data-inbox-inline-deny="" {...answerProps(item, 'deny')}>
+                                {t('sessions.inboxInlineDeny')}
+                              </Button>}
+                              {eligible.approve && <Button size="sm" variant="secondary" data-inbox-inline-approve="" {...answerProps(item, 'approve')}>
+                                {t('sessions.inboxInlineApprove')}
+                              </Button>}
+                            </div>
+                          ) : jumpOnlyNote && (
+                            <span className={styles.redlineNote} data-inbox-jump-only="" data-inbox-error={refused || undefined} role={refused ? 'alert' : undefined}>
+                              <Icon name={item.request?.redlineReason === 'prompt_secret_redline' ? 'lock' : 'arrowUpRight'} size={11} />
+                              <span>{t(jumpOnlyNote)}</span>
+                            </span>
                           )}
-                          <div className={styles.inlineControls}>
-                            {summary && (
-                              <button
-                                type="button"
-                                className={styles.summaryToggle}
-                                data-inbox-toggle-summary=""
-                                aria-expanded={expanded}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  toggleExpanded(item.id);
-                                }}
-                              >
-                                <Icon name={expanded ? 'chevronUp' : 'chevronDown'} size={11} />
-                                <span>{t(expanded ? 'sessions.inboxHideSummary' : 'sessions.inboxShowSummary')}</span>
-                              </button>
-                            )}
-                            {hasInline ? (
-                              <div className={styles.inlineButtons}>
-                                {eligible.deny && (
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={!!answering}
-                                    loading={isBusy && answering.decision === 'deny'}
-                                    data-inbox-inline-deny=""
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      void handleInlineDecision(item, 'deny');
-                                    }}
-                                  >
-                                    {t('sessions.inboxInlineDeny')}
-                                  </Button>
-                                )}
-                                {eligible.approve && (
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    disabled={!!answering}
-                                    loading={isBusy && answering.decision === 'approve'}
-                                    data-inbox-inline-approve=""
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      void handleInlineDecision(item, 'approve');
-                                    }}
-                                  >
-                                    {t('sessions.inboxInlineApprove')}
-                                  </Button>
-                                )}
-                              </div>
-                            ) : (
-                              <span className={styles.redlineNote} data-inbox-jump-only="">
-                                <Icon name={item.request?.redlineReason === 'prompt_secret_redline' ? 'lock' : 'arrowUpRight'} size={11} />
-                                <span>{jumpOnlyNote && t(jumpOnlyNote)}</span>
-                              </span>
-                            )}
-                          </div>
-                          {inlineError?.id === item.id && (
-                            <p className={styles.inlineError} role="alert">{inlineError.message}</p>
+                          {errors[item.id] && !refused && (
+                            <p className={styles.inlineError} role="alert" data-inbox-error="">{errors[item.id]}</p>
                           )}
                         </div>
                       )}
@@ -462,6 +513,14 @@ export function GlobalInboxPanel({
           })
         )}
       </div>
+      {totalCount > 0 && <footer className={styles.keys} data-inbox-keys="">
+        <span><kbd>↑</kbd><kbd>↓</kbd> {t('sessions.inboxKeysMove')}</span>
+        {grouped.blocking.length > 0 && <>
+          <span><kbd>{modLabel}</kbd><kbd>Enter</kbd> {t('sessions.inboxInlineApprove')}</span>
+          <span><kbd>{modLabel}</kbd><kbd>{isMac ? 'Delete' : 'Backspace'}</kbd> {t('sessions.inboxInlineDeny')}</span>
+        </>}
+        <span><kbd>Enter</kbd> {t('sessions.inboxKeysOpen')}</span>
+      </footer>}
     </div>,
     document.body,
   );

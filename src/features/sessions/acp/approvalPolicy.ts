@@ -7,9 +7,11 @@ const SECRET_OPERATION = /cliora[\s._-]*secret|secret[\s._-]*(?:read|exec|broker
 export function needsSecretReview(item: AcpTimelineItem): boolean {
   const matches = (value?: string | null) => !!value && SECRET_OPERATION.test(value);
   if (item.kind === 'access') return matches(item.path) || matches(item.detail) || matches(item.userPath);
+  if (item.kind === 'elicitation') return matches(item.message) || matches(item.url) || matches(JSON.stringify(item.requestedSchema ?? null));
   if (item.kind !== 'tool') return false;
   return matches(item.title) || matches(item.callId) || matches(item.rawInput)
     || matches(item.permission?.description) || matches(item.permission?.subject)
+    || !!item.content?.some((entry) => entry.type === 'text' && matches(entry.text))
     || !!item.locations?.some((entry) => matches(entry.path))
     || !!item.permission?.options.some((option) => matches(option.name) || matches(option.optionId));
 }

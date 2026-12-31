@@ -1,0 +1,40 @@
+.content { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
+
+.fields { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; margin: 0; }
+.field { display: grid; grid-template-columns: minmax(56px, max-content) minmax(140px, 1fr); align-items: baseline; gap: var(--space-0_5) var(--space-2); min-width: 0; }
+.field dt { max-width: 120px; color: var(--text-3); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.field dd { min-width: 0; margin: 0; }
+
+/* The command is what gets approved: it has the full width and the strongest text. */
+.field[data-request-field='command'],
+.field[data-request-field='change'],
+.field[data-request-field='raw'] { grid-template-columns: minmax(0, 1fr); }
+.field[data-request-field='command'] .value { color: var(--text); }
+.field[data-request-field='elevated'] dt,
+.field[data-request-field='elevated'] .value { color: var(--warning); }
+
+.value {
+  max-height: 240px;
+  margin: 0;
+  overflow: hidden auto;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  /* Characters stand in the order they are run, and a long run of spaces wraps instead of hiding what follows. */
+  unicode-bidi: bidi-override;
+  white-space: break-spaces;
+}
+.value[data-prose] { font-family: inherit; unicode-bidi: plaintext; }
+.field[data-request-field='command'] .value,
+.field[data-request-field='change'] .value,
+.field[data-request-field='raw'] .value { padding: var(--space-1_5) var(--space-2); border-radius: var(--radius-sm); background: var(--surface-2); }
+.value:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.gap { color: var(--text-3); font-family: var(--font-sans); font-style: normal; }
+
+.notes { display: flex; flex-direction: column; gap: var(--space-0_5); margin: 0; padding: 0; color: var(--warning); font-size: var(--fs-micro); line-height: 1.5; list-style: none; }
+.rest { margin: 0; color: var(--text-3); font-size: var(--fs-micro); line-height: 1.5; overflow-wrap: anywhere; }
+
+.toggle { display: inline-flex; align-items: center; gap: var(--space-0_75); min-height: 0; padding: var(--space-0_5) var(--space-1); margin-left: calc(-1 * var(--space-1)); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); font-size: var(--fs-micro); cursor: pointer; }
+.toggle:hover { background: var(--surface-2); color: var(--text); }

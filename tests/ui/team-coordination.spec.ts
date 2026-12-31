@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot, toolItem } from './acpMock';
 import { installDesktopFeatureStubs, openOptional } from './fixtures';
@@ -261,6 +261,13 @@ test('team and global inbox share safe one-time answers and recover failed submi
   await expect(panel.locator('[data-team-jump-only]')).toHaveCount(3);
   await expect(panel.locator('[data-team-approval="sensitive"] [data-team-decision]')).toHaveCount(0);
   await expect(page.locator('[data-stage-page="team"]')).not.toContainText('hidden-canary');
+  // The same readable content as in the inbox, where the first request is still listed.
+  const read = (scope: Locator) => scope.locator('[data-request-content]').innerText();
+  const shownInTeam = await read(panel.locator('[data-team-approval="deny-only"]'));
+  expect(shownInTeam).toContain('npm test');
+  await page.locator('[data-inbox-trigger]').first().click();
+  expect(await read(page.locator('[data-global-inbox] [data-inbox-request="deny-only"]'))).toBe(shownInTeam);
+  await page.keyboard.press('Escape');
   const denyButton = panel.locator('[data-team-approval="deny-only"] [data-team-decision="deny"]');
   const approveButton = panel.locator('[data-team-approval="approve-bad"] [data-team-decision="approve"]');
   await denyButton.click();
@@ -289,6 +296,43 @@ test('team and global inbox share safe one-time answers and recover failed submi
   expect(await page.evaluate(() => (window as PermissionWindow).__acpTest.answers)).toEqual([
     ['approval-bg', 'deny-only', 'no'], ['approval-bg', 'approve-bad', 'yes'], ['approval-bg', 'approve-bad', 'yes'],
   ]);
+  // What was settled in the inbox is gone from the team as well.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-rail-team]').click();
+  await expect(panel.locator('[data-team-approval]')).toHaveCount(3);
+  await expect(panel.locator('[data-team-approval="approve-bad"]')).toHaveCount(0);
+});
+
+test('a request with a hidden value can be refused in the team, and only the session can approve it', async ({ page }) => {
+  const team = sampleTeam();
+  team.members[0].sessionId = 'approval-bg';
+  const options = [{ optionId: 'yes', name: 'Allow once', kind: 'allow_once' }, { optionId: 'no', name: 'Deny once', kind: 'reject_once' }];
+  await installAcpMock(page, { conversations: [
+    snapshot({ id: 'active', timeline: [agentMessage('m1', 'Current conversation')] }),
+    snapshot({ id: 'approval-bg', state: 'waiting_permission', pending: ['masked'], timeline: [toolItem('masked', {
+      title: 'Fetch', toolKind: 'execute', rawInput: JSON.stringify({ command: 'curl -H "Authorization: Bearer canary-value" example.test', sandbox: false }),
+      permission: { requestId: 'masked', turnId: 'turn-1', options },
+    })] }),
+  ] });
+  await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams: [team] });
+  await openWorkbench(page);
+  await page.locator('[data-rail-team]').click();
+  const item = group(page, 'attention').locator('[data-team-approval="masked"]');
+  await expect(item.locator('[data-request-masked]')).toContainText('请进入会话核对后批准');
+  await expect(item.locator('[data-request-field="elevated"]')).toContainText('sandbox: false');
+  await expect(item).not.toContainText('canary');
+  await expect(item.locator('[data-team-decision="approve"]')).toHaveCount(0);
+  const answers = () => page.evaluate(() => (window as unknown as { __acpTest: { answers: string[][] } }).__acpTest.answers);
+  await item.locator('[data-team-open-request]').focus();
+  // Command or Control is held, so the button is not what this key is for.
+  await item.evaluate((node) => {
+    const mac = /Mac/.test(navigator.platform);
+    node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, metaKey: mac, ctrlKey: !mac }));
+  });
+  expect(await answers()).toEqual([]);
+  await item.locator('[data-team-decision="deny"]').click();
+  await expect(item).toHaveCount(0);
+  expect(await answers()).toEqual([['approval-bg', 'masked', 'no']]);
 });
 
 test('both open tasks of 57 are on the first screen, and finished ones take one line until they are opened', async ({ page }) => {

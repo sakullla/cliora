@@ -8,7 +8,8 @@ import type { WorkbenchMenuNode } from '../workbenchMenuModel';
 import { ruleScopeText } from './AcpAutoApproval';
 import { AcpMoreMenu } from './AcpMoreMenu';
 import { askUserCopy } from './askUserCopy';
-import { commandTitleWithoutVerb, displayPath, visibleControls } from './acpView';
+import { repeatsTitle } from '../requestPreview';
+import { displayPath, visibleControls } from './acpView';
 import cardStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
 
@@ -32,11 +33,6 @@ type PermissionPreviewData = {
   omittedDiffLines: number;
   firstDiff?: { path: string; partial: boolean; truncated: boolean };
 };
-
-/** A command prefix or a change of spacing inside quotes may mean a different action. */
-function repeatsTitle(title: string, value: string): boolean {
-  return value === title || value === commandTitleWithoutVerb(title);
-}
 
 export function buildPermissionPreview(options: {
   cleanTitle: string;

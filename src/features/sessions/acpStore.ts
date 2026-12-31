@@ -1,6 +1,8 @@
 import { needsSecretReview } from './acp/approvalPolicy.ts';
 import { pendingCards } from './acp/pendingCards.ts';
-import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
+import { requestPreview, type RequestPreview, type RequestSource } from './requestPreview.ts';
+import { redactContextText } from '../../lib/contextText.ts';
+import type { AcpEvent, AcpSessionSnapshot, AcpTimelineItem } from '../../types/acp';
 import { acpLivePendingCount, acpPendingAttentionKind, applyAcpEvents, type AcpConversation } from './acpSession.ts';
 import { acpRunPhase, isAskUserItem, pendingRequest, type AcpRunPhase } from './acp/acpView.ts';
 import { findOnceAllowOption, findOnceRejectOption } from './acp/acpBatchApproval.ts';
@@ -147,8 +149,13 @@ export type AcpInboxRequest = {
   cardId?: string;
   turnId?: string;
   label: string;
-  /** Compact command/path/argument summary for expandable review before inline approval. */
+  /** Compact raw summary. With `source` it identifies the request; `preview` is what is shown. */
   summary?: string;
+  /** The whole request as the agent sent it, compared before an answer is sent. Never shown. */
+  source?: RequestSource;
+  /** The readable form. It is made from `source` and takes no part in the identity.
+   *  Absent for a secret request, which shows nothing of its content. */
+  preview?: RequestPreview;
   /** Explicit one-time allow option id (only populated when safe inline approval is permitted). */
   allowOptionId?: string | null;
   /** Explicit one-time reject option id (only populated when safe inline rejection is permitted). */
@@ -166,95 +173,92 @@ function compactInboxSummary(raw: string | null | undefined, maxLen = 280): stri
   return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1)}…` : trimmed;
 }
 
+const SIGN_IN: AcpInboxRequest = { kind: 'login', actionKind: 'auth', label: '', redline: true, redlineReason: 'auth' };
+
+/** Published timeline items are immutable, so the request of a card is read once. */
+const inboxRequestCache = new WeakMap<AcpTimelineItem, AcpInboxRequest>();
+
 /** Only IDs still attached to live cards can be deep-linked. */
 export function acpInboxRequests(snapshot?: AcpSessionSnapshot): AcpInboxRequest[] {
   if (!snapshot || snapshot.state === 'closed' || snapshot.state === 'failed') return [];
-  if (snapshot.state === 'auth_required') {
-    return [{
-      kind: 'login',
-      actionKind: 'auth',
-      label: '',
-      redline: true,
-      redlineReason: 'auth',
-    }];
-  }
+  if (snapshot.state === 'auth_required') return [SIGN_IN];
   if (!snapshot.pending.length) return [];
   const result: AcpInboxRequest[] = [];
   for (const item of pendingCards(snapshot)) {
     const id = pendingRequest(item);
     if (!id) continue;
-    if (item.kind === 'elicitation') {
-      result.push({
-        id,
-        kind: 'question',
-        actionKind: 'elicitation',
-        label: item.message,
-        summary: compactInboxSummary(item.message),
-        redline: true,
-        redlineReason: 'elicitation',
-      });
-      continue;
+    let request = inboxRequestCache.get(item);
+    if (!request) {
+      const read = inboxRequest(item, id);
+      if (!read) continue;
+      request = read;
+      inboxRequestCache.set(item, request);
     }
-    if (item.kind === 'access') {
-      const secretRedline = needsSecretReview(item);
-      const complex = item.accessKind === 'write' && !!item.diff;
-      const summary = compactInboxSummary(
-        [item.accessKind.toUpperCase(), item.path, item.detail].filter(Boolean).join(' · '),
-      );
-      result.push({
-        id, cardId: item.id, turnId: item.turnId,
-        kind: 'approval',
-        actionKind: 'access',
-        label: secretRedline ? '' : item.path,
-        summary: secretRedline ? undefined : summary,
-        redline: secretRedline || complex,
-        redlineReason: secretRedline ? 'prompt_secret_redline' : complex ? 'ambiguous_options' : undefined,
-      });
-      continue;
-    }
-    if (item.kind === 'tool' && item.permission) {
-      if (isAskUserItem(item)) {
-        result.push({
-          id,
-          kind: 'question',
-          actionKind: 'question',
-          label: item.title,
-          summary: compactInboxSummary(item.permission.description ?? item.rawInput ?? item.title),
-          redline: true,
-          redlineReason: 'question',
-        });
-        continue;
-      }
-      const locationPaths = (item.locations ?? []).map((loc) => loc.path).join(', ');
-      const secretRedline = needsSecretReview(item);
-      const allowOpt = secretRedline ? null : findOnceAllowOption(item.permission.options);
-      const rejectOpt = secretRedline ? null : findOnceRejectOption(item.permission.options);
-      const summaryParts = [
-        item.permission.description,
-        item.permission.subject,
-        locationPaths ? `Paths: ${locationPaths}` : '',
-        item.rawInput,
-      ].filter(Boolean);
-      const summary = compactInboxSummary(summaryParts.join('\n'));
-      const ambiguous = !secretRedline && !allowOpt && !rejectOpt;
-      result.push({
-        id, cardId: item.id, turnId: item.turnId,
-        kind: 'approval',
-        actionKind: 'permission',
-        label: secretRedline ? '' : item.title,
-        summary: secretRedline ? undefined : summary,
-        allowOptionId: allowOpt?.optionId ?? null,
-        rejectOptionId: rejectOpt?.optionId ?? null,
-        redline: secretRedline || ambiguous,
-        ...(secretRedline
-          ? { redlineReason: 'prompt_secret_redline' as const }
-          : ambiguous
-            ? { redlineReason: 'ambiguous_options' as const }
-            : {}),
-      });
-    }
+    result.push(request);
   }
   return result;
+}
+
+function inboxRequest(item: AcpTimelineItem, id: string): AcpInboxRequest | null {
+  const secret = needsSecretReview(item);
+  if (item.kind === 'elicitation' || (item.kind === 'tool' && item.permission && isAskUserItem(item))) {
+    const actionKind = item.kind === 'elicitation' ? 'elicitation' as const : 'question' as const;
+    const base = { id, kind: 'question' as const, actionKind, redline: true };
+    if (secret) return { ...base, label: '', redlineReason: 'prompt_secret_redline' };
+    const source: RequestSource = item.kind === 'elicitation'
+      ? { kind: 'elicitation', title: item.message }
+      : { kind: 'question', title: item.title, description: item.permission!.description, subject: item.permission!.subject,
+        rawInput: item.rawInput, options: item.permission!.options };
+    // A question is only ever opened, so its texts need no raw form.
+    const summary = item.kind === 'elicitation' ? item.message : item.permission!.description ?? item.rawInput ?? item.title;
+    return { ...base, label: redactContextText(source.title), summary: compactInboxSummary(redactContextText(summary)),
+      redlineReason: actionKind, preview: requestPreview(source) };
+  }
+  if (item.kind === 'access') {
+    const complex = item.accessKind === 'write' && !!item.diff;
+    const base = { id, cardId: item.id, turnId: item.turnId, kind: 'approval' as const, actionKind: 'access' as const };
+    if (secret) return { ...base, label: '', redline: true, redlineReason: 'prompt_secret_redline' };
+    const source: RequestSource = {
+      kind: 'access', title: item.path,
+      access: { kind: item.accessKind, path: item.path, detail: item.detail, userPath: item.userPath },
+    };
+    return {
+      ...base,
+      label: item.path,
+      summary: compactInboxSummary([item.accessKind.toUpperCase(), item.path, item.detail].filter(Boolean).join(' · ')),
+      source, preview: requestPreview(source),
+      redline: complex,
+      redlineReason: complex ? 'ambiguous_options' : undefined,
+    };
+  }
+  if (item.kind !== 'tool' || !item.permission) return null;
+  const base = { id, cardId: item.id, turnId: item.turnId, kind: 'approval' as const, actionKind: 'permission' as const };
+  if (secret) return { ...base, label: '', allowOptionId: null, rejectOptionId: null, redline: true, redlineReason: 'prompt_secret_redline' };
+  const { permission } = item;
+  const allowOpt = findOnceAllowOption(permission.options);
+  const rejectOpt = findOnceRejectOption(permission.options);
+  const locationPaths = (item.locations ?? []).map((loc) => loc.path).join(', ');
+  const source: RequestSource = {
+    kind: 'permission', title: item.title, description: permission.description, subject: permission.subject, toolKind: item.toolKind,
+    locations: item.locations, rawInput: item.rawInput, content: item.content, options: permission.options,
+  };
+  const ambiguous = !allowOpt && !rejectOpt;
+  return {
+    ...base,
+    label: item.title,
+    summary: compactInboxSummary([
+      permission.description, permission.subject, locationPaths ? `Paths: ${locationPaths}` : '', item.rawInput,
+    ].filter(Boolean).join('\n')),
+    source, preview: requestPreview(source),
+    allowOptionId: allowOpt?.optionId ?? null,
+    rejectOptionId: rejectOpt?.optionId ?? null,
+    redline: ambiguous,
+    ...(ambiguous ? { redlineReason: 'ambiguous_options' as const } : {}),
+  };
+}
+
+function sameRequests(a: readonly AcpInboxRequest[] | undefined, b: readonly AcpInboxRequest[]): boolean {
+  return !!a && a.length === b.length && a.every((request, index) => request === b[index] || JSON.stringify(request) === JSON.stringify(b[index]));
 }
 
 export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
@@ -302,7 +306,7 @@ export function createAcpStore(options: {
   const listeners = new Map<string, Set<() => void>>();
   const summaryListeners = new Set<() => void>();
   let summaryMap: ReadonlyMap<string, AcpSummary> = new Map();
-  const requestKeys = new Map<string, string>();
+  const requestsShown = new Map<string, readonly AcpInboxRequest[]>();
   let cancelScheduled: (() => void) | null = null;
 
   function lose(id: string, events: readonly AcpEvent[]) {
@@ -331,7 +335,7 @@ export function createAcpStore(options: {
       const conversation = conversations.get(id);
       const previous = summaryMap.get(id);
       if (!conversation) {
-        requestKeys.delete(id);
+        requestsShown.delete(id);
         if (previous) {
           nextSummaries ??= new Map(summaryMap);
           nextSummaries.delete(id);
@@ -340,9 +344,9 @@ export function createAcpStore(options: {
       }
       const summary = acpSummary(conversation.snapshot);
       // Replacing one request with another need not change the overall count.
-      const requestKey = summary.pendingCount ? JSON.stringify(acpInboxRequests(conversation.snapshot)) : '';
-      if (sameSummary(previous, summary) && requestKeys.get(id) === requestKey) continue;
-      requestKeys.set(id, requestKey);
+      const requests = summary.pendingCount ? acpInboxRequests(conversation.snapshot) : [];
+      if (sameSummary(previous, summary) && sameRequests(requestsShown.get(id), requests)) continue;
+      requestsShown.set(id, requests);
       nextSummaries ??= new Map(summaryMap);
       nextSummaries.set(id, summary);
     }

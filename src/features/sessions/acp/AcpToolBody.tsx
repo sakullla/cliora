@@ -12,6 +12,7 @@ import { AcpDiff } from './AcpDiff';
 import { AcpImageFileCard, AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput, WrapIcon } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
+import { rawInputFields } from '../requestPreview';
 import { detailAddsToHeadline, toolDetail } from './toolTitle';
 import { displayPath, formatCommandDuration, terminalText, insideDirectory, locationTarget, parseCommandOutput, shortSessionId, splitImageSources, stripOuterCodeFence, visibleControls, type SessionIdView } from './acpView';
 import styles from './acp.module.css';
@@ -69,22 +70,6 @@ export function AcpSessionIdChip({ id }: { id: SessionIdView | string }) {
  * payload can be a large write parameter, and rendering it for every step would cost the
  * conversation time and space it does not need.
  */
-/** The agent's input as fields a person can read: a JSON object becomes one row per key,
- *  a string value keeps its own line breaks (a SQL query, a shell command), and an MCP
- *  call's `{ server, tool, arguments }` envelope shows only its arguments, since the step
- *  line already names the server and the tool. Anything else stays as written. */
-export function rawInputFields(text: string): Array<{ key: string; value: string }> | null {
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return null; }
-  const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-  let body = parsed;
-  if (isRecord(body) && isRecord(body.arguments) && ('tool' in body || 'server' in body)) body = body.arguments;
-  if (!isRecord(body)) return null;
-  const entries = Object.entries(body);
-  if (!entries.length || entries.length > 24) return null;
-  return entries.map(([key, value]) => ({ key, value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? String(value) }));
-}
-
 function RawInput({ memoryKey, text, searchQuery = '', searchCase = false, forceExpand = false }: {
   memoryKey: string;
   text: string;

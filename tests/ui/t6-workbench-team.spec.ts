@@ -154,11 +154,11 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     const inbox = page.locator('[data-global-inbox]');
     await expect(inbox).toBeVisible();
 
-    // 1) Ordinary permission has expandable summary and inline Approve/Deny.
+    // 1) Ordinary permission says its command without being opened, with inline Approve/Deny.
     const safeRow = inbox.locator('[data-inbox-request="perm-safe"]');
     await expect(safeRow).toBeVisible();
-    await safeRow.locator('[data-inbox-toggle-summary]').click();
-    await expect(safeRow.locator('[data-inbox-summary]')).toContainText('npm run test:unit');
+    await expect(safeRow.locator('[data-request-field="command"] pre')).toHaveText('npm run test:unit');
+    await expect(safeRow).not.toContainText('{"command"');
     await expect(safeRow.locator('[data-inbox-inline-approve]')).toBeVisible();
     await expect(safeRow.locator('[data-inbox-inline-deny]')).toBeVisible();
 

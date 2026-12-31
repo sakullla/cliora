@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '../../../components/ui';
 import type { TeamMemberRecord, TeamRecord, TeamTaskRow } from '../../../types/team';
 import type { GlobalInboxItem } from '../../sessions/GlobalInboxPopover';
-import { inlineActions, jumpReason } from '../../sessions/inboxDecision';
+import { AcpRequestContent } from '../../sessions/acp/AcpRequestContent';
+import { inlineActions, jumpReason, requestKindLabel } from '../../sessions/inboxDecision';
 import { formatReportedUsd, isTeamTerminal, teamLimitUse } from '../teamModel';
 import { TaskGroup, type StateTone } from './TeamTaskList';
 import { canRelease, canRetry } from './workspaceModel';
@@ -85,9 +86,9 @@ export function TeamAttention({ team, waits, approvals, tasks, known, members, f
         const actions = inlineActions(onDecide ? item.request : undefined);
         const hint = jumpReason(item.request);
         const who = [...members.values()].find((member) => member.sessionId === item.sessionId)?.name ?? item.title;
-        return <Item key={item.id} tone="wait" data-team-approval={item.request?.id ?? ''} title={item.detail}
+        return <Item key={item.id} tone="wait" data-team-approval={item.request?.id ?? ''} title={item.request ? t(requestKindLabel(item.request)) : item.detail}
           note={hint ? <>{who} · <span data-team-jump-only="">{t(hint)}</span></> : who}
-          body={item.request?.summary && <pre className={styles.diagnostic}>{item.request.summary}</pre>}
+          body={<AcpRequestContent request={item.request} />}
         >
           <Button size="sm" variant="ghost" data-team-open-request="" onClick={() => onOpenRequest(item)}>{t('sessions.teamJumpToSession')}</Button>
           {(['deny', 'approve'] as const).map((decision) => actions[decision] && onDecide && <Button
