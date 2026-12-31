@@ -1702,6 +1702,7 @@ export default {
   railGroupCollapse: 'Collapse group {{name}}',
   acpThemeFollowsApp: 'Conversation colors automatically follow the app light/dark theme.',
   launcherBackToSession: 'Back to current session',
+  stageBack: 'Back to sessions',
   launcherTitle: 'New session',
   launcherPromptPlaceholder: 'Enter a task or leave blank to start',
   launcherSend: 'Start chat',

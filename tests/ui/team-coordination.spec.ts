@@ -59,7 +59,7 @@ async function prepare(page: Page, teams: TeamDetail[], width = 1360) {
     theme: width <= 720 ? 'dark' : 'light',
     conversations: [snapshot({ id: 'conversation', info: { title: '检索', updatedAt: null, usage: null }, timeline: [agentMessage('m1', 'Ready')] })],
   });
-  await installDesktopFeatureStubs(page, { teams });
+  await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams });
   await page.setViewportSize({ width, height: 850 });
   await openWorkbench(page);
   if (teams.length) {
@@ -70,14 +70,14 @@ async function prepare(page: Page, teams: TeamDetail[], width = 1360) {
 }
 
 async function checkLayout(page: Page, name: string) {
-  const dialog = page.locator('.guide-dialog[open]');
+  const dialog = page.locator('[data-stage-page]:visible');
   await expect(dialog).toBeVisible();
   if (process.env.CLIORA_TEAM_CAPTURE) {
     await page.screenshot({ animations: 'disabled', path: process.env.CLIORA_TEAM_CAPTURE + '/' + name + '.png' });
   }
   const overflow = await dialog.evaluate((element) => {
     return Array.from(element.querySelectorAll<HTMLElement>(
-      '.guide-dialog-body, [data-team-mission-control], [data-team-tasks-panel], [data-team-members-panel], [data-team-mailbox-panel], [data-team-launch-dialog], [data-team-limits]',
+      '[data-stage-body], [data-team-mission-control], [data-team-tasks-panel], [data-team-members-panel], [data-team-mailbox-panel], [data-team-launch-dialog], [data-team-limits]',
     )).map((node) => node.scrollWidth - node.clientWidth);
   });
   expect(Math.max(...overflow)).toBeLessThanOrEqual(1);
@@ -100,7 +100,7 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
         localStorage.setItem('cliora:interface-density', density);
       }, { language, density });
       await installAcpMock(page, { theme, conversations: [snapshot({ id: 'scan', timeline: [agentMessage('m', 'Ready')] })] });
-      await installDesktopFeatureStubs(page, { teams: [team] });
+      await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams: [team] });
       await page.setViewportSize({ width: 1360, height: 900 });
       await page.goto('/');
       const nav = page.getByRole('navigation', { name: language === 'en' ? 'Pages' : '页面' });
@@ -109,7 +109,7 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await page.locator('[data-workbench-team-trigger]').click();
       const board = page.locator('[data-team-mission-control]');
-      const dialog = page.locator('.guide-dialog[open]');
+      const dialog = page.locator('[data-stage-page]:visible');
       const issues: string[] = [];
       const scan = async (view: string) => {
         for (const [width, height] of [[720, 640], [760, 640], [761, 760], [900, 800], [1360, 900], [1920, 1080], [2560, 1440]]) {
@@ -121,7 +121,7 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
             const out = [];
             if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1) out.push('dialog');
             for (const el of root.querySelectorAll<HTMLElement>(
-              '.guide-dialog-body, .guide-dialog-footer, [data-team-mission-control], [data-team-launch-dialog], section, [data-team-limits], [data-team-inline-task-form]',
+              '[data-stage-body], [data-stage-page] > footer, [data-team-mission-control], [data-team-launch-dialog], section, [data-team-limits], [data-team-inline-task-form]',
             )) {
               if (el.scrollWidth > el.clientWidth + 1) out.push(el.className + ' overflows by ' + (el.scrollWidth - el.clientWidth));
             }
@@ -185,7 +185,7 @@ test('team and global inbox share safe one-time answers and recover failed submi
       ] }),
     ],
   });
-  await installDesktopFeatureStubs(page, { teams: [team] });
+  await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams: [team] });
   await openWorkbench(page);
   await expect(page.getByRole('log')).toContainText('Current conversation');
   await page.locator('[data-workbench-team-trigger]').click();

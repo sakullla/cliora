@@ -162,6 +162,16 @@ export function buildSettingsSearchEntries(
       'settings-terminal',
       'terminal launch workbench powershell cmd iterm tabby custom script yolo mode 启动 终端 工作台 外部终端 自定义命令 默认模式 普通模式 YOLO',
     ),
+    ...(nativeAvailable ? [
+      item(
+        'launch-agent-teams',
+        'launch',
+        t('settings.agentTeams.title'),
+        t('settings.agentTeams.description'),
+        'settings-agent-teams',
+        'agent team teams multi session collaborate 团队 多会话 协作 分工',
+      ),
+    ] : []),
     item(
       'launch-display',
       'launch',

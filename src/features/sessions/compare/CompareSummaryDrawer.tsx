@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
-import { containDialogScroll } from '../../../lib/dialogScroll';
 import type { AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
 import type { WorkbenchSession, WorktreeCleanupInspection, WorktreeCleanupReport } from '../../../types/launch';
 import { AcpDiff } from '../acp/AcpDiff';
@@ -15,11 +14,14 @@ import {
 } from './compareGroupModel';
 import { taskChanges } from '../taskCenterModel';
 import type { BroadcastOutcome } from './compareBroadcast';
+import type { StageFrame } from '../StageHeader';
+import { StagePage } from '../StagePage';
 import styles from './Compare.module.css';
 import { errorMessage } from '../../../lib/feedback';
 
 export type CompareSummaryDrawerProps = {
   open: boolean;
+  frame: StageFrame;
   group: CompareGroup | null;
   sessionsById: ReadonlyMap<string, WorkbenchSession>;
   /** The live conversation of a candidate, and how to hear about its changes: new steps alone do
@@ -56,11 +58,12 @@ function formatDuration(ms: number): string {
 }
 
 /**
- * Unified Compare Summary drawer (R13) displaying per-candidate status, changed files,
+ * Compare summary (R13), one view of the main area, displaying per-candidate status, changed files,
  * +/- lines, duration, usage, 1-click "Adopt candidate", and safe rejected Worktree cleanup.
  */
 export function CompareSummaryDrawer({
   open,
+  frame,
   group,
   sessionsById,
   readSnapshot,
@@ -79,9 +82,6 @@ export function CompareSummaryDrawer({
   onClose,
 }: CompareSummaryDrawerProps) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const closeBtnRef = useRef<HTMLButtonElement>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
   const [changesBySession, setChangesBySession] = useState<Record<string, AcpWorktreeChanges | null>>({});
   const [loadingChanges, setLoadingChanges] = useState(false);
   const [promptExpanded, setPromptExpanded] = useState(false);
@@ -144,24 +144,6 @@ export function CompareSummaryDrawer({
     const snapshot = item.sessionId ? readSnapshot(item.sessionId) : undefined;
     return item.sessionId && snapshot ? [[item.sessionId, snapshot]] : [];
   }));
-
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog || !open || !group) return undefined;
-    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (!dialog.open) dialog.showModal();
-    closeBtnRef.current?.focus({ preventScroll: true });
-    const release = containDialogScroll(dialog);
-    return () => {
-      release();
-      if (dialog.open) dialog.close();
-      const target = returnFocusRef.current;
-      returnFocusRef.current = null;
-      if (target?.isConnected) {
-        requestAnimationFrame(() => target.focus({ preventScroll: true }));
-      }
-    };
-  }, [open, groupId]);
 
   useEffect(() => {
     setCleaning(false);
@@ -542,23 +524,18 @@ export function CompareSummaryDrawer({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      className={styles.summaryDialog}
-      aria-label={t('sessions.compareSummaryTitle')}
-      data-compare-summary-drawer=""
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+    <StagePage
+      frame={frame}
+      view="compare"
+      title={`${t('sessions.compareSummaryTitle')} · ${group.title}`}
+      onBack={onClose}
+      actions={<button type="button" className={styles.secondaryBtn} data-compare-open-grid="" onClick={() => { onFocusGrid(group); onClose(); }}>
+        <Icon name="migration" size={12} />
+        <span>{t('sessions.compareOpenInGrid')}</span>
+      </button>}
     >
-      <section className={styles.summaryDrawer}>
-        <header className={styles.summaryHeader}>
+      <div className={styles.summaryBody} data-compare-summary-drawer="">
           <div className={styles.summaryHeaderMeta}>
-            <h3>{t('sessions.compareSummaryTitle')} · {group.title}</h3>
             <div className={styles.promptWrap}>
               <p
                 className={styles.summaryPrompt}
@@ -583,19 +560,7 @@ export function CompareSummaryDrawer({
               {t('sessions.compareBaseRef', { ref: group.baseRef })} · {t('sessions.compareCandidateCount', { count: group.candidates.length })}
             </span>
           </div>
-          <div className={styles.cardActions}>
-            <button type="button" className={styles.secondaryBtn} data-compare-open-grid="" onClick={() => { onFocusGrid(group); onClose(); }}>
-              <Icon name="migration" size={12} />
-              <span>{t('sessions.compareOpenInGrid')}</span>
-            </button>
-            <button ref={closeBtnRef} type="button" className={styles.secondaryBtn} data-compare-summary-close="" onClick={onClose}>
-              <Icon name="close" size={12} />
-              <span>{t('common.dialog.close')}</span>
-            </button>
-          </div>
-        </header>
 
-        <div className={styles.summaryBody}>
           {loadingChanges && (
             <div className={styles.panelSubtitle} role="status">{t('sessions.compareLoadingMetrics')}</div>
           )}
@@ -1006,8 +971,7 @@ export function CompareSummaryDrawer({
               </div>
             </section>
           )}
-        </div>
-      </section>
-    </dialog>
+      </div>
+    </StagePage>
   );
 }

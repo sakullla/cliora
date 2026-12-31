@@ -489,7 +489,7 @@ export type TerminalBridge = {
  * `active` means the terminal is on screen (one pane, or either pane of a split).
  * `focused` marks the one pane that owns keyboard input.
  */
-export function SessionTerminal({ sessionId, toolId, label, active, backgroundScrollback, keepRendererWarm = false, focused = active, suspendInput = false, peeking = false, running, remote = false, startedAt, fontSize, lineHeight = 1.35, scrollSpeed = 'standard', theme, cursorBlink, pane, panePlacement, gridState = null, header, overlay, footer, onFilesPaste, writers, pending, handles, bridge }: {
+export function SessionTerminal({ sessionId, toolId, label, active, backgroundScrollback, keepRendererWarm = false, keepHistory = false, focused = active, suspendInput = false, peeking = false, running, remote = false, startedAt, fontSize, lineHeight = 1.35, scrollSpeed = 'standard', theme, cursorBlink, pane, panePlacement, gridState = null, header, overlay, footer, onFilesPaste, writers, pending, handles, bridge }: {
   sessionId: string;
   toolId: string;
   /** Start time (ms). A replay of a session this young still answers its device queries. */
@@ -499,6 +499,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   backgroundScrollback: number;
   /** Allow a bounded warm renderer only while the workbench is visible. */
   keepRendererWarm?: boolean;
+  /** Covered for a while by another view of the workbench: its history is not trimmed like a background pane's. */
+  keepHistory?: boolean;
   focused?: boolean;
   /** The terminal stays active, but key and paste input must not reach the PTY. */
   suspendInput?: boolean;
@@ -1688,12 +1690,12 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       term.options.scrollback = TERMINAL_SCROLLBACK_ACTIVE;
       return;
     }
-    if (term.options.scrollback !== TERMINAL_SCROLLBACK_ACTIVE) return;
+    if (keepHistory || term.options.scrollback !== TERMINAL_SCROLLBACK_ACTIVE) return;
     const timer = window.setTimeout(() => {
       if (termRef.current === term && !activeRef.current) term.options.scrollback = backgroundScrollbackRef.current;
     }, HIDDEN_SCROLLBACK_TRIM_MS);
     return () => window.clearTimeout(timer);
-  }, [active, peeking]);
+  }, [active, peeking, keepHistory]);
 
   useEffect(() => {
     const term = termRef.current;

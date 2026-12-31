@@ -459,13 +459,16 @@ export function useStickyScroll({
           prevTopRef.current = scroller.scrollTop;
           prevHeightRef.current = scroller.scrollHeight;
           readingAnchorRef.current = captureReadingAnchor(scroller, content);
+          // Rows that settle to another height (Markdown finishes loading) change what stands at the top
+          // edge without a scroll event. Coming back from another view has to show this place, not the last one scrolled to.
+          writeStickyScrollMemory(sessionId, { pinned: false, scrollTop: scroller.scrollTop, place: readScrollPlace(scroller) });
         }
       }
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [active, contentRef, scrollRef, snapBottomNow, guardUnpinnedGrowth]);
+  }, [active, contentRef, scrollRef, sessionId, snapBottomNow, guardUnpinnedGrowth]);
 
   const onWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
     if (event.deltaY === 0) return;

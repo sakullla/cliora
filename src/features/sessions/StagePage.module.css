@@ -1,0 +1,52 @@
+.page {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+}
+.page[hidden] { display: none; }
+
+.title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-4);
+  overflow: auto;
+}
+.body > *,
+.footer { box-sizing: border-box; width: 100%; max-width: 1120px; margin-inline: auto; }
+
+.hint {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-2_5) var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.footer > :global(.dialog-footer-gap) { flex: 1; min-width: 8px; }

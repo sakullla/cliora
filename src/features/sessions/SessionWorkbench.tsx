@@ -29,7 +29,7 @@ import { buildAcpConversationSummary } from './acp/acpSummary';
 import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
-import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
+import { type WindowChrome } from '../../components/WindowControls';
 import { errorMessage, extractLaunchStage, formatFailure } from '../../lib/feedback';
 import { displayPath, shortPath } from '../../lib/paths';
 import { writeClipboard } from '../../lib/clipboard';
@@ -106,6 +106,8 @@ import {
   type WorkbenchGridTopology,
 } from './grid/workbenchGridModel';
 import { CompareSummaryDrawer } from './compare/CompareSummaryDrawer';
+import { StageHeader, type StageFrame } from './StageHeader';
+import { resolveStageView, SESSIONS_VIEW, steppedSession, type StageView } from './stageView';
 import { createDefaultCompareCandidates } from './compare/CompareLauncherPanel';
 import {
   buildCompareGroupTitle,
@@ -720,7 +722,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
 const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenUsage, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenUsage, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -759,6 +761,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   active: boolean;
   tools: AdapterDescriptor[];
   remoteSshEnabled?: boolean;
+  /** The opt-in switch. Off, nothing here offers or reads teams. */
+  agentTeamsEnabled?: boolean;
   remoteTargetId?: string;
   /** Hosts the shell already loaded. The workbench list starts empty, and must not treat that gap as "no such host". */
   syncedRemoteTargets?: RemoteTarget[];
@@ -923,6 +927,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const remoteId = projectId.slice('remote:'.length);
     return remoteProjects.find((item) => item.id === remoteId)?.targetId ?? activeTargetId;
   }
+  const [stageViewState, setStageView] = useState<StageView>(SESSIONS_VIEW);
+  /** Every way a user reaches a session ends here: whatever covers the panes gives way to them. */
+  function showSession(id: string) {
+    setStageView(SESSIONS_VIEW);
+    setSelectedId(id);
+  }
   function selectPendingSession(id: string, projectId?: string | null) {
     if (projectId !== undefined) {
       const target = targetIdOfProject(projectId);
@@ -948,7 +958,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     pendingSelectionId.current = id;
     pendingCrossActionRef.current = null;
-    setSelectedId(id);
+    showSession(id);
   }
   const [loading, setLoading] = useState(nativeAvailable);
   const [sessionListSucceeded, setSessionListSucceeded] = useState(false);
@@ -1085,11 +1095,45 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [compareCandidates, setCompareCandidates] = useState<CompareCandidateSpec[]>([]);
   const [compareLaunching, setCompareLaunching] = useState(false);
   const compareGeneration = useRef(0);
-  const [compareSummaryGroupId, setCompareSummaryGroupId] = useState<string | null>(null);
-  const { teams, setTeams, reloadTeams } = useTeamList(active);
-  const [teamLaunchOpen, setTeamLaunchOpen] = useState(false);
-  const [teamMissionOpen, setTeamMissionOpen] = useState(false);
-  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const { teams, setTeams, reloadTeams } = useTeamList(active, agentTeamsEnabled);
+  const stageView = resolveStageView(stageViewState, { teams: agentTeamsEnabled, compareGroupIds: compareGroups.map((item) => item.id) });
+  const sessionsShown = stageView.kind === 'sessions';
+  const sessionsShownRef = useRef(sessionsShown);
+  sessionsShownRef.current = sessionsShown;
+  /** The form stays mounted behind other views, so looking something up does not lose the draft. */
+  const [teamDraftOpen, setTeamDraftOpen] = useState(false);
+  /** The team seen last, for the entries that do not name one. */
+  const [lastTeamId, setLastTeamId] = useState<string | null>(null);
+  // A view that lost its switch or its group is left for good: it must not come back by itself.
+  useEffect(() => {
+    if (stageView !== stageViewState) setStageView(stageView);
+  }, [stageView, stageViewState]);
+  useEffect(() => {
+    if (agentTeamsEnabled) return;
+    setTeamDraftOpen(false);
+    setLastTeamId(null);
+    setTeamLaunchNotice(null);
+  }, [agentTeamsEnabled]);
+  function openTeam(teamId: string | null = lastTeamId) {
+    setNarrowRailOpen(false);
+    setStageView({ kind: 'team', teamId });
+  }
+  function openTeamForm() {
+    setNarrowRailOpen(false);
+    setTeamDraftOpen(true);
+    setStageView({ kind: 'team-new' });
+  }
+  function openCompare(groupId: string) {
+    setNarrowRailOpen(false);
+    setStageView({ kind: 'compare', groupId });
+  }
+  /** Back to the session that was selected, which takes the keyboard again. */
+  const leaveStageView = useCallback(() => {
+    setStageView(SESSIONS_VIEW);
+    requestAnimationFrame(() => {
+      if (sessionsShownRef.current && !popupOwnsFocus() && !keyboardMovedToField(document.body)) focusSessionRef.current(selectedIdRef.current);
+    });
+  }, []);
   const [teamLaunchNotice, setTeamLaunchNotice] = useState<string | null>(null);
   const [sessionMetaById, setSessionMetaById] = useState<ReadonlyMap<string, WorkbenchSessionMetaRecord>>(() => new Map());
   const [distillRequest, setDistillRequest] = useState<SessionDistillRequest | null>(null);
@@ -1360,6 +1404,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // in between would evict the returning terminal from the single warm WebGL slot.
   function switchHost(targetId: string) {
     if (targetId !== selectionTarget.current) {
+      setStageView(SESSIONS_VIEW);
       setSelectedId(preferredSessionId(targetId, sessionsForTarget(targetId)));
     }
     setActiveTargetId(targetId);
@@ -1368,7 +1413,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     const targetChanged = selectionTarget.current !== activeTargetId;
     selectionTarget.current = activeTargetId;
-    if (targetChanged) pendingSelectionId.current = null;
+    if (targetChanged) {
+      pendingSelectionId.current = null;
+      setStageView(SESSIONS_VIEW);
+    }
     const takePendingFocus = !!focusSessionId
       && appliedFocusToken.current !== focusToken
       && scopedSessions.some((item) => item.id === focusSessionId);
@@ -1391,7 +1439,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           return next;
         });
       }
-      setSelectedId(focusSessionId);
+      showSession(focusSessionId);
       requestAnimationFrame(() => {
         document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(focusSessionId)}"]`)?.scrollIntoView({ block: 'nearest' });
       });
@@ -2136,20 +2184,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   activeRef.current = active;
   // A session is in view only while the workbench is the page on screen: one that is merely
   // selected behind another page still has to say that its turn ended.
-  const inView = (id: string) => activeRef.current && visibleIdsRef.current.includes(id);
+  // The same holds for one behind a team or a comparison.
+  const inView = (id: string) => activeRef.current && sessionsShownRef.current && visibleIdsRef.current.includes(id);
   useEffect(() => {
-    if (!active) return;
+    if (!active || !sessionsShown) return;
     for (const id of visibleIds) handles.current.get(id)?.seen();
     setUnreadIds((current) => visibleIds.some((id) => current.has(id)) ? new Set([...current].filter((id) => !visibleIds.includes(id))) : current);
     setAttentionIds((current) => visibleIds.some((id) => current.has(id)) ? new Set([...current].filter((id) => !visibleIds.includes(id))) : current);
     clearDismissedInboxReadIds(visibleIds);
-  }, [active, visibleIds, clearDismissedInboxReadIds]);
+  }, [active, sessionsShown, visibleIds, clearDismissedInboxReadIds]);
   // Returning focus or visibility to the workbench immediately clears bell/unread marks on
   // currently visible sessions and forces an authoritative attention snapshot sync (R8).
   useEffect(() => {
     const clearVisibleAndSync = () => {
       if (!activeRef.current || document.visibilityState !== 'visible') return;
-      const shown = visibleIdsRef.current;
+      const shown = sessionsShownRef.current ? visibleIdsRef.current : [];
       if (shown.length) {
         setAttentionIds((current) => shown.some((id) => current.has(id)) ? new Set([...current].filter((id) => !shown.includes(id))) : current);
         setUnreadIds((current) => shown.some((id) => current.has(id)) ? new Set([...current].filter((id) => !shown.includes(id))) : current);
@@ -2284,7 +2333,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const now = Date.now();
       const allowed = kind != null && acpNoticeAllowed({
         soundEnabled: soundEnabledRef.current,
-        viewing: activeRef.current && id === selectedIdRef.current,
+        viewing: activeRef.current && sessionsShownRef.current && id === selectedIdRef.current,
         windowFocused: documentVisible() && document.hasFocus(),
         now,
         lastAt: entry?.at ?? 0,
@@ -2354,7 +2403,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const hasOrphanFeedback = !!feedback && activeTargetId === 'local' && !scopedSessions.some((item) => item.id === feedback.sessionId);
   const showEmpty = !loading && !scopedSessions.length && !restoreRows.length && restorePreviewKnown && !hasOrphanFeedback;
   // Unified direct-chat launcher state: empty workbench and explicit Alt+N share one data pipeline.
-  const launcherOpen = (showEmpty && !listError) || newDialogOpen;
+  const launcherOpen = sessionsShown && ((showEmpty && !listError) || newDialogOpen);
   useEffect(() => {
     if (!newDialogOpen || !launcherOpen) dialogPrefillDraftOnly.current = false;
   }, [newDialogOpen, launcherOpen]);
@@ -2807,6 +2856,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     handles.current.get(id)?.focus();
   }
 
+  const focusSessionRef = useRef(focusSession);
+  focusSessionRef.current = focusSession;
+
   const scheduleFindRefresh = useCallback((id: string) => {
     if (!findOpenRef.current || !findQueryRef.current.trim() || findRefreshTimer.current) return;
     if (id !== selectedIdRef.current) return;
@@ -2914,7 +2966,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     },
     bell: (id) => {
       if (soundEnabledRef.current) playWorkbenchChime('bell');
-      if (activeRef.current && id === selectedIdRef.current && document.hasFocus()) return;
+      if (activeRef.current && sessionsShownRef.current && id === selectedIdRef.current && document.hasFocus()) return;
       setAttentionIds((current) => {
         if (current.has(id)) return current;
         const next = new Set(current);
@@ -4360,7 +4412,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       await native.reattachWorkbenchSession(session.id, handles.current.get(session.id)?.size());
       const listed = await native.listWorkbenchSessions();
       applyListedSessions(listed);
-      setSelectedId(session.id);
+      showSession(session.id);
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.reattachFailed'), t('sessions.reattachNext')));
     } finally { setBusy(''); }
@@ -4629,6 +4681,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpServers([]);
     setAcpInitialSettings([]);
     setInteractionChoice(initialInteraction);
+    setStageView(SESSIONS_VIEW);
     setNewDialogOpen(true);
     return settled;
   }
@@ -4870,7 +4923,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         // machine's workbench list even while the rail is showing a host.
         setActiveTargetId('local');
         pendingSelectionId.current = snapshot.id;
-        setSelectedId(snapshot.id);
+        showSession(snapshot.id);
         if (prefillOnly && rawDraft.trim()) {
           requestAnimationFrame(() => {
             const handle = acpHandles.current.get(snapshot.id);
@@ -4975,7 +5028,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         setInitialPrompt('');
         setInitialAttachments([]);
         pendingSelectionId.current = snapshot.id;
-        setSelectedId(snapshot.id);
+        showSession(snapshot.id);
         return;
       }
       const wantsWorktree = !remoteLaunch && !resume && useWorkbench && dialogPlace === 'worktree';
@@ -5211,7 +5264,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const warnings = launchResultWarnings(result);
     if (warnings.length) setNotice(warnings.join('\n'));
     // Adopt the new session only if the user has not chosen another one since.
-    const adopt = () => { if (opened && selectedIdRef.current === watched) selectPendingSession(opened, result.projectId); };
+    const adopt = () => { if (opened && sessionsShownRef.current && selectedIdRef.current === watched) selectPendingSession(opened, result.projectId); };
     void native.listWorkbenchSessions().then((listed) => {
       if (Array.isArray(listed)) applyListedSessions(listed);
       adopt();
@@ -5264,7 +5317,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const opened = await adoptLaunchResult(result);
       const warnings = launchResultWarnings(result);
       if (warnings.length) setNotice(warnings.join('\n'));
-      const adopt = () => { if (opened && selectedIdRef.current === watched) selectPendingSession(opened, result.projectId); };
+      const adopt = () => { if (opened && sessionsShownRef.current && selectedIdRef.current === watched) selectPendingSession(opened, result.projectId); };
       void native.listWorkbenchSessions().then((listed) => {
         if (Array.isArray(listed)) applyListedSessions(listed);
         adopt();
@@ -6227,18 +6280,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function stepSession(step: 1 | -1) {
-    const ids = switchableSessionIdsRef.current;
-    if (!ids.length) return;
-    const current = selectedIdRef.current;
-    const index = current ? ids.indexOf(current) : -1;
-    let next: string;
-    if (index >= 0) {
-      if (ids.length < 2) return;
-      next = ids[(index + step + ids.length) % ids.length];
-    } else {
-      next = step > 0 ? ids[0] : ids[ids.length - 1];
-    }
-    setSelectedId(next);
+    const next = steppedSession(switchableSessionIdsRef.current, selectedIdRef.current, step, sessionsShownRef.current);
+    if (!next) return;
+    showSession(next);
     // The keyboard follows the selection: a terminal takes it back on its own, a conversation
     // has no terminal to do it, so the switch hands the keyboard over here.
     const origin = document.activeElement;
@@ -6320,11 +6364,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     target.scrollIntoView({ block: 'nearest' });
   }
 
-  const worktreeMenuVisible = worktreeMenuOpen && active && !launcherOpen;
+  const worktreeMenuVisible = worktreeMenuOpen && active && sessionsShown && !launcherOpen;
 
   useEffect(() => {
-    if (!active || launcherOpen) setWorktreeMenuOpen(false);
-  }, [active, launcherOpen]);
+    if (!active || !sessionsShown || launcherOpen) setWorktreeMenuOpen(false);
+  }, [active, sessionsShown, launcherOpen]);
 
   useEffect(() => {
     setWorktreeMenuOpen(false);
@@ -6580,7 +6624,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   <small><span className={styles.cleanupPath} title={displayPath(row.worktreePath)}>{shortPath(displayPath(row.worktreePath))}</span>{missing && <span className={styles.cleanupMissing} title={t('sessions.worktreeMissingHint')}>{t('sessions.worktreeMissing')}</span>}{user && <span className={styles.cleanupInUse}>{t('sessions.worktreeInUse', { tool: toolName(user) })}</span>}</small>
                 </span>
                 {/* A running session blocks cleanup; the way out is that session, one click away. */}
-                {user && scopedSessions.some((item) => item.id === user.id) && <Button size="sm" variant="ghost" className={styles.setupJump} title={t('sessions.worktreeGoToSessionHint', { tool: toolName(user) })} icon={<Icon name="arrowUpRight" size={13} />} onClick={() => { setWorktreeSetup(null); setSelectedId(user.id); requestAnimationFrame(() => { if (selectedIdRef.current === user.id) focusSession(user.id); }); }}>{t('sessions.worktreeGoToSession')}</Button>}
+                {user && scopedSessions.some((item) => item.id === user.id) && <Button size="sm" variant="ghost" className={styles.setupJump} title={t('sessions.worktreeGoToSessionHint', { tool: toolName(user) })} icon={<Icon name="arrowUpRight" size={13} />} onClick={() => { setWorktreeSetup(null); showSession(user.id); requestAnimationFrame(() => { if (selectedIdRef.current === user.id) focusSession(user.id); }); }}>{t('sessions.worktreeGoToSession')}</Button>}
                 {!missing && user && (
                   <>
                     <Button size="sm" variant="ghost" icon={<Icon name="gitCompare" size={13} />} onClick={() => { setWorktreeSetup(null); selectSession(user.id, false); void startStageReview(user); }}>
@@ -6880,7 +6924,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
 
     // 2. High-frequency workbench actions
-    const currentId = selectedIdRef.current;
+    // Behind another view the selected session takes no commands, as it takes no shortcuts.
+    const currentId = sessionsShown ? selectedIdRef.current : null;
     const currentIsAcp = Boolean(currentId && acpStore.has(currentId));
     const currentAcpSnap = currentId && currentIsAcp ? acpStore.get(currentId)?.snapshot ?? null : null;
     const currentAcpLive = Boolean(currentAcpSnap && acpIsLive(currentAcpSnap));
@@ -7124,7 +7169,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         run: () => { void openQuickHandoff(currentRow); },
       });
     }
-    if (nativeAvailable && terminalTools.length > 0) {
+    if (agentTeamsEnabled && terminalTools.length > 0) {
       items.push({
         id: 'action:team-create',
         group: actionGroup,
@@ -7133,7 +7178,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         keywords: 'agent team orchestrate dag mailbox 团队 编排 协作',
         icon: 'user',
         contextBoost: 6,
-        run: () => setTeamLaunchOpen(true),
+        run: openTeamForm,
       });
     }
     if (teams.length > 0) {
@@ -7146,7 +7191,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         icon: 'sliders',
         badge: String(teams.filter(isTeamActive).length || teams.length),
         contextBoost: 8,
-        run: () => setTeamMissionOpen(true),
+        run: () => openTeam(),
       });
     }
     items.push({
@@ -7280,6 +7325,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     sessionMetaById,
     selectedId,
     launcherOpen,
+    sessionsShown,
+    agentTeamsEnabled,
+    teams,
+    lastTeamId,
     dialogPlace,
     gridLayout,
     enlargedId,
@@ -7314,6 +7363,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return;
       const mod = MAC ? event.metaKey : event.ctrlKey;
+      // Shortcuts that act on the session in front have none behind a team or a comparison; the
+      // ones that choose or start a session keep working and bring the sessions back.
+      const currentId = sessionsShown ? selectedIdRef.current : null;
       // R3: Mod+1..9 focuses pane 1..9 in split mode or switches visible rail session 1..9 in single-pane mode.
       // On Win/Linux, never hijack Ctrl+1..9 while a terminal (xterm) holds focus.
       if (mod && !event.shiftKey && !event.altKey && (MAC ? !event.ctrlKey : !event.metaKey)) {
@@ -7329,17 +7381,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           }
         }
       }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && selectedIdRef.current) {
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && currentId) {
         event.preventDefault();
         openFind();
         return;
       }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm' && selectedIdRef.current) {
-        if (acpStore.has(selectedIdRef.current)) {
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm' && currentId) {
+        if (acpStore.has(currentId)) {
           event.preventDefault();
           setAppearanceOpen(false);
           setComposerOpen(false);
-          acpHandles.current.get(selectedIdRef.current)?.focus();
+          acpHandles.current.get(currentId)?.focus();
           return;
         }
         if (selected?.running) {
@@ -7348,23 +7400,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           return;
         }
       }
-      if (mod && !event.shiftKey && !event.altKey && (event.key === '.' || event.code === 'Period') && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
-        if (acpHandles.current.get(selectedIdRef.current)?.locatePendingOrAsk()) {
+      if (mod && !event.shiftKey && !event.altKey && (event.key === '.' || event.code === 'Period') && currentId && acpStore.has(currentId)) {
+        if (acpHandles.current.get(currentId)?.locatePendingOrAsk()) {
           event.preventDefault();
           return;
         }
       }
-      if (mod && event.shiftKey && !event.altKey && (event.key.toLowerCase() === 'e' || event.code === 'KeyE') && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+      if (mod && event.shiftKey && !event.altKey && (event.key.toLowerCase() === 'e' || event.code === 'KeyE') && currentId && acpStore.has(currentId)) {
         event.preventDefault();
-        toggleInspectorFor(selectedIdRef.current);
+        toggleInspectorFor(currentId);
         return;
       }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd' && selectedIdRef.current) {
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd' && currentId) {
         event.preventDefault();
         toggleSplit();
         return;
       }
-      if (mod && event.altKey && !event.shiftKey && effectiveGridRef.current.multiPane) {
+      if (mod && event.altKey && !event.shiftKey && sessionsShown && effectiveGridRef.current.multiPane) {
         const dirMap: Record<string, GridDirection> = {
           ArrowLeft: 'left',
           ArrowRight: 'right',
@@ -7384,12 +7436,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // while a conversation is on stage. A terminal keeps the key: a focused terminal
       // pane of a split, or any xterm, sends it to its CLI instead. An input method that
       // is composing keeps it too.
-      if (isAcpDetailChord(event) && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+      if (isAcpDetailChord(event) && currentId && acpStore.has(currentId)) {
         const target = event.target instanceof Element ? event.target : null;
         const pane = target?.closest<HTMLElement>('[data-pane-session]');
         if (!target?.closest('.xterm') && (!pane || pane.dataset.acp === 'true')) {
           event.preventDefault();
-          toggleAcpDetail(pane?.dataset.paneSession ?? selectedIdRef.current);
+          toggleAcpDetail(pane?.dataset.paneSession ?? currentId);
           return;
         }
       }
@@ -7399,7 +7451,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return;
       }
       if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key === '`' || event.code === 'Backquote')) {
-        const cur = sessionsRef.current.find((item) => item.id === selectedIdRef.current);
+        const cur = sessionsRef.current.find((item) => item.id === currentId);
         const snap = cur ? acpStore.get(cur.id)?.snapshot : null;
         const isLocal = !!cur && !cur.projectId?.startsWith('remote:') && snap?.transport?.target !== 'endpoint' && cur.toolId !== 'endpoint';
         if (isLocal && !launcherOpen) {
@@ -7415,7 +7467,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       // 字号 belongs to the conversation too, but a conversation has no xterm to read the
       // keys, so the same shortcuts run here (and only here) while one is on screen (R16).
-      if (selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+      if (currentId && acpStore.has(currentId)) {
         const zoom = acpZoomAction(event, { mac: MAC });
         if (zoom) {
           event.preventDefault();
@@ -7435,7 +7487,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, launcherOpen, matchingSessionIds, terminalTools, selected?.running, focusMode, narrowFrame, gridLayout, enlargedId, splitRoom]);
+  }, [active, launcherOpen, sessionsShown, matchingSessionIds, terminalTools, selected?.running, focusMode, narrowFrame, gridLayout, enlargedId, splitRoom]);
 
   useEffect(() => {
     if (!active || !nativeAvailable) return;
@@ -7477,9 +7529,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const droppedPaths = (payload.paths ?? []).filter((path) => path.trim());
           // A conversation attaches dropped files to its next prompt instead of uploading them.
           const conversation = acpHandles.current.get(id);
-          if (conversation && droppedPaths.length) { setSelectedId(id); conversation.addPaths(droppedPaths); return; }
+          if (conversation && droppedPaths.length) { showSession(id); conversation.addPaths(droppedPaths); return; }
           if (!handle || !droppedPaths.length) return;
-          setSelectedId(id);
+          showSession(id);
           const session = sessionsRef.current.find((item) => item.id === id);
           const projectId = session?.projectId?.startsWith('remote:') ? session.projectId : null;
           uploads.enqueueUpload(id, projectId, droppedPaths.map((path) => ({ name: uploadDisplayName(path), localPath: path })));
@@ -7862,7 +7914,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     pendingSelectionId.current = sessionId;
     pendingCrossActionRef.current = afterMount ? { ...afterMount, sessionId } : null;
     if (afterMount) setCrossActionTick((tick) => tick + 1);
-    setSelectedId(sessionId);
+    showSession(sessionId);
     if (focusTerminal) {
       const origin = document.activeElement;
       requestAnimationFrame(() => {
@@ -8071,7 +8123,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   async function handleTeamCreated(detail: TeamDetail, autoLaunchMembers: boolean) {
-    setSelectedTeamId(detail.team.id);
+    setLastTeamId(detail.team.id);
     setTeams((prev) => [detail.team, ...prev.filter((item) => item.id !== detail.team.id)]);
     setTeamLaunchNotice(null);
     if (autoLaunchMembers && nativeAvailable) {
@@ -8092,7 +8144,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       setReload((value) => value + 1);
     }
-    setTeamMissionOpen(true);
+    // Starting the members takes a while; someone who went on to a session stays there.
+    setStageView((current) => current.kind === 'team-new' ? { kind: 'team', teamId: detail.team.id } : current);
     void reloadTeams();
   }
 
@@ -8431,14 +8484,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setInitialPrompt('');
       setInitialAttachments([]);
       pendingSelectionId.current = sessions[0];
-      setSelectedId(sessions[0]);
+      showSession(sessions[0]);
       if (sessions.length >= 2) setGridLayout(openSessionsInGrid(sessions, compareGridTopology(sessions.length)));
       setSkippedEnvKeys([...skipped]);
       const skippedNotice = formatSkippedProtectedKeysNotice(
         skipped.size ? { skippedProtectedKeys: [...skipped] } : null, t,
       );
       setNotice(noticeLines(t('sessions.compareLaunchedNotice', { count: sessions.length }), skippedNotice));
-      if (candidates.some((candidate) => candidate.launchError)) setCompareSummaryGroupId(groupId);
+      if (candidates.some((candidate) => candidate.launchError)) openCompare(groupId);
     } catch (error) {
       if (isCurrent()) setDialogError(formatFailure(error, t('sessions.worktreeBaseFailed'), t('sessions.failureHint')));
     } finally {
@@ -8465,7 +8518,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const ids = group.candidates.map((item) => item.sessionId).filter((id): id is string => Boolean(id));
     if (!ids.length) return;
     setNewDialogOpen(false);
-    setSelectedId(ids[0]);
+    showSession(ids[0]);
     if (ids.length >= 2) {
       setGridLayout(openSessionsInGrid(ids, compareGridTopology(ids.length)));
     }
@@ -8499,7 +8552,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const stageSession = selected;
   const canPickGrid = gridLayoutAvailable(effectiveGrid, hostRailSessions.length);
   // The layout panel belongs to the title bar: it goes with it, and never comes back by itself.
-  const gridPickerShown = gridPickerOpen && active && !launcherOpen && !!stageSession && canPickGrid;
+  const gridPickerShown = gridPickerOpen && active && sessionsShown && !launcherOpen && !!stageSession && canPickGrid;
   useEffect(() => {
     if (gridPickerOpen && !gridPickerShown) setGridPickerOpen(false);
   }, [gridPickerOpen, gridPickerShown]);
@@ -8549,7 +8602,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     railHost?.closest<HTMLElement>('.shell')?.style.setProperty('--rail-w', `${railWidth}px`);
   }, [railHost, railWidth]);
   // Narrow-viewport switcher button still reflects whether any background session needs attention.
-  const narrowAttentionCount = hostRailSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId).length;
+  const narrowAttentionCount = hostRailSessions.filter((item) => item.bucket === 'attention' && !(sessionsShown && item.session.id === selectedId)).length;
   const narrowSwitcherLabel = narrowAttentionCount > 0
     ? t('sessions.narrowSwitcherAttention', { count: scopedSessions.length, attention: narrowAttentionCount })
     : t('sessions.narrowSwitcherLabel', { count: scopedSessions.length });
@@ -8558,7 +8611,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (focusTerminal) setNarrowRailOpen(false);
     setWorktreeMenuOpen(false);
     setNewDialogOpen(false);
-    setSelectedId(id);
+    showSession(id);
     if (!focusTerminal) return;
     const origin = document.activeElement;
     requestAnimationFrame(() => {
@@ -8941,7 +8994,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           type="button"
           className={styles.railTeamBtn}
           data-workbench-team-trigger=""
-          onClick={() => setTeamMissionOpen(true)}
+          aria-current={stageView.kind === 'team' || undefined}
+          onClick={() => openTeam()}
         >
           <Icon name="user" size={13} />
           <span>{t('sessions.teamMissionShort')}</span>
@@ -8957,10 +9011,74 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       />
     </div>
   );
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={openCompare} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
-  return <div ref={rootRef} className={styles.root} data-focus-mode={focusMode || undefined} data-empty={(showEmpty && !listError) || undefined} data-launcher-open={launcherOpen || undefined} data-narrow={narrowFrame || undefined} data-compact={compactFrame || undefined} data-tight={tightFrame || undefined} data-rail-docked={railDocked || undefined} data-rail-slim={(railDocked && railSlim) || undefined}>
+  const narrowSwitcher = !railDocked && showRail && (
+    <div className={styles.narrowSwitcherGroup} data-narrow-session-switcher="">
+      <button
+        ref={narrowTriggerRef}
+        type="button"
+        className={styles.narrowSwitcherBtn}
+        data-narrow-session-trigger=""
+        data-attention={narrowAttentionCount > 0 || undefined}
+        aria-haspopup="dialog"
+        aria-expanded={narrowRailOpen}
+        aria-label={narrowSwitcherLabel}
+        title={narrowSwitcherLabel}
+        onClick={() => setNarrowRailOpen((value) => !value)}
+      >
+        {narrowAttentionCount > 0 && <SessionActivityIcon tone="bell" slot="stage" className={styles.narrowSwitcherDot} />}
+        <span className={styles.narrowSwitcherCount}>{scopedSessions.length}</span>
+        <Icon name="chevronDown" size={11} className={styles.narrowSwitcherCaret} />
+      </button>
+      {terminalTools.length > 0 && (
+        <button
+          type="button"
+          className={styles.narrowNewBtn}
+          data-narrow-new-session=""
+          aria-label={t('sessions.newSession')}
+          title={`${t('sessions.newSession')} (${altLabel}+N)`}
+          aria-keyshortcuts="Alt+N"
+          onClick={() => { setNarrowRailOpen(false); openNewSessionDialog(); }}
+        >
+          <Icon name="plus" size={13} />
+        </button>
+      )}
+      {narrowRailOpen && active && !launcherOpen && createPortal(
+        <div
+          ref={narrowPopoverRef}
+          className={styles.narrowRailPopover}
+          data-narrow-session-popover=""
+          data-workbench-popover="open"
+          role="dialog"
+          aria-label={t('sessions.narrowSwitcherTitle')}
+          style={narrowPopoverBox ?? { top: 0, left: -10000 }}
+        >
+          {rail}
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+  const inboxTrigger = globalInboxItems.length > 0 && ((!railDocked && !narrowRailOpen) || (railDocked && railSlim) || focusMode) && (
+    <GlobalInboxTrigger
+      open={inboxOpen}
+      compact={tightFrame || compactFrame}
+      items={globalInboxItems}
+      onToggle={toggleInbox}
+    />
+  );
+  const stageFrame: StageFrame = {
+    active, chrome: stageWindowChrome, switcher: narrowSwitcher, inbox: inboxTrigger,
+    captionSlotRef: wideShell ? captionSlotRef : undefined,
+  };
+  // Behind another view the session title bar leaves the switcher and the caption buttons to the one in front.
+  const sessionFrame: StageFrame = sessionsShown
+    ? { ...stageFrame, captionSlotRef: launcherOpen ? undefined : stageFrame.captionSlotRef }
+    : { active, chrome: stageWindowChrome };
+
+  return <div ref={rootRef} className={styles.root} data-focus-mode={focusMode || undefined} data-empty={(showEmpty && !listError) || undefined} data-launcher-open={launcherOpen || undefined} data-stage-view={stageView.kind} data-narrow={narrowFrame || undefined} data-compact={compactFrame || undefined} data-tight={tightFrame || undefined} data-rail-docked={railDocked || undefined} data-rail-slim={(railDocked && railSlim) || undefined}>
     {(focusMode || (showEmpty && !listError)) && <h1 className={styles.srOnly} tabIndex={-1}>{t('common.pages.sessions.title')}</h1>}
     {listError && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><strong>{t('sessions.listFailed')}</strong><p>{listError}</p></div><Button size="sm" onClick={() => setReload((value) => value + 1)}>{t('sessions.retry')}</Button></div>}
 
@@ -9188,62 +9306,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             '--split-right': `${((1 - effectiveSplitRatio) * 100).toFixed(4)}fr`,
             '--split-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
           }) as unknown as CSSProperties : undefined;
-          return <div className={styles.window} hidden={launcherOpen || (!current && !feedbackPanelHere)} data-split={split ? 'true' : undefined} data-tone={tone}>
-            {current && <header className={styles.stageBar} data-window-titlebar={stageWindowChrome ?? undefined} {...windowDragRegionProps(stageWindowChrome)} onDoubleClick={(event) => {
+          return <div className={styles.window} hidden={!sessionsShown || launcherOpen || (!current && !feedbackPanelHere)} data-split={split ? 'true' : undefined} data-tone={tone}>
+            {current && <StageHeader frame={sessionFrame} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
               // window this bar is the window's title bar, where a double-click maximizes instead.
               if (stageWindowChrome) return;
               if (!(event.target instanceof Element) || event.target.closest('button, a, input, [role="toolbar"], [data-stage-icon]')) return;
               setFocusMode((value) => !value);
-            }}>
-              <div className={styles.stageLead}>
-                {!railDocked && showRail && (
-                  <div className={styles.narrowSwitcherGroup} data-narrow-session-switcher="">
-                    <button
-                      ref={narrowTriggerRef}
-                      type="button"
-                      className={styles.narrowSwitcherBtn}
-                      data-narrow-session-trigger=""
-                      data-attention={narrowAttentionCount > 0 || undefined}
-                      aria-haspopup="dialog"
-                      aria-expanded={narrowRailOpen}
-                      aria-label={narrowSwitcherLabel}
-                      title={narrowSwitcherLabel}
-                      onClick={() => setNarrowRailOpen((value) => !value)}
-                    >
-                      {narrowAttentionCount > 0 && <SessionActivityIcon tone="bell" slot="stage" className={styles.narrowSwitcherDot} />}
-                      <span className={styles.narrowSwitcherCount}>{scopedSessions.length}</span>
-                      <Icon name="chevronDown" size={11} className={styles.narrowSwitcherCaret} />
-                    </button>
-                    {terminalTools.length > 0 && (
-                      <button
-                        type="button"
-                        className={styles.narrowNewBtn}
-                        data-narrow-new-session=""
-                        aria-label={t('sessions.newSession')}
-                        title={`${t('sessions.newSession')} (${altLabel}+N)`}
-                        aria-keyshortcuts="Alt+N"
-                        onClick={() => { setNarrowRailOpen(false); openNewSessionDialog(); }}
-                      >
-                        <Icon name="plus" size={13} />
-                      </button>
-                    )}
-                    {narrowRailOpen && active && !launcherOpen && createPortal(
-                      <div
-                        ref={narrowPopoverRef}
-                        className={styles.narrowRailPopover}
-                        data-narrow-session-popover=""
-                        data-workbench-popover="open"
-                        role="dialog"
-                        aria-label={t('sessions.narrowSwitcherTitle')}
-                        style={narrowPopoverBox ?? { top: 0, left: -10000 }}
-                      >
-                        {rail}
-                      </div>,
-                      document.body,
-                    )}
-                  </div>
-                )}
+            }}
+              lead={<>
                 <span className={styles.stageIcon} role="img" aria-label={toolName(current)} aria-description={currentStateLabel}
                   data-tone={badgeTone} data-stage-icon="" data-tauri-drag-region="false" data-window-drag-region="false"
                   title={[toolName(current), currentStateLabel, t('sessions.stageIconHint')].filter(Boolean).join(' · ')}
@@ -9282,7 +9353,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         </>}
                         <Icon name="chevronDown" size={11} className={styles.contextPillCaret} />
                       </button>
-                      {worktreeMenuOpen && active && !launcherOpen && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroupTitle') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }}>
+                      {worktreeMenuVisible && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroupTitle') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }}>
                         {(!remote || !!git) && <div className={styles.gitMenuHead} role="presentation">
                           <span className={styles.gitMenuGlyph}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={14} /></span>
                           <span className={styles.gitMenuIdentity}>
@@ -9448,8 +9519,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     {sshAbnormal && <span className={styles.sshTag} data-tone={current.connectionState === 'disconnected' || current.connectionState === 'unknown' ? 'warning' : 'neutral'} title={[current.exitReason === 'connection_lost' ? t('sessions.sshConnectionLostHint') : t('sessions.sshRemoteSession'), current.connectionState === 'unknown' ? t('sessions.sshUnknown') : '', current.remoteSessionId ? t('sessions.sshRemoteSessionId', { id: current.remoteSessionId }) : ''].filter(Boolean).join('\n')}>SSH · {t(current.connectionState === 'connecting' ? 'sessions.sshConnecting' : current.connectionState === 'disconnected' ? 'sessions.sshDisconnectedReattachable' : current.connectionState === 'remote_ended' ? 'sessions.sshEnded' : 'sessions.sshUnknownShort')}</span>}
                   </div>
                 </div>
-              </div>
-              <div className={styles.stageTail}>
+              </>}
+              tail={
                 <div className={`${styles.terminalActions} ${styles.stageTools}`} role="toolbar" aria-label={t('sessions.terminalMenu')}>
                   {/* The bar keeps the quick input of a running terminal, changes and More, which also opens the pane layout. */}
                   {!currentIsAcp && current.running && <span className={styles.actionGroup}>
@@ -9457,14 +9528,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   </span>}
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
                   <span className={styles.actionGroup}>
-                    {globalInboxItems.length > 0 && ((!railDocked && !narrowRailOpen) || (railDocked && railSlim) || focusMode) && (
-                      <GlobalInboxTrigger
-                        open={inboxOpen}
-                        compact={tightFrame || compactFrame}
-                        items={globalInboxItems}
-                        onToggle={toggleInbox}
-                      />
-                    )}
+                    {inboxTrigger}
                     {currentIsAcp && (
                       <IconButton
                         size="sm"
@@ -9516,9 +9580,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     <IconButton ref={stageMoreRef} size="sm" className={styles.toolButton} data-tool="more" aria-label={t('sessions.moreActions')} title={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={16} />} />
                   </span>
                 </div>
-              </div>
-              {!launcherOpen && wideShell && captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={stageWindowChrome ?? undefined} />}
-            </header>}
+              }
+            />}
 
             <div className={styles.screen} style={splitStyle}>
               {currentProgress && <div className={styles.termProgressBar} data-terminal-progress={currentProgress.kind} data-progress-percent={currentProgress.percent ?? undefined} aria-hidden="true" style={currentProgress.percent != null ? { '--term-progress': `${currentProgress.percent}%` } as CSSProperties : undefined}><span className={styles.termProgressFill} /></div>}
@@ -9684,8 +9747,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 />}
                 {mountedSessions.map((session) => {
                   const pane = visibleIds.indexOf(session.id);
-                  const visible = renderActive && pane >= 0;
-                  const focused = renderActive && session.id === selectedId;
+                  const visible = renderActive && sessionsShown && pane >= 0;
+                  const focused = renderActive && sessionsShown && session.id === selectedId;
                   const failed = !session.running && session.exitCode != null && session.exitCode !== 0;
                   const remotePane = session.projectId?.startsWith('remote:') ? session.projectId : undefined;
                   const canResume = sessionResumable(session);
@@ -9727,7 +9790,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     }
                   };
                   const ptyPlacement = split && pane >= 0 ? paneGridPlacement(effectiveGrid.effectiveTopology, pane) : undefined;
-                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive} focused={focused} pane={split ? pane : undefined} panePlacement={ptyPlacement} gridState={ptyGrid} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
+                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive} keepHistory={renderActive && pane >= 0} focused={focused} pane={split ? pane : undefined} panePlacement={ptyPlacement} gridState={ptyGrid} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
                     header={split && visible ? paneHeader(session, pane) : null}
                     overlay={<>
                       {visible && scrolledIds.has(session.id) && <button type="button" className={styles.jumpLatest} aria-label={t('sessions.jumpToBottom')} title={t('sessions.jumpToBottom')} onClick={() => { const handle = handles.current.get(session.id); handle?.scrollToBottom(); handle?.focus(); }}><Icon name="arrowDown" size={14} /><span>{t('sessions.jumpToBottom')}</span></button>}
@@ -9801,7 +9864,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 />}
                 {copiedState && <ToastPlacement anchor="bottom-center" local content={copiedMessage}><div className={styles.toastPill} role="status"><Icon name={copiedState === 'empty' ? 'info' : 'check'} size={14} /><span>{copiedMessage}</span></div></ToastPlacement>}
               </div>
-              {current?.running && !currentIsAcp && composerOpen && <div className={styles.terminalThemeScope} data-term-theme={terminalMode}><WorkbenchComposer active={active} toolId={current.toolId} toolName={toolName(current)} draft={composerDrafts[current.id] ?? ''} sending={composerSendingIds.has(current.id)} history={composerHistory[current.id] ?? []} promptContext={sessionPromptContext(current)} promptSourceKey={current.id} workspaces={businessWorkspaces} inputRef={composerInputRef} onChange={(text) => updateComposerDraft(current.id, text)} onFilesPaste={(files) => { const conversation = acpHandles.current.get(current.id); if (conversation) conversation.addFiles(files); else handles.current.get(current.id)?.pasteFiles(files); }} onSubmit={() => void submitComposer()} onClose={() => toggleComposer(false)} /></div>}
+              {current?.running && !currentIsAcp && composerOpen && <div className={styles.terminalThemeScope} data-term-theme={terminalMode}><WorkbenchComposer active={active && sessionsShown} toolId={current.toolId} toolName={toolName(current)} draft={composerDrafts[current.id] ?? ''} sending={composerSendingIds.has(current.id)} history={composerHistory[current.id] ?? []} promptContext={sessionPromptContext(current)} promptSourceKey={current.id} workspaces={businessWorkspaces} inputRef={composerInputRef} onChange={(text) => updateComposerDraft(current.id, text)} onFilesPaste={(files) => { const conversation = acpHandles.current.get(current.id); if (conversation) conversation.addFiles(files); else handles.current.get(current.id)?.pasteFiles(files); }} onSubmit={() => void submitComposer()} onClose={() => toggleComposer(false)} /></div>}
             </div>
             {current && currentIsLocal && (
               <CompanionTerminalDrawer
@@ -9827,7 +9890,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           </div>;
         })()}
 
-        {!launcherOpen && ((loading && !scopedSessions.length) || (selectedId && !selected)) && <div className={styles.loading} role="status"><span className={styles.loadingMark} aria-hidden="true" /><p>{t('sessions.loading')}</p></div>}
+        {sessionsShown && !launcherOpen && ((loading && !scopedSessions.length) || (selectedId && !selected)) && <div className={styles.loading} role="status"><span className={styles.loadingMark} aria-hidden="true" /><p>{t('sessions.loading')}</p></div>}
         {launcherOpen && <WorkbenchLauncher
           key={`launcher-${acpDependencySeq}`}
           open={launcherOpen}
@@ -10046,8 +10109,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           skippedProtectedKeys={skippedEnvKeys}
         />}
         <CompareSummaryDrawer
-          open={Boolean(compareSummaryGroupId)}
-          group={compareGroups.find((item) => item.id === compareSummaryGroupId) ?? null}
+          open={stageView.kind === 'compare'}
+          frame={stageFrame}
+          group={stageView.kind === 'compare' ? compareGroups.find((item) => item.id === stageView.groupId) ?? null : null}
           sessionsById={new Map(scopedSessions.map((item) => [item.id, item]))}
           readSnapshot={readAcpSnapshot}
           subscribeSnapshot={acpStore.subscribe}
@@ -10061,13 +10125,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           }}
           onCleanupWorktree={(path, confirm) => native.cleanupWorktree(path, confirm)}
           onInspectDiff={(sessionId) => {
-            setSelectedId(sessionId);
+            showSession(sessionId);
             requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
           }}
           onFocusGrid={focusCompareGroupInGrid}
           onAdoptCandidate={handleAdoptCompareCandidate}
           onBroadcastFollowup={(candidateIds, message) => {
-            const activeGroup = compareGroups.find((item) => item.id === compareSummaryGroupId);
+            const activeGroup = stageView.kind === 'compare' ? compareGroups.find((item) => item.id === stageView.groupId) : undefined;
             if (!activeGroup) return Promise.reject(new Error(t('sessions.compareBroadcastSessionEnded')));
             return broadcastCompareFollowup(activeGroup, candidateIds, message);
           }}
@@ -10076,8 +10140,66 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             if (targetSession) void startStageReview(targetSession);
           }}
           onCandidatesCleaned={handleCompareCandidatesCleaned}
-          onClose={() => setCompareSummaryGroupId(null)}
+          onClose={leaveStageView}
         />
+        {agentTeamsEnabled && <>
+          <TeamLaunchDialog
+            open={teamDraftOpen}
+            shown={stageView.kind === 'team-new'}
+            frame={stageFrame}
+            tools={tools}
+            defaultWorkspaceDir={selected?.projectId?.startsWith('remote:') ? null : selected?.directory ?? null}
+            defaultProjectId={selected?.projectId && !selected.projectId.startsWith('remote:') ? selected.projectId : null}
+            preferredToolId={selected?.toolId ?? null}
+            onCreated={handleTeamCreated}
+            onBack={leaveStageView}
+            onClose={() => {
+              setTeamDraftOpen(false);
+              setStageView((current) => current.kind === 'team-new' ? SESSIONS_VIEW : current);
+            }}
+          />
+          <TeamMissionControl
+            open={stageView.kind === 'team'}
+            frame={stageFrame}
+            teams={teams}
+            selectedTeamId={stageView.kind === 'team' ? stageView.teamId : null}
+            tools={tools}
+            inboxItems={globalInboxItems}
+            launchNotice={teamLaunchNotice}
+            onDismissLaunchNotice={() => setTeamLaunchNotice(null)}
+            onSelectTeam={(id) => {
+              setTeamLaunchNotice(null);
+              setLastTeamId(id);
+              setStageView({ kind: 'team', teamId: id });
+            }}
+            onOpenCreateTeam={openTeamForm}
+            onTeamsChanged={reloadTeams}
+            onLaunchMember={async (team, member) => {
+              await launchTeamMember(team, member);
+              setReload((value) => value + 1);
+            }}
+            onFocusSession={(sessionId) => selectSession(sessionId, !acpStore.has(sessionId))}
+            onInspectDiff={(sessionId) => {
+              if (acpStore.has(sessionId)) {
+                selectSession(sessionId, false);
+                requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
+                return;
+              }
+              const targetSession = scopedSessions.find((item) => item.id === sessionId);
+              if (targetSession) void startStageReview(targetSession);
+            }}
+            onReviewTwiglane={(sessionId) => {
+              const targetSession = scopedSessions.find((item) => item.id === sessionId);
+              if (targetSession) void startStageReview(targetSession);
+            }}
+            onRespondInboxInline={respondInboxInline}
+            onSelectInboxItem={selectInboxItem}
+            onClose={() => {
+              setTeamLaunchNotice(null);
+              leaveStageView();
+            }}
+          />
+        </>}
       </section>
     </div>
 
@@ -10489,7 +10611,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onSelect: () => { void openQuickHandoff(session); },
           });
         }
-        if (nativeAvailable && terminalTools.length > 0) {
+        if (agentTeamsEnabled && terminalTools.length > 0) {
           createExtra.push({
             kind: 'action',
             id: 'stage-agent-team',
@@ -10497,8 +10619,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             icon: 'user',
             dataAttrs: { 'data-stage-agent-team': '' },
             onSelect: () => {
-              if (teams.length > 0) setTeamMissionOpen(true);
-              else setTeamLaunchOpen(true);
+              if (teams.length > 0) openTeam();
+              else openTeamForm();
             },
           });
         }
@@ -10587,7 +10709,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onToggleArchive: () => toggleArchiveSession(session),
             onOpenBeside: () => {
               if (!besideTarget) return;
-              setSelectedId(session.id);
+              showSession(session.id);
               setGridLayout((current) => (current.topology === '1'
                 ? openSessionsInGrid([besideTarget.id, session.id], '2h')
                 : addPaneToGrid(current, session.id, besideTarget.id)));
@@ -10792,54 +10914,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       onRespondInline={respondInboxInline}
       onMarkDoneRead={markInboxDoneRead}
       onMarkAllDoneRead={markAllInboxDoneRead}
-    />
-    <TeamLaunchDialog
-      open={teamLaunchOpen}
-      tools={tools}
-      defaultWorkspaceDir={selected?.projectId?.startsWith('remote:') ? null : selected?.directory ?? null}
-      defaultProjectId={selected?.projectId && !selected.projectId.startsWith('remote:') ? selected.projectId : null}
-      preferredToolId={selected?.toolId ?? null}
-      onCreated={handleTeamCreated}
-      onClose={() => setTeamLaunchOpen(false)}
-    />
-    <TeamMissionControl
-      open={teamMissionOpen}
-      teams={teams}
-      selectedTeamId={selectedTeamId}
-      tools={tools}
-      inboxItems={globalInboxItems}
-      launchNotice={teamLaunchNotice}
-      onDismissLaunchNotice={() => setTeamLaunchNotice(null)}
-      onSelectTeam={(id) => {
-        setTeamLaunchNotice(null);
-        setSelectedTeamId(id);
-      }}
-      onOpenCreateTeam={() => setTeamLaunchOpen(true)}
-      onTeamsChanged={reloadTeams}
-      onLaunchMember={async (team, member) => {
-        await launchTeamMember(team, member);
-        setReload((value) => value + 1);
-      }}
-      onFocusSession={(sessionId) => selectSession(sessionId, !acpStore.has(sessionId))}
-      onInspectDiff={(sessionId) => {
-        if (acpStore.has(sessionId)) {
-          selectSession(sessionId, false);
-          requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
-          return;
-        }
-        const targetSession = scopedSessions.find((item) => item.id === sessionId);
-        if (targetSession) void startStageReview(targetSession);
-      }}
-      onReviewTwiglane={(sessionId) => {
-        const targetSession = scopedSessions.find((item) => item.id === sessionId);
-        if (targetSession) void startStageReview(targetSession);
-      }}
-      onRespondInboxInline={respondInboxInline}
-      onSelectInboxItem={selectInboxItem}
-      onClose={() => {
-        setTeamLaunchNotice(null);
-        setTeamMissionOpen(false);
-      }}
     />
     {distillRequest && <SessionDistillDialog
       request={distillRequest}

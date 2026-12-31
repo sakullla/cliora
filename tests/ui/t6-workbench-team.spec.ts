@@ -18,7 +18,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await installAcpMock(page, {
       conversations: [snapshot({ id: 's1', info: { title: '主开发会话', updatedAt: null, usage: null }, timeline: [agentMessage('m1', 'Ready.')] })],
     });
-    await installDesktopFeatureStubs(page, { teams: [] });
+    await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams: [] });
     await page.setViewportSize({ width: 1360, height: 860 });
     await openWorkbench(page);
 
@@ -519,6 +519,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
 
     await installAcpMock(page, { conversations: [sess1, sess2] });
     await installDesktopFeatureStubs(page, {
+      agentTeamsEnabled: true,
       teams: [],
       sessionMeta: [
         {
@@ -729,7 +730,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await installAcpMock(page, {
       conversations: [snapshot({ id: 's-role', info: { title: 'Role Test', updatedAt: null, usage: null }, timeline: [agentMessage('m1', 'Ready.')] })],
     });
-    await installDesktopFeatureStubs(page, { teams: [teamDetail as any] });
+    await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams: [teamDetail as any] });
     await page.setViewportSize({ width: 1360, height: 860 });
     await openWorkbench(page);
 

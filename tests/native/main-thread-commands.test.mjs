@@ -98,7 +98,7 @@ test('the check finds a command that waits', () => {
 test('calls that overwrite the same state are queued by the page', () => {
   const native = readFileSync('src/lib/native.ts', 'utf8');
   const queued = {
-    PREFERENCES: ['set_notification_settings', 'set_power_settings', 'set_remote_ssh_enabled', 'set_registered_managed_tools', 'set_managed_tools', 'set_tool_icon', 'set_theme', 'set_language'],
+    PREFERENCES: ['set_notification_settings', 'set_power_settings', 'set_remote_ssh_enabled', 'set_agent_teams_enabled', 'set_registered_managed_tools', 'set_managed_tools', 'set_tool_icon', 'set_theme', 'set_language'],
     'receiptKey(receipt.id)': ['save_remote_directory_receipt'],
     WEBDAV: ['set_webdav_enabled'],
     'draftKey(sessionId)': ['open_configuration_draft', 'cancel_configuration_draft'],

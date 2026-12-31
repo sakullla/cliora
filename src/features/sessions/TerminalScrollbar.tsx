@@ -17,6 +17,18 @@ export function TerminalScrollbar({ terminal, viewport, marks, onUserScroll }: {
   const [dragging, setDragging] = useState(false);
   const [measuredTrackHeight, setMeasuredTrackHeight] = useState(0);
 
+  // A pane that comes back from display:none has no height yet while React renders it, and an idle
+  // terminal gives no other reason to render again: the layout itself has to bring the bar back.
+  const [, setLaidOut] = useState(false);
+  useLayoutEffect(() => {
+    if (!viewport) return;
+    const sync = () => setLaidOut(viewport.clientHeight > 0);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [viewport]);
+
   const visible = !!terminal && !!viewport && terminal.buffer.active.type === 'normal'
     && terminal.buffer.active.baseY >= 1 && viewport.clientHeight > 0;
 

@@ -83,20 +83,27 @@ function useTeamEvents(enabled: boolean, listener: (event: TeamUpdate) => void, 
   }, [enabled, listener, onReady]);
 }
 
-export function useTeamList(active: boolean) {
-  const [teams, setTeams] = useState<TeamRecord[]>([]);
+const NO_TEAMS: TeamRecord[] = [];
+
+/** `enabled` is the feature switch: off, nothing is read or heard and no team is known. */
+export function useTeamList(active: boolean, enabled: boolean) {
+  const [teams, setTeams] = useState<TeamRecord[]>(NO_TEAMS);
   const accept = useCallback((list: TeamRecord[]) => {
     if (Array.isArray(list)) setTeams(list);
   }, []);
-  const { refresh } = useTeamRead(active ? agentTeam.list : null, accept);
+  const { refresh } = useTeamRead(active && enabled ? agentTeam.list : null, accept);
   const updated = useCallback((event: TeamUpdate) => {
     if (!event.usage) refresh();
   }, [refresh]);
-  useTeamEvents(active && teams.length > 0, updated);
-  return { teams, setTeams, reloadTeams: refresh };
+  useTeamEvents(active && enabled && teams.length > 0, updated);
+  // Turning the feature off pauses the teams, so an old list must not reappear with it.
+  useEffect(() => {
+    if (!enabled) setTeams(NO_TEAMS);
+  }, [enabled]);
+  return { teams: enabled ? teams : NO_TEAMS, setTeams, reloadTeams: refresh };
 }
 
-// The dialog is keyed by team. A changed query cancels the previous response
+// The page is keyed by team. A changed query cancels the previous response
 // but keeps the live event subscription, draft and cumulative usage intact.
 export function useTeamBoard(teamId: string | null, query: TeamBoardQuery) {
   const [board, setBoard] = useState<TeamBoard | null>(null);

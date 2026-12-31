@@ -43,6 +43,7 @@ const LibraryPage = lazy(() => import('./features/library/LibraryPage').then((mo
 const RecordsPage = lazy(() => import('./features/records/RecordsPage').then((module) => ({ default: module.RecordsPage })));
 const MigrationSettings = lazy(() => import('./features/settings/MigrationSettings').then((module) => ({ default: module.MigrationSettings })));
 const TerminalSettings = lazy(() => import('./features/settings/TerminalSettings').then((module) => ({ default: module.TerminalSettings })));
+const AgentTeamSettings = lazy(() => import('./features/settings/AgentTeamSettings').then((module) => ({ default: module.AgentTeamSettings })));
 const TerminalDisplaySettings = lazy(() => import('./features/settings/TerminalSettings').then((module) => ({ default: module.TerminalDisplaySettings })));
 const WorktreeSettings = lazy(() => import('./features/settings/WorktreeSettings').then((module) => ({ default: module.WorktreeSettings })));
 const ToolWorkspacePage = lazy(() => import('./features/tools/ToolWorkspace').then((module) => ({ default: module.ToolWorkspacePage })));
@@ -52,7 +53,7 @@ import { failedInWorkbench, recentResumePlan, withinSettingsLimit, workbenchSess
 import sessionStyles from './features/sessions/SessionWorkbench.module.css';
 import { applyStoredLanguage, readStoredLanguage } from './i18n';
 import { acp, mobileRemote, native, nativeAvailable, onMobileRemoteChanged, onQuotaAlert } from './lib/native';
-import { formatFailure, launchFailureDetail } from './lib/feedback';
+import { errorMessage, formatFailure, launchFailureDetail } from './lib/feedback';
 import { formatSkippedProtectedKeysNotice } from './lib/envVars';
 import { confirmAction } from './lib/confirm';
 import { altLabel, isEditableTarget, isMac, isSidebarShortcut, modAria, modLabel, terminalPaletteKeys, withMod } from './lib/shortcut';
@@ -119,6 +120,12 @@ function HostPage({ active, className, children }: { active: boolean; className?
   const [visited, setVisited] = useState(active);
   useEffect(() => { if (active) setVisited(true); }, [active]);
   return active || visited ? <div className={className} hidden={!active}>{children}</div> : null;
+}
+
+/** A failure for the banner of the shell. A program exception shows the general explanation, which names the next step. */
+function shellError(value: unknown): ApiError {
+  const known = value && typeof value === 'object' ? value as Partial<ApiError> : {};
+  return { ...known, code: known.code ?? 'native_error', message: errorMessage(value), action: known.action ?? '' };
 }
 
 export default function App() {
@@ -382,7 +389,7 @@ export default function App() {
   const skillIntentToken = useRef(0);
   const pendingCatalog = useRef<AdapterCatalog | null>(null);
   const refreshSequence = useRef(0);
-  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, tool_icons: 0, language: 0, notifications: 0, managed: 0 });
+  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, agent_teams_enabled: 0, tool_icons: 0, language: 0, notifications: 0, managed: 0 });
   const onWorkspaceDirtyChange = useCallback((dirty: boolean) => {
     workspaceDirty.current = dirty;
     if (!dirty && pendingCatalog.current) { setCatalog(pendingCatalog.current); pendingCatalog.current = null; }
@@ -796,7 +803,7 @@ export default function App() {
       setLoaded(true);
     } catch (value) {
       setLoaded(false);
-      setError(value as ApiError);
+      setError(shellError(value));
     } finally {
       setLoading(false);
     }
@@ -815,6 +822,7 @@ export default function App() {
         ...nextBootstrap.preferences,
         theme: edits.theme === preferenceEdits.current.theme ? nextBootstrap.preferences.theme : current.preferences.theme,
         remote_ssh_enabled: edits.remote_ssh_enabled === preferenceEdits.current.remote_ssh_enabled ? nextBootstrap.preferences.remote_ssh_enabled : current.preferences.remote_ssh_enabled,
+        agent_teams_enabled: edits.agent_teams_enabled === preferenceEdits.current.agent_teams_enabled ? nextBootstrap.preferences.agent_teams_enabled : current.preferences.agent_teams_enabled,
         tool_icons: edits.tool_icons === preferenceEdits.current.tool_icons ? nextBootstrap.preferences.tool_icons : current.preferences.tool_icons,
         language: edits.language === preferenceEdits.current.language ? nextBootstrap.preferences.language : current.preferences.language,
         notifications: edits.notifications === preferenceEdits.current.notifications ? nextBootstrap.preferences.notifications : current.preferences.notifications,
@@ -825,7 +833,7 @@ export default function App() {
         pendingCatalog.current = nextCatalog;
         setCatalog((current) => current ? { ...nextCatalog, managedIds: current.managedIds } : nextCatalog);
       } else { pendingCatalog.current = null; setCatalog(nextCatalog); }
-    } catch (value) { setError(value as ApiError); }
+    } catch (value) { setError(shellError(value)); }
   }
 
   useLayoutEffect(() => {
@@ -1174,7 +1182,7 @@ export default function App() {
         return 'failed';
       }
       const detail = launchFailureDetail(value);
-      setError(detail ? { code: 'terminal_command_too_long', message: detail, action: '', data_directory: null } : value as ApiError);
+      setError(detail ? { code: 'terminal_command_too_long', message: detail, action: '', data_directory: null } : shellError(value));
       return 'failed';
     }
   }
@@ -1391,6 +1399,16 @@ export default function App() {
     run: () => { openSettings({ tab: category.id }); },
   }));
   const deepSectionCommands: CommandItem[] = [
+    ...(nativeAvailable ? [{
+      id: 'settings-agent-teams',
+      group: t('common.nav.settings'),
+      label: t('settings.agentTeams.title'),
+      hint: t('settings.categories.launch'),
+      keywords: 'agent team teams 团队 多会话 协作 设置',
+      icon: 'user' as const,
+      searchOnly: true,
+      run: () => openSettings({ tab: 'launch', anchor: 'settings-agent-teams' }),
+    }] : []),
     // One entry for any number of hosts: a host name, address or user finds it, and it opens the shared picker.
     ...(nativeAvailable && bootstrap.preferences.remote_ssh_enabled ? [{
       id: 'host-switch',
@@ -1482,9 +1500,8 @@ export default function App() {
       }
       window.dispatchEvent(new CustomEvent('cliora:profile-switched', { detail: { toolId: item.toolId } }));
     } catch (err) {
-      const apiErr = err as { code?: string; message?: string } | null;
-      const code = apiErr?.code ?? '';
-      const message = typeof err === 'string' ? err : apiErr?.message ?? '';
+      const code = (err as { code?: string } | null)?.code ?? '';
+      const message = err ? errorMessage(err, typeof err === 'string' ? err : '') : '';
       const isConflict = code === 'native_takeover_required'
         || /conflict|takeover|external|modified|changed|recovery|外部修改|请确认接管|不同的字段值|发生变化|冲突|恢复/i.test(`${code} ${message}`);
       if (isConflict) {
@@ -1613,7 +1630,7 @@ export default function App() {
       const next = await native.setTheme(theme);
       setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, theme: next.preferences.theme } }));
     }
-    catch (value) { setError(value as ApiError); }
+    catch (value) { setError(shellError(value)); }
     finally { ++preferenceEdits.current.theme; setBusy(false); }
   }
   const updateThemeRef = useRef(updateTheme);
@@ -1650,8 +1667,20 @@ export default function App() {
       const next = await native.setRemoteSshEnabled(enabled);
       setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, remote_ssh_enabled: next.preferences.remote_ssh_enabled } }));
     }
-    catch (value) { setError(value as ApiError); }
+    catch (value) { setError(shellError(value)); }
     finally { ++preferenceEdits.current.remote_ssh_enabled; setBusy(false); }
+  }
+
+  /** The settings row shows a failure itself, next to the switch that keeps its value. */
+  async function updateAgentTeams(enabled: boolean) {
+    if (!nativeAvailable) return;
+    ++preferenceEdits.current.agent_teams_enabled;
+    setBusy(true);
+    try {
+      const next = await native.setAgentTeamsEnabled(enabled);
+      setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, agent_teams_enabled: next.preferences.agent_teams_enabled } }));
+    }
+    finally { ++preferenceEdits.current.agent_teams_enabled; setBusy(false); }
   }
 
   async function updateNotifications(next: NotificationPreferences) {
@@ -1663,7 +1692,7 @@ export default function App() {
       const result = await native.setNotificationSettings(next);
       setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, notifications: result.preferences.notifications } }));
     }
-    catch (value) { setError(value as ApiError); throw value; }
+    catch (value) { setError(shellError(value)); throw value; }
     finally { ++preferenceEdits.current.notifications; setBusy(false); }
   }
 
@@ -1903,7 +1932,7 @@ export default function App() {
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} className="records-shell" active={page === 'library'}><Suspense fallback={<>{page === 'library' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={(toolId) => { if (toolId) openTool(toolId); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenUsage={openRecordsUsage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenUsage={openRecordsUsage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>
@@ -1945,7 +1974,7 @@ export default function App() {
         notifications={bootstrap.preferences.notifications}
         onNotificationsChange={updateNotifications}
       /></Suspense>}
-      {settingsTab === 'launch' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <TerminalSettings /> : <EmptyState icon="terminal" title={t('settings.categories.nativeOnly')} />}<TerminalDisplaySettings /></Suspense>}
+      {settingsTab === 'launch' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <><TerminalSettings /><AgentTeamSettings enabled={!!bootstrap.preferences.agent_teams_enabled} busy={busy} onChange={updateAgentTeams} /></> : <EmptyState icon="terminal" title={t('settings.categories.nativeOnly')} />}<TerminalDisplaySettings /></Suspense>}
       {settingsTab === 'worktrees' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <WorktreeSettings /> : <EmptyState icon="gitWorktree" title={t('settings.categories.nativeOnly')} />}</Suspense>}
       {settingsTab === 'hosts' && <Suspense fallback={<PageSkeleton />}><RemoteSshSettings enabled={bootstrap.preferences.remote_ssh_enabled} busy={busy} onChange={(enabled) => void updateRemoteSsh(enabled)} showHosts showToggle /></Suspense>}
       {settingsTab === 'mobile' && <Suspense fallback={<PageSkeleton />}><RemoteControlSettings onStatusChange={setMobileRemoteStatus} /></Suspense>}

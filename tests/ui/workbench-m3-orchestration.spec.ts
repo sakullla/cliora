@@ -339,7 +339,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     const duration = summaryDrawer.locator('[data-compare-duration]').first();
     await expect(duration).toHaveAttribute('data-compare-duration', /^\d+$/);
     const finished = await duration.getAttribute('data-compare-duration');
-    await summaryDrawer.locator('[data-compare-summary-close]').click();
+    await page.locator('[data-stage-page="compare"] [data-stage-back]').click();
     await compareGroupEl.locator('[data-compare-group-summary]').click();
     await expect(duration).toHaveAttribute('data-compare-duration', finished!);
 

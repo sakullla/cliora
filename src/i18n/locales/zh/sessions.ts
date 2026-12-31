@@ -1702,6 +1702,7 @@ export default {
   railGroupCollapse: '收起分组 {{name}}',
   acpThemeFollowsApp: '对话主题随应用浅色 / 深色模式自动同步。',
   launcherBackToSession: '返回当前会话',
+  stageBack: '返回会话',
   launcherTitle: '新建会话',
   launcherPromptPlaceholder: '输入任务，或留空直接启动',
   launcherSend: '开始对话',

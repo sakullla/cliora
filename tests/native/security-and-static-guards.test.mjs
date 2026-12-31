@@ -212,7 +212,7 @@ test('workbench source guards remain in place', () => {
   assert.match(launcher, /sessions\.acpPresetDeleteFailed/);
   const workbench = readSrc('features/sessions/SessionWorkbench.tsx');
   assert.match(workbench, /function startRenameSession\([\s\S]*?if \(focusMode\) setFocusMode\(false\);/);
-  assert.match(workbench, /if \(!active \|\| launcherOpen\) setWorktreeMenuOpen\(false\);/);
+  assert.match(workbench, /if \(!active \|\| !sessionsShown \|\| launcherOpen\) setWorktreeMenuOpen\(false\);/);
   assert.match(readSrc('features/sessions/SessionRail.tsx'), /CSS\.escape\(current\.group\)/);
   assert.doesNotMatch(readSrc('features/sessions/GlobalInboxPopover.tsx'), /if \(totalCount === 0\) return null;/);
   assert.match(readSrc('App.tsx'), /const registerWorkbenchPaletteCommands = useCallback\([\s\S]*?prev\.length === 0 && items\.length === 0/);

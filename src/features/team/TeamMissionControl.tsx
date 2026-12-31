@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FilterSelect } from '../../components/FilterSelect';
-import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Badge, Button, Segmented } from '../../components/ui';
@@ -20,6 +19,8 @@ import type {
   TeamStatus,
 } from '../../types/team';
 import type { GlobalInboxItem } from '../sessions/GlobalInboxPopover';
+import type { StageFrame } from '../sessions/StageHeader';
+import { StagePage } from '../sessions/StagePage';
 import { inlineActions, jumpReason } from '../sessions/inboxDecision';
 import {
   TASK_STATUS_ORDER,
@@ -38,6 +39,7 @@ import styles from './TeamMissionControl.module.css';
 
 export type TeamMissionControlProps = {
   open: boolean;
+  frame: StageFrame;
   teams: TeamRecord[];
   selectedTeamId: string | null;
   tools: AdapterDescriptor[];
@@ -74,7 +76,7 @@ function memberStatusTone(status: MemberStatus): 'success' | 'warning' | 'danger
 
 /**
  * Autonomous Cross-CLI Agent Team Mission Control (R2).
- * Opens on demand; occupies zero main-workbench space when no team exists.
+ * One view of the main area, open on demand; nothing of it shows when no team exists.
  * Follows R13 strictly: read-only Diff & Twiglane review links only (no inline Git commit/merge/PR).
  */
 export function TeamMissionControl(props: TeamMissionControlProps) {
@@ -84,11 +86,11 @@ export function TeamMissionControl(props: TeamMissionControlProps) {
     if (open && activeTeamId && activeTeamId !== selectedTeamId) onSelectTeam(activeTeamId);
   }, [open, activeTeamId, selectedTeamId, onSelectTeam]);
   if (!open) return null;
-  return <TeamDialog key={activeTeamId} {...props} selectedTeamId={activeTeamId} />;
+  return <TeamPage key={activeTeamId} {...props} selectedTeamId={activeTeamId} />;
 }
 
-function TeamDialog({
-  open,
+function TeamPage({
+  frame,
   teams,
   selectedTeamId: activeTeamId,
   tools,
@@ -220,11 +222,11 @@ function TeamDialog({
   const mailBytes = utf8ByteLength(mailBody);
 
   return (
-    <GuideDialog
-      open={open}
-      wide
+    <StagePage
+      frame={frame}
+      view="team"
       title={t('sessions.teamMissionTitle')}
-      onClose={onClose}
+      onBack={onClose}
       footer={
         <>
           <Button
@@ -232,10 +234,7 @@ function TeamDialog({
             variant="ghost"
             icon={<Icon name="plus" size={13} />}
             data-team-open-create=""
-            onClick={() => {
-              onClose();
-              onOpenCreateTeam();
-            }}
+            onClick={onOpenCreateTeam}
           >
             {t('sessions.teamNewButton')}
           </Button>
@@ -253,7 +252,6 @@ function TeamDialog({
                 onClick={() => filter({ page: detail.page + 1 })}>{t('sessions.teamNext')}</Button>
             </div>
           )}
-          <Button onClick={onClose}>{t('common.dialog.close')}</Button>
         </>
       }
     >
@@ -266,10 +264,7 @@ function TeamDialog({
               variant="primary"
               size="sm"
               icon={<Icon name="plus" size={13} />}
-              onClick={() => {
-                onClose();
-                onOpenCreateTeam();
-              }}
+              onClick={onOpenCreateTeam}
             >
               {t('sessions.teamNewButton')}
             </Button>
@@ -716,6 +711,6 @@ function TeamDialog({
           </>
         )}
       </div>
-    </GuideDialog>
+    </StagePage>
   );
 }

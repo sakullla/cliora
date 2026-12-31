@@ -462,11 +462,20 @@ export async function installDesktopFeatureStubs(
       unregisterListener: () => {},
     };
     const teamCalls: string[] = [];
+    /** As `team::feature` in Rust: reading, pausing, stopping, skipping and disbanding stay possible. */
+    const refusedWhenOff = new Set([
+      'team_create', 'team_add_member', 'team_launch_member', 'team_bind_member_session', 'team_resume',
+      'team_create_tasks', 'team_update_task', 'team_claim_task', 'team_complete_task', 'team_approve_task_gate',
+      'team_retry_task', 'team_reassign_task', 'team_send_message',
+    ]);
     const workbenchEdits: WorkbenchEdit[][] = [];
     win.__featureStubState = { teams, compareGroups, sessionMeta, workbenchEdits, quotaAlerts, teamLaunchRequests, teamPermissionProfiles, teamCalls };
 
     const handleCommand = async (cmd: string, args: Record<string, unknown> = {}): Promise<{ handled: boolean; value?: unknown }> => {
       if (cmd.startsWith('team_')) teamCalls.push(cmd);
+      if (!agentTeamsEnabled && refusedWhenOff.has(cmd)) {
+        throw { code: 'native_error', message: 'Agent 团队功能已关闭，请先在设置中开启', action: '请重试' };
+      }
       switch (cmd) {
         case 'set_onboarding_completed': {
           onboardingCompleted = Boolean(args.completed);

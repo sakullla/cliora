@@ -66,7 +66,6 @@ const decides = {
   'src/components/CodeEditor.tsx': 'reads the module address out of a failed import',
 };
 const pending = {
-  'src/App.tsx': 'the failed profile switch of the command palette; T3 changes that file',
   'src/features/sessions/acp/askUserModel.ts': 'a pure model without a translator: the dock has no words for a failure without text yet',
 };
 const NAMES = '(?:error|err|e|value|reason|cause|failure|caught|loginFailure)';
@@ -79,6 +78,8 @@ const shown = [
   new RegExp(`\\b(${NAMES}) instanceof Error(?: && \\1\\.message)? \\? \\1\\.message`),
   // typeof x === 'string' ? x : other?.message
   new RegExp(`typeof (${NAMES}) === 'string' \\? \\1 : \\w+\\?\\.message`),
+  // setError(x as ApiError), which a banner then shows with .message
+  new RegExp(`\\bset\\w*Error\\([^;]{0,120}\\b${NAMES} as ApiError\\)`),
 ];
 export const showsRawMessage = (source) => shown.some((pattern) => pattern.test(source));
 
@@ -91,6 +92,8 @@ test('no component shows the raw message of an exception', () => {
     "err instanceof Error ? err.message : String(err)",
     "error instanceof Error && error.message ? error.message : t('x')",
     "typeof err === 'string' ? err : apiErr?.message ?? ''",
+    "catch (value) { setError(value as ApiError); }",
+    "setError(detail ? { code, message: detail } : value as ApiError)",
   ]) assert.equal(showsRawMessage(bad), true, bad);
   for (const good of ['errorMessage(error)', "failure instanceof Error ? errorMessage(failure) : t('x')", '<p>{issue.message}</p>']) assert.equal(showsRawMessage(good), false, good);
 

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFolder } from '@tauri-apps/plugin-dialog';
 import { FilterSelect } from '../../components/FilterSelect';
-import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, IconButton, Segmented } from '../../components/ui';
@@ -26,16 +25,23 @@ import {
 import { chooseReviewer, editTask, taskInput, type EditableTask } from './taskDraft';
 import { limitDraft, parseLimits, TeamLimitFields } from './TeamLimitFields';
 import { TeamTaskFields } from './TeamTaskFields';
+import type { StageFrame } from '../sessions/StageHeader';
+import { StagePage } from '../sessions/StagePage';
 import styles from './TeamLaunchDialog.module.css';
 import { errorMessage } from '../../lib/feedback';
 
 export type TeamLaunchDialogProps = {
+  /** A draft exists. It stays while another view is in front. */
   open: boolean;
+  shown: boolean;
+  frame: StageFrame;
+  onBack: () => void;
   tools: AdapterDescriptor[];
   defaultWorkspaceDir?: string | null;
   defaultProjectId?: string | null;
   preferredToolId?: string | null;
   onCreated: (detail: TeamDetail, autoLaunchMembers: boolean) => Promise<void> | void;
+  /** The draft is done with: created or given up. */
   onClose: () => void;
 };
 
@@ -44,7 +50,9 @@ export function TeamLaunchDialog(props: TeamLaunchDialogProps) {
 }
 
 function TeamLaunchForm({
-  open,
+  shown,
+  frame,
+  onBack,
   tools,
   defaultWorkspaceDir,
   defaultProjectId: initialProjectId,
@@ -221,13 +229,14 @@ function TeamLaunchForm({
   const cyclePreview = cycle && cycle.length > 13 ? [...cycle.slice(0, 12), '…', cycle[0]] : cycle;
 
   return (
-    <GuideDialog
-      open={open}
-      wide
-      closeDisabled={submitting}
+    <StagePage
+      frame={frame}
+      view="team-new"
+      hidden={!shown}
+      backDisabled={submitting}
       title={t('sessions.teamCreateTitle')}
       hint={t('sessions.teamCreateHint')}
-      onClose={onClose}
+      onBack={onBack}
       footer={
         <>
           <label className={styles.footerCheck}>
@@ -556,6 +565,6 @@ function TeamLaunchForm({
 
         {error && <p className={styles.error} role="alert">{error}</p>}
       </div>
-    </GuideDialog>
+    </StagePage>
   );
 }
