@@ -239,11 +239,96 @@ test('the tools page says first which configuration is used, that it is usable a
 
 for (const [state, options, words] of [
   ['spent', { used: 100 }, '额度已用完或已到期'],
-  ['auth', { reading: 'auth' }, '需要重新登录'],
+  ['auth', { reading: 'auth' }, '额度查询需要重新登录'],
 ] as const) test(`the tools page does not call a configuration usable when its quota says ${state}`, async ({ page }) => {
   await installQuotaMock(page, options);
   await page.goto('/');
   await go(page, '工具');
   await expect(page.locator('[data-tools-current]')).toHaveAttribute('data-tools-current', state);
   await expect(page.locator('[data-tools-current]')).toContainText(words);
+});
+
+const currentLine = (page: Page) => page.locator('[data-tools-current]');
+for (const [state, options, words, fix] of [
+  ['missing', { trouble: ['missing'] }, 'CLI 未安装或无法运行', '查看诊断'],
+  ['dependency', { trouble: ['dependency'] }, '缺少可用的依赖', '查看诊断'],
+  ['recovery', { trouble: ['recovery'] }, '有配置写入没有完成', '查看诊断'],
+  ['context', { trouble: ['context'], account: 'signed_in' }, '无法进入绑定账号的目录', '查看诊断'],
+  ['rebind', { trouble: ['rebind', 'context'] }, '凭据需要重新绑定', '修改配置'],
+  ['account', { account: 'expired' }, '绑定的账号需要重新登录', '查看账号'],
+  ['account', { account: 'error' }, '绑定的账号需要重新登录', '查看账号'],
+  ['recovery', { trouble: ['dependency', 'recovery'], account: 'expired', used: 100 }, '有配置写入没有完成，另有 3 项', '查看诊断'],
+] as const) test(`the configuration in use is not called usable: ${words} (${JSON.stringify(options)})`, async ({ page }) => {
+  await installQuotaMock(page, options as never);
+  await page.goto('/');
+  await go(page, '工具');
+  const line = currentLine(page);
+  await expect(line).toHaveAttribute('data-tools-current', state);
+  await expect(line).toContainText(words);
+  await expect(line.getByText('可用', { exact: true })).toHaveCount(0);
+  await expect(line.locator('[data-current-fix]')).toHaveText(fix);
+  // A banner about the same problem stands above it and covers nothing.
+  const covered = await line.evaluate(node => { const top = node.getBoundingClientRect().top; const above = node.previousElementSibling?.getBoundingClientRect(); return !!above?.height && above.bottom > top; });
+  expect(covered).toBe(false);
+  // The button above cannot say that all is well at the same time.
+  await expect(page.locator('[data-tool-diagnostics]')).toHaveAttribute('data-issue', 'true');
+});
+
+test('another expired account and a version that cannot be written leave the configuration usable', async ({ page }) => {
+  await installQuotaMock(page, { account: 'signed_in', trouble: ['readonly'] });
+  await page.goto('/');
+  await go(page, '工具');
+  await expect(currentLine(page)).toHaveAttribute('data-tools-current', 'usable');
+  await expect(currentLine(page).locator('[data-tone="ok"]')).toHaveAttribute('title', /绑定的账号已登录。[\s\S]*额度没有用完/);
+  await expect(page.locator('#tools-apply-blocked')).toBeVisible();
+  await expect(page.locator('[data-tool-diagnostics]')).not.toHaveAttribute('data-issue', 'true');
+});
+
+test('an account that cannot be read is not confirmed, and is never called usable on the way', async ({ page }) => {
+  await installQuotaMock(page, { account: 'signed_in' });
+  await page.addInitScript(() => {
+    const host = window as any;
+    host.__quota.broken.push('list_accounts');
+    host.__seen = [];
+    new MutationObserver(() => { const value = document.querySelector('[data-tools-current]')?.getAttribute('data-tools-current'); if (value && host.__seen.at(-1) !== value) host.__seen.push(value); })
+      .observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-tools-current'] });
+  });
+  await page.goto('/');
+  await go(page, '工具');
+  await expect(currentLine(page)).toContainText('尚未确认');
+  await expect(currentLine(page).locator('[title*="没能读取"]')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__seen)).toEqual(['unconfirmed']);
+  await page.evaluate(() => { (window as any).__quota.broken = []; window.dispatchEvent(new Event('focus')); });
+  await expect(currentLine(page)).toHaveAttribute('data-tools-current', 'usable');
+  expect(await page.evaluate(() => (window as any).__seen)).toEqual(['unconfirmed', 'usable']);
+});
+
+test('the way to settle a problem opens the diagnostics, the account or the quota', async ({ page }) => {
+  await installQuotaMock(page, { trouble: ['dependency'] });
+  await page.goto('/');
+  await go(page, '工具');
+  await currentLine(page).locator('[data-current-fix]').click();
+  await expect(page.locator('[data-diagnostics]')).toBeVisible();
+  await page.locator('[data-diagnostics-back]').click();
+  await expect(currentLine(page).locator('[data-current-fix]')).toBeFocused();
+});
+test('an expired account leads to the accounts of the CLI', async ({ page }) => {
+  await installQuotaMock(page, { account: 'expired' });
+  await page.goto('/');
+  await go(page, '工具');
+  await currentLine(page).locator('[data-current-fix]').click();
+  await expect(page.locator('[data-tools-page]').getByRole('tab', { name: '账号' })).toHaveAttribute('aria-selected', 'true');
+});
+
+for (const locale of ['zh', 'en'] as const) for (const reading of ['error', 'expired'] as const) test(`an old reading is shown with its time at 720 (${reading}, ${locale})`, async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 780 });
+  await installQuotaMock(page, { reading, locale, account: 'expired', trouble: ['dependency'] });
+  await page.goto('/');
+  await go(page, locale === 'en' ? 'Tools' : '工具');
+  const left = currentLine(page).locator('[data-current-left]');
+  await expect(left).toHaveText(locale === 'en' ? /15%.* · last reading .*\d+:\d\d/i : /剩余 15% · 上次读数 .*\d+:\d\d/);
+  // Whole, inside the line, and without a wider page.
+  const fits = await currentLine(page).evaluate(node => { const line = node.getBoundingClientRect(); return [...node.children].every(item => { const box = item.getBoundingClientRect(); return box.right <= line.right + 1 && item.scrollWidth <= item.clientWidth + 1; }); });
+  expect(fits).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });

@@ -227,7 +227,7 @@ export function useUsageQuota(active: boolean) {
       setPending(new Set(commands.current));
     }
   };
-  return { queries, cache, presets, samples, error, reload, ensureProfile, expects, active, request, pending, commandErrors };
+  return { ready, queries, cache, presets, samples, error, reload, ensureProfile, expects, active, request, pending, commandErrors };
 }
 type QuotaState = ReturnType<typeof useUsageQuota>;
 /** The queries shown with one configuration; a built-in one follows the saved version of it. */

@@ -52,6 +52,8 @@ export function LocalRecovery({ run }: { run: DoctorRun }) {
       result = left.length ? { kind: 'left', count: left.length } : { kind: 'restored' };
     } catch (reason) { result = { kind: 'error', detail: errorMessage(reason) }; }
     if (live.current) setOutcome(result);
+    // What the CLIs answered before is about files that may be different now.
+    run.expire();
     // Also after a failure: part of the writes may be restored.
     await look();
     working.current = false;

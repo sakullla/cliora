@@ -384,6 +384,14 @@ export type DoctorReport = {
   scopeToolId?: string | null;
   summary: DoctorSummary;
   items: DoctorCheckItem[];
+  /** Per CLI, read in the account context it uses. Absent for one whose installation could not be probed. */
+  toolFiles: DoctorToolFiles[];
+};
+export type DoctorToolFiles = {
+  toolId: string;
+  /** Without the files that hold credentials. */
+  nativeFiles: { role: string; path: string }[];
+  appliedFileState: 'unchecked' | 'unchanged' | 'changed' | 'unknown';
 };
 export type ToolCapabilityTags = {
   acp: boolean;

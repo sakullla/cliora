@@ -26,6 +26,10 @@ export type QuotaMockOptions = {
   /** Saved configurations exist, but none was applied: the CLI uses its own login. */
   unapplied?: boolean;
   dailyBudget?: number;
+  /** The first configuration signs in with this account; the state of another one is always `expired`. */
+  account?: string;
+  /** What the CLI itself has wrong. */
+  trouble?: Array<'missing' | 'dependency' | 'recovery' | 'context' | 'rebind' | 'readonly'>;
   /** The quota of a configuration cannot be looked up. */
   lookupFails?: boolean;
 };
@@ -59,6 +63,10 @@ export async function installQuotaMock(page: Page, options: QuotaMockOptions = {
     }));
     const profile = (id: string, name: string) => ({ id, tool: 'codex', name, version: 1, revision: `r-${id}`, inheritCommon: true, files: {}, suppressed: {}, connection: null, nativeCredentials: {}, authentication: null });
     const profiles = [profile('p1', init.locale === 'en' ? 'Main plan' : '主力订阅'), profile('p2', init.locale === 'en' ? 'Backup gateway' : '备用网关')];
+    const trouble = init.trouble ?? [];
+    if (init.account) Object.assign(profiles[0], { authentication: { kind: 'oauth', accountId: 'a1' } });
+    if (trouble.includes('rebind')) Object.assign(profiles[0], { authentication: { kind: 'rebind_required' } });
+    const accountOf = (id: string, state: string) => ({ id, toolId: 'codex', provider: 'fixture', label: id, version: 1, state, identity: null, context: null, retiredContexts: [], pendingLogin: null, checkedAt: null, detail: null });
     const query = (id: string, profileId: string, label: string) => ({
       id, version: 1, generation: 1, credentials: [],
       config: { schemaVersion: 1, label, site: 'https://quota.example', identity: { profileId, accountId: null, contextId: null, subject: 'plan', subjectId: null },
@@ -117,11 +125,13 @@ export async function installQuotaMock(page: Page, options: QuotaMockOptions = {
         for (const [id, item] of listeners) if (item.event === event) callbacks.get(item.handler)?.({ event, id, payload });
       },
     };
-    const workspace = (tool: string, key: string) => ({
-      effectiveContextId: null, nativeContextError: null, appliedFileState: 'unchanged',
-      probe: { tool, selectedPath: `/bin/${tool}`, installations: [{ path: `/bin/${tool}`, version: '1.0.0', status: 'available', source: 'path', detail: null }], nativeFiles: [],
-        nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: [], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '', installCommand: null, upgradeCommand: null, nativeInstallCommand: null },
-      profiles: tool === 'codex' ? profiles : [], profileModelSummaries: {}, common: null, snapshots: [], recoveryNeeded: [], customPath: null,
+    // The short read names no file, compares nothing and does not look for unfinished writes.
+    const workspace = (tool: string, key: string, summary: boolean) => ({
+      effectiveContextId: null, nativeContextError: trouble.includes('context') ? '账号上下文已丢失，请重新绑定' : null,
+      appliedFileState: summary || !applied[key] ? 'unchecked' : trouble.includes('context') ? 'unknown' : 'unchanged',
+      probe: { tool, selectedPath: `/bin/${tool}`, installations: [{ path: `/bin/${tool}`, version: '1.0.0', status: trouble.includes('missing') ? 'probe_failed' : 'available', source: 'path', detail: null }], nativeFiles: [],
+        nativeWrites: { state: trouble.includes('readonly') ? 'unsupported' : 'supported', reason: '' }, interfaceFormats: [], providerPresets: [], dependencies: trouble.includes('dependency') ? [{ name: 'Git Bash', status: 'missing', detail: '', helpUrl: '' }] : [], installUrl: '', upgradeHint: '', installCommand: null, upgradeCommand: null, nativeInstallCommand: null },
+      profiles: tool === 'codex' ? profiles : [], profileModelSummaries: {}, common: null, snapshots: [], recoveryNeeded: trouble.includes('recovery') && !summary ? ['tx-1'] : [], customPath: null,
       binding: tool === 'codex' && applied[key] ? { scopeKey: key, tool, profileId: applied[key], profileVersion: 1, managed: {}, appliedProfileAvailable: true,
         appliedSummary: { authentication: profiles.find(item => item.id === applied[key])?.authentication ?? { kind: 'native' }, providerId: null, baseUrl: null, model: null, contextId: null, profileVersion: 1, profileRevision: profiles.find(item => item.id === applied[key])?.revision ?? '' } } : null,
     });
@@ -139,7 +149,8 @@ export async function installQuotaMock(page: Page, options: QuotaMockOptions = {
       list_remote_targets: () => init.remote ? [{ id: 'h1', name: 'build-host', host: '198.51.100.7', port: 22, user: 'dev', authMethod: 'key', identityFile: null, sshConfig: null, defaultPath: '/srv', enabled: true, createdAt: 1, updatedAt: 1 }] : [],
       list_remote_projects: () => init.remote ? [{ id: 'rp', targetId: 'h1', name: 'remote-app', path: '/srv/app', preferredTool: null, createdAt: 1, updatedAt: 1 }] : [],
       list_workbench_sessions: () => [{ id: 's1', toolId: 'codex', projectId: init.remote ? 'remote:rp' : 'proj', directory: init.remote ? '/srv/app' : init.directory ?? directory, mode: 'normal', running: true, exitCode: null, startedAt: 1, ...(init.remote ? { targetId: 'h1', hostLabel: 'build-host' } : {}) }],
-      get_registered_tool_workspace: (args) => workspace(String(args.toolId), scopeKey(args)),
+      get_registered_tool_workspace: (args) => workspace(String(args.toolId), scopeKey(args), !!args.summary),
+      list_accounts: () => init.account ? [accountOf('a1', init.account), accountOf('a2', 'expired')] : [],
       get_registered_tool_context: () => ({ effectiveContextId: null, nativeContextError: null }),
       apply_registered_native_profile: (args) => {
         if (mock.applyError) throw mock.applyError;

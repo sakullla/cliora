@@ -185,6 +185,26 @@ pub fn list(db: &Database) -> Result<Vec<AuthAccount>, String> {
         .collect()
 }
 
+fn state_after_cancel(pending: &PendingLogin) -> AccountState {
+    if pending.operation == "logout" {
+        AccountState::Unknown
+    } else {
+        pending.previous_state.clone()
+    }
+}
+
+/// The same states as `list`, for diagnostics that must not write: a login that ran out is shown
+/// as cancelled, and the record itself waits for the next `list`.
+pub fn list_read_only(db: &Database) -> Result<Vec<AuthAccount>, String> {
+    let mut accounts = store::list(db)?;
+    for account in &mut accounts {
+        if let Some(pending) = account.pending_login.take_if(|pending| now() >= pending.expires_at) {
+            account.state = state_after_cancel(&pending);
+        }
+    }
+    Ok(accounts)
+}
+
 fn admit(db: &Database) -> Result<(), String> {
     if list(db)?
         .iter()
@@ -403,11 +423,7 @@ pub fn cancel(
     if pending.id != attempt {
         return Err("取消标识已过期，请重新读取账号".into());
     }
-    account.state = if pending.operation == "logout" {
-        AccountState::Unknown
-    } else {
-        pending.previous_state
-    };
+    account.state = state_after_cancel(&pending);
     account.detail = Some(
         if pending.operation == "logout" {
             "已停止等待原生退出。原生退出可能已生效，请检查状态；如打开了原生终端，请自行关闭。"

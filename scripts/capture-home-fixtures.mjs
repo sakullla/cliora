@@ -62,10 +62,10 @@ export function installHomeFixtures({ data, theme = 'light', yolo = false, fail 
     set_language: () => answers.get_bootstrap(),
     list_cli_adapters: () => ({ registered: tools.map((id) => ({ id, name: known[id][0], interfaceFormats: [], yoloAvailable: id !== 'pi', resumeLatestAvailable: true, launchForm: 'terminal', launch: supported, nativeConfig: supported, resume: { state: 'available', reason: '' }, history: { state: 'available', reason: '' }, resources: supported, projectModelOverride: false })), managedIds: tools, preservedUnknown: [] }),
     get_launch_settings: () => ({ selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], worktreeLaunch: 'direct', cliMode: yolo ? 'yolo' : 'normal', projectMode: yolo ? 'yolo' : 'normal' }),
-    get_registered_tool_workspace: ({ toolId }) => {
+    get_registered_tool_workspace: ({ toolId, summary }) => {
       const path = known[toolId][1] ? `/opt/homebrew/bin/${toolId}` : null;
       const own = profiles[toolId] ?? [];
-      return { probe: { tool: toolId, latestVersionSupported: true, selectedPath: path, installations: path ? [{ path, version: known[toolId][1], status: 'available', source: 'npm', detail: null }] : [], nativeFiles: [], nativeWrites: supported, interfaceFormats: [], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '' }, profiles: own, binding: own.length ? { scopeKey: 'global', tool: toolId, profileId: own[0].id, profileVersion: 1, managed: {} } : null, snapshots: [], recoveryNeeded: [], common: null, customPath: null, profileModelSummaries: {} };
+      return { probe: { tool: toolId, latestVersionSupported: true, selectedPath: path, installations: path ? [{ path, version: known[toolId][1], status: 'available', source: 'npm', detail: null }] : [], nativeFiles: [], nativeWrites: supported, interfaceFormats: [], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '' }, profiles: own, binding: own.length ? { scopeKey: 'global', tool: toolId, profileId: own[0].id, profileVersion: 1, managed: {}, appliedProfileAvailable: true, appliedSummary: { authentication: { kind: 'native' }, providerId: null, baseUrl: null, model: own[0].connection.model, contextId: null, profileVersion: 1, profileRevision: own[0].revision } } : null, appliedFileState: summary || !own.length ? 'unchecked' : 'unchanged', snapshots: [], recoveryNeeded: [], common: null, customPath: null, profileModelSummaries: {} };
     },
     list_projects: () => data.projects,
     list_business_workspaces: () => data.workspaces,

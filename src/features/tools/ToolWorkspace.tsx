@@ -32,7 +32,7 @@ import { useQuotaFeed } from './useQuotaFeed';
 import { InstallPanel } from './InstallPanel';
 import { placeProfiles, type ProfilePlacement } from './profilePlacement';
 import { quotaSummary, usageLevel } from './usageDisplay';
-import { toolNeedsAttention } from './toolStatusModel';
+import { boundAccount, currentUsability, toolNeedsAttention } from './currentUsability';
 import { effectiveProfile, profileQueries as effectiveQueries } from '../sessions/effectiveProfile';
 import { useRowAnchor } from './useRowAnchor';
 import { usePublishCliUpdate } from './cliUpdate';
@@ -1153,16 +1153,35 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const own = workspace && { binding: workspace.binding, profiles: workspace.profiles };
   const effective = isRemote || !own ? null : effectiveProfile({ toolId, directory: scope === 'project' ? projectPath : null, projects, choices: null, own: scope === 'project' ? own : null, global: scope === 'global' ? own : null });
   const left = effective && quotaSummary(effectiveQueries(effective, toolId, quota.queries.filter(query => query.config.enabled)), quota.cache, Date.now(), lowPct);
-  const leftText = left?.lead ? <span className={styles.currentLeft} data-tone={left.tone} data-current-left="" title={[left.value, left.note].filter(Boolean).join(' · ')}>{left.value}</span> : null;
-  const unusable = workspace?.probe.installations.find(item => item.path === workspace.probe.selectedPath)?.status !== 'available' ? 'missing'
-    : live.profile?.authentication?.kind === 'rebind_required' ? 'rebind'
-      : left?.lead?.state === 'auth' ? 'auth'
-        : left?.lead?.tightest && ['over', 'spent', 'expired'].includes(usageLevel(left.lead.tightest, Date.now(), lowPct)) ? 'spent' : null;
-  const currentLine = workspace && workspace.profiles.length > 0 && !stripAbove && live.profile && <p className={styles.currentLine} data-tools-current={liveState === 'applied' ? unusable ?? 'usable' : liveState}>
+  const leftText = left?.lead ? <span className={styles.currentLeft} data-tone={left.tone} data-current-left="" title={[left.value, left.note].filter(Boolean).join(' · ')}>{[left.value, left.lastReading].filter(Boolean).join(' · ')}</span> : null;
+  const account = boundAccount(effective?.state === 'known' ? effective.accountId : null, accounts);
+  const usability = !workspace || isRemote ? null : currentUsability({
+    tool: workspace, account, rebind: live.profile?.authentication?.kind === 'rebind_required', quotaReading: !quota.ready,
+    quotaAuth: !!left?.readings.some(item => item.state === 'auth'),
+    quotaSpent: !!left?.lead?.tightest && ['over', 'spent', 'expired'].includes(usageLevel(left.lead.tightest, Date.now(), lowPct)),
+  });
+  const problem = usability?.state === 'problem' ? usability.problem : null;
+  const diagnosticsPath = scope === 'project' && projectPath ? projectPath : null;
+  // Where this one is settled: the page of the account, the configuration or the quota, otherwise the diagnostics.
+  const settle = (): { label: string; run: (opener: HTMLElement) => void } | null => {
+    if (problem === 'account' || usability?.state === 'unconfirmed' && ['failed', 'gone', 'pending', 'unknown'].includes(usability.reason)) return supported.accounts ? { label: t('tools.current.openAccount'), run: () => void switchResource('accounts') } : null;
+    if (problem === 'rebind' && live.profile) { const profile = live.profile; return { label: t('tools.workspace.editConfig'), run: () => void openFrame('profile', profile) }; }
+    if (problem === 'auth' || problem === 'spent') return onOpenQuotaPlace ? { label: t('tools.current.openQuota'), run: () => onOpenQuotaPlace('quota', { toolId }) } : null;
+    return problem && onOpenDiagnostics ? { label: t('tools.current.openDoctor'), run: opener => onOpenDiagnostics(opener, toolId, diagnosticsPath) } : null;
+  };
+  const quotaChecked = !left?.lead ? 'none' : left.lead.tightest && ['ok', 'partial'].includes(left.lead.state) ? 'read' : 'unread';
+  const current = problem ? { id: problem, tone: 'warning', text: usability?.state === 'problem' && usability.more ? t('tools.current.more', { problem: t(`tools.current.${problem}`), count: usability.more }) : t(`tools.current.${problem}`), hint: undefined }
+    : liveState !== 'applied' ? { id: liveState, tone: 'warning', text: liveText.label, hint: liveText.title }
+      : usability?.state === 'unconfirmed' ? { id: 'unconfirmed', tone: 'unknown', text: t('tools.current.unconfirmed'), hint: t(`tools.current.unconfirmedHint.${usability.reason}`) }
+        : { id: 'usable', tone: 'ok', text: t('tools.current.usable'), hint: [t('tools.current.usableHint'), t(`tools.current.accountHint.${account === 'none' ? 'none' : 'signedIn'}`), t(`tools.current.quotaHint.${quotaChecked}`)].join('\n') };
+  const fix = problem || liveState === 'applied' ? settle() : null;
+  // The strip says what is wrong with the files; anything else that stops the use still gets its line.
+  const currentLine = workspace && workspace.profiles.length > 0 && live.profile && (!stripAbove || problem) && <p className={styles.currentLine} data-tools-current={current.id}>
     <span>{t('tools.current.label')}</span>
     <strong title={live.profile.name}>{live.profile.name}</strong>
-    <span className={styles.currentState} data-tone={liveState === 'applied' && !unusable ? 'ok' : 'warning'} title={liveState === 'applied' && !unusable ? t('tools.current.usableHint') : undefined}>{liveState !== 'applied' ? liveText.label : t(`tools.current.${unusable ?? 'usable'}`)}</span>
-    {leftText ?? <span>{t('tools.current.noQuota')}</span>}
+    <span className={styles.currentState} data-tone={current.tone} title={current.hint}>{current.text}</span>
+    {fix && <Button size="sm" variant="ghost" className={styles.currentFix} data-current-fix="" onClick={event => fix.run(event.currentTarget)}>{fix.label}</Button>}
+    {!stripAbove && (leftText ?? <span>{t('tools.current.noQuota')}</span>)}
   </p>;
   const liveStrip = <div className={styles.liveStrip} data-tools-live data-live-state={liveState} data-live-tone={liveTone} data-live-profile={live.profile?.id ?? ''} title={liveText.title}>
     <span className={styles.liveDot} aria-hidden="true" />
@@ -1223,9 +1242,9 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const manage = onManageTools && <IconButton size="sm" icon={<Icon name="sliders" size={15} />} aria-label={t('tools.list.manage')} title={t('tools.list.manage')} onClick={onManageTools} />;
   // Picking routes through the app's open sequence, so the unsaved-changes prompt stays the single confirmation.
   const pick = (id: string) => { if (id !== toolId) onPickTool?.(id, null); };
-  const attention = workspace?.probe.tool === toolId && toolNeedsAttention(workspace);
+  const attention = workspace?.probe.tool === toolId && (toolNeedsAttention(workspace) || problem === 'account' || problem === 'rebind');
   const diagnose = onOpenDiagnostics && nativeAvailable && <Button size="sm" variant="ghost" className={styles.diagnose} icon={<Icon name={attention ? 'alert' : 'info'} size={15} />} data-tool-diagnostics="" data-issue={attention || undefined}
-    aria-label={t(attention ? 'tools.doctor.openAttention' : 'tools.doctor.open')} title={t(attention ? 'tools.doctor.openAttention' : 'tools.doctor.openHint')} onClick={event => onOpenDiagnostics(event.currentTarget, toolId, scope === 'project' && projectPath ? projectPath : null)}><span>{t('tools.doctor.open')}</span></Button>;
+    aria-label={t(attention ? 'tools.doctor.openAttention' : 'tools.doctor.open')} title={t(attention ? 'tools.doctor.openAttention' : 'tools.doctor.openHint')} onClick={event => onOpenDiagnostics(event.currentTarget, toolId, diagnosticsPath)}><span>{t('tools.doctor.open')}</span></Button>;
   const installRows = workspace && <InstallPanel openRequest={installOpenRequest} toolName={descriptor.name} collapsed={resource !== 'config'} progress={progress} running={!!maintenance?.running} broken={!!workspace.nativeContextError || workspace.recoveryNeeded.length > 0} onStatus={status => { if (!workspace.probe.tool || workspace.probe.tool === toolId) list.report(toolId, status); }} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy || !!applying || installing} busyReason={installing ? t(updatingHere ? 'tools.workspace.updateBlocksInstallSelf' : 'tools.workspace.updateBlocksInstall', { headline }) : ''} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} />;
   return <RemoteReadVisibility.Provider value={active}><section ref={page} className={styles.workspace} aria-label={t('common.nav.connections')} data-host-target={remoteTargetId} data-tools-page data-list={listShown || undefined}>
     <RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void reload(toolId, scope, projectPath, true)} />

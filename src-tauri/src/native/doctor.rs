@@ -113,6 +113,24 @@ pub struct DoctorSummary {
     pub errors: usize,
 }
 
+/// One native file of a CLI by role and path. Files that hold credentials are never listed.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorNativeFile {
+    pub role: String,
+    pub path: String,
+}
+
+/// What the check of one CLI read in the account context it really uses.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorToolFiles {
+    pub tool_id: String,
+    pub native_files: Vec<DoctorNativeFile>,
+    /// `unknown` when the account context could not be entered: nothing was compared then.
+    pub applied_file_state: apply::AppliedFileState,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoctorReport {
@@ -121,6 +139,8 @@ pub struct DoctorReport {
     pub scope_tool_id: Option<String>,
     pub summary: DoctorSummary,
     pub items: Vec<DoctorCheckItem>,
+    /// Absent for a CLI whose installation could not be probed.
+    pub tool_files: Vec<DoctorToolFiles>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -306,6 +326,7 @@ fn check_environment_with_env(
         ("bun", "Bun", false),
     ];
     let mut found = Vec::new();
+    let mut downloads: Vec<DoctorFixAction> = Vec::new();
     let mut missing_important = Vec::new();
     let mut missing_optional = Vec::new();
     for (bin, label, important) in toolchain {
@@ -313,6 +334,16 @@ fn check_environment_with_env(
             found.push(label);
         } else if important {
             missing_important.push(label);
+            // npm comes with Node.js, so both lead to one page.
+            let (name, url) = if bin == "git" {
+                ("Git 官网", "https://git-scm.com")
+            } else {
+                ("Node.js 官网", "https://nodejs.org")
+            };
+            let link = DoctorFixAction::open_url(name, url, None);
+            if !downloads.contains(&link) {
+                downloads.push(link);
+            }
         } else {
             missing_optional.push(label);
         }
@@ -353,7 +384,7 @@ fn check_environment_with_env(
         tool_name: None,
         title: "基础工具链（Node / npm / Git / SSH / Bun）".into(),
         detail,
-        actions: Vec::new(),
+        actions: downloads,
     });
 
     // 3. Proxy variables check (never reveal proxy credentials)
@@ -472,7 +503,7 @@ fn check_tool(
     ctx: &ToolCheckContext<'_>,
     adapter: &'static dyn CliAdapter,
     custom_path: Option<&Path>,
-) -> Vec<DoctorCheckItem> {
+) -> (Vec<DoctorCheckItem>, Option<DoctorToolFiles>) {
     let db = ctx.db;
     let registry = ctx.registry;
     let home = ctx.home;
@@ -488,17 +519,23 @@ fn check_tool(
         Scope::Global
     };
 
+    // The files of the account this CLI is bound to, as on the tools page. The guard ends with this
+    // CLI. Without that context only the installation is probed: the default directory belongs to
+    // someone else, and comparing it would report a change nobody made.
+    let (_context, context_error) =
+        match accounts::selection::enter_bound(db, home, tool_id, scope, project) {
+            Ok(context) => (Some(context), None),
+            Err(error) => (None, Some(error)),
+        };
+    let context_id = accounts::selection::current(tool_id).map(|context| context.id);
+
     // --- 1. Installation & version compatibility ---
-    let probe = native_adapter::probe_registered_cached(
-        registry,
-        tool_id,
-        custom_path,
-        home,
-        project,
-        scope,
-        false,
-    );
-    let probe = match probe {
+    let probe = if context_error.is_some() {
+        native_adapter::probe_registered_summary_cached
+    } else {
+        native_adapter::probe_registered_cached
+    }(registry, tool_id, custom_path, home, project, scope, false);
+    let mut probe = match probe {
         Ok(probe) => probe,
         Err(error) => {
             items.push(DoctorCheckItem {
@@ -511,9 +548,12 @@ fn check_tool(
                 detail: error,
                 actions: vec![DoctorFixAction::open("open_install", "打开安装面板", Some(tool_id))],
             });
-            return items;
+            return (items, None);
         }
     };
+    if context_error.is_some() {
+        probe.native_files.clear();
+    }
 
     let selected = probe
         .installations
@@ -628,7 +668,27 @@ fn check_tool(
     let binding = apply::scope_key(scope, project)
         .ok()
         .and_then(|key| apply::get_registered_binding(db, tool_id, &key).ok().flatten());
-    let file_state = apply::applied_file_state(adapter, binding.as_ref(), &probe.native_files);
+    let file_state = if context_error.is_some() {
+        apply::AppliedFileState::Unknown
+    } else {
+        apply::applied_file_state(adapter, binding.as_ref(), &probe.native_files)
+    };
+    if let Some(error) = &context_error {
+        let mut actions = vec![DoctorFixAction::open("open_config", "打开配置页", Some(tool_id))];
+        if adapter.descriptor().management.accounts {
+            actions.push(DoctorFixAction::open("open_accounts", "打开账号管理", Some(tool_id)));
+        }
+        items.push(DoctorCheckItem {
+            id: format!("config-context:{tool_id}"),
+            category: DoctorCategory::Configuration,
+            severity: DoctorSeverity::Error,
+            tool_id: Some(tool_id.into()),
+            tool_name: Some(tool_name.into()),
+            title: format!("{tool_name} 无法确认正在使用的配置目录"),
+            detail: format!("{error}。没有检查配置文件，也没有用默认目录代替。"),
+            actions,
+        });
+    }
     if file_state == apply::AppliedFileState::Changed {
         items.push(DoctorCheckItem {
             id: format!("config-conflict:{tool_id}"),
@@ -850,7 +910,12 @@ fn check_tool(
     // Read-only native login observation (never adopts or copies credentials).
     let descriptor = adapter.descriptor();
     if descriptor.login.is_some() || descriptor.management.accounts {
-        if let Ok(snapshot) = accounts::discovery::discover(db, home, tool_id) {
+        // The CLI's own login lives in its default directory, whatever account is bound.
+        let snapshot = {
+            let _default = accounts::selection::enter(None);
+            accounts::discovery::discover(db, home, tool_id)
+        };
+        if let Ok(snapshot) = snapshot {
             let native_expired = snapshot
                 .logins
                 .iter()
@@ -896,7 +961,7 @@ fn check_tool(
     // --- 5. Enabled stdio MCP executable existence ---
     if descriptor.management.mcp {
         let mcp_request = McpTargetRequest {
-            context_id: None,
+            context_id,
             tool_id: tool_id.to_owned(),
             scope,
             project_path: project.map(|p| p.display().to_string()),
@@ -964,7 +1029,17 @@ fn check_tool(
         }
     }
 
-    items
+    let files = DoctorToolFiles {
+        tool_id: tool_id.into(),
+        native_files: probe
+            .native_files
+            .iter()
+            .filter(|file| !file.sensitive)
+            .map(|file| DoctorNativeFile { role: file.role.into(), path: file.path.clone() })
+            .collect(),
+        applied_file_state: file_state,
+    };
+    (items, Some(files))
 }
 
 /// Runs read-only cross-CLI or single-CLI environment diagnostics.
@@ -1028,7 +1103,7 @@ pub(crate) fn run_doctor_with_env(
     };
 
     let choices = load_installation_choices(db);
-    let all_accounts = accounts::list(db).unwrap_or_default();
+    let all_accounts = accounts::list_read_only(db).unwrap_or_default();
 
     let ctx = ToolCheckContext {
         db,
@@ -1041,12 +1116,16 @@ pub(crate) fn run_doctor_with_env(
 
     let reports = probe_in_order(&target_ids, |id| {
         let Some(adapter) = registry.get(id) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let custom_path = choices.get(id).map(PathBuf::as_path);
         check_tool(&ctx, adapter, custom_path)
     });
-    items.extend(reports.into_iter().flatten());
+    let mut tool_files = Vec::new();
+    for (found, files) in reports {
+        items.extend(found);
+        tool_files.extend(files);
+    }
 
     let mut summary = DoctorSummary {
         total: items.len(),
@@ -1069,6 +1148,7 @@ pub(crate) fn run_doctor_with_env(
         scope_tool_id: tool_id.map(str::to_owned),
         summary,
         items,
+        tool_files,
     })
 }
 
@@ -1416,5 +1496,217 @@ mod tests {
             "expected project conflict via symlink path, got: {:?}",
             report.items.iter().map(|i| &i.id).collect::<Vec<_>>()
         );
+    }
+
+    /// One signed-in account per CLI, in a directory of its own, whose applied configuration set `model`.
+    fn bind_account(db: &Database, base: &Path, tool: &str, managed: &str) -> accounts::NativeContext {
+        let root = base.join(format!("account-{tool}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let context =
+            accounts::context::context_at(root, tool, format!("context-{tool}")).unwrap();
+        std::fs::create_dir_all(&context.config_root).unwrap();
+        let account = serde_json::json!({
+            "id": format!("account-{tool}"), "toolId": tool, "provider": "test", "label": "Work", "version": 1,
+            "state": "signed_in", "identity": null, "context": context, "retiredContexts": [],
+            "pendingLogin": null, "checkedAt": null, "detail": null
+        });
+        let profile: crate::native::profile::RegisteredProfile = serde_json::from_value(serde_json::json!({
+            "id": format!("profile-{tool}"), "tool": tool, "name": "Work", "version": 1, "revision": "r1",
+            "inheritCommon": false, "files": {}, "connection": null, "nativeCredentials": {},
+            "authentication": { "kind": "oauth", "accountId": format!("account-{tool}") }
+        }))
+        .unwrap();
+        let snapshot = apply::AppliedProfileSnapshot {
+            source_profile: profile.clone(),
+            runtime_profile: profile,
+            model_summary: None,
+        };
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO auth_accounts(id,tool,version,data) VALUES(?1,?2,1,?3)",
+                [format!("account-{tool}"), tool.to_owned(), account.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO applied_bindings(scope_key,tool,profile_id,profile_version,managed,context_id,applied_profile) VALUES('global',?1,?2,1,?3,?4,?5)",
+                [tool.to_owned(), format!("profile-{tool}"), managed.to_owned(), context.id.clone(), serde_json::to_string(&snapshot).unwrap()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        context
+    }
+
+    fn doctor(db: &Database, home: &Path, registry: &Registry, tool: Option<&str>) -> DoctorReport {
+        run_doctor_with_env(db, registry, home, tool, None, &[home.to_path_buf()], &|_| None).unwrap()
+    }
+
+    fn has(report: &DoctorReport, id: &str) -> bool {
+        report.items.iter().any(|item| item.id == id)
+    }
+
+    const CODEX_MODEL: &str = r#"{"settings":{"/model":"gpt-account"}}"#;
+
+    #[test]
+    fn an_account_directory_is_checked_instead_of_the_default_one() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("codex", "0.118.0");
+        let context = bind_account(&db, home, "codex", CODEX_MODEL);
+        let default = home.join(".codex");
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::write(default.join("config.toml"), "model = \"someone-else\"\n").unwrap();
+        let own = context.config_root.join("config.toml");
+        std::fs::write(&own, "model = \"gpt-account\"\n").unwrap();
+
+        let report = doctor(&db, home, &registry, Some("codex"));
+        assert!(!has(&report, "config-conflict:codex"), "{:?}", report.items);
+        assert!(has(&report, "config-ok:codex"));
+        let files = &report.tool_files[0];
+        assert_eq!(files.applied_file_state, apply::AppliedFileState::Unchanged);
+        assert!(files.native_files.iter().any(|file| Path::new(&file.path) == own), "{files:?}");
+        assert!(files.native_files.iter().all(|file| !Path::new(&file.path).starts_with(&default)));
+
+        // Its MCP servers are those of the account as well.
+        std::fs::write(&own, "model = \"gpt-account\"\n[mcp_servers.x]\ncommand = \"nowhere-xyz\"\n").unwrap();
+        assert!(has(&doctor(&db, home, &registry, Some("codex")), "mcp-bin:codex"));
+
+        std::fs::write(&own, "model = \"changed\"\n").unwrap();
+        assert!(has(&doctor(&db, home, &registry, Some("codex")), "config-conflict:codex"));
+
+        std::fs::write(&own, "model = [broken\n").unwrap();
+        assert!(has(&doctor(&db, home, &registry, Some("codex")), "config-syntax:codex"));
+    }
+
+    #[test]
+    fn a_context_that_cannot_be_entered_is_a_finding_and_not_a_conflict_of_the_default_directory() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("codex", "0.118.0");
+        bind_account(&db, home, "codex", CODEX_MODEL);
+        let default = home.join(".codex");
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::write(default.join("config.toml"), "model = \"someone-else\"\n").unwrap();
+        db.with_connection(|conn| {
+            conn.execute("DELETE FROM auth_accounts", []).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        let report = doctor(&db, home, &registry, Some("codex"));
+        let item = report.items.iter().find(|item| item.id == "config-context:codex").unwrap();
+        assert_eq!(item.severity, DoctorSeverity::Error);
+        assert!(item.actions.iter().any(|action| action.kind == "open_config"));
+        assert!(!has(&report, "config-conflict:codex"));
+        assert!(!has(&report, "config-ok:codex"));
+        assert!(has(&report, "install:codex"));
+        assert!(report.tool_files[0].native_files.is_empty());
+        assert_eq!(report.tool_files[0].applied_file_state, apply::AppliedFileState::Unknown);
+    }
+
+    #[test]
+    fn the_context_of_one_cli_does_not_reach_the_next_one_or_the_caller() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let registry = Registry::builtins()
+            .with_fixture_installation("codex", "0.118.0")
+            .with_fixture_installation("claude_code", "2.1.0");
+        let codex = bind_account(&db, home, "codex", CODEX_MODEL);
+        std::fs::write(codex.config_root.join("config.toml"), "model = \"gpt-account\"\n").unwrap();
+
+        // On one thread, in both orders: Claude Code has no account and keeps its default directory.
+        for order in [["codex", "claude_code"], ["claude_code", "codex"]] {
+            for tool in order {
+                let report = doctor(&db, home, &registry, Some(tool));
+                assert!(accounts::selection::current(tool).is_none());
+                let files = &report.tool_files[0].native_files;
+                assert!(!files.is_empty(), "{tool}");
+                let inside = files.iter().any(|file| Path::new(&file.path).starts_with(&codex.root));
+                assert_eq!(inside, tool == "codex", "{tool}: {files:?}");
+            }
+        }
+        // Two accounts, each in its own directory.
+        let claude = bind_account(&db, home, "claude_code", "{}");
+        for (tool, root) in [("codex", &codex.root), ("claude_code", &claude.root)] {
+            let files = doctor(&db, home, &registry, Some(tool)).tool_files.remove(0).native_files;
+            assert!(files.iter().any(|file| Path::new(&file.path).starts_with(root)), "{tool}: {files:?}");
+        }
+    }
+
+    #[test]
+    fn files_that_hold_credentials_are_never_listed() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let mut hidden = 0;
+        for adapter in Registry::builtins().iter() {
+            let registry = Registry::builtins().with_fixture_installation(adapter.id(), "1.0.0");
+            let probe = native_adapter::probe_registered(&registry, adapter.id(), None, home, None, Scope::Global).unwrap();
+            let report = doctor(&db, home, &registry, Some(adapter.id()));
+            let listed: Vec<_> = report.tool_files[0].native_files.iter().map(|file| file.path.as_str()).collect();
+            for file in &probe.native_files {
+                assert_eq!(listed.contains(&file.path.as_str()), !file.sensitive, "{}: {}", adapter.id(), file.path);
+                hidden += usize::from(file.sensitive);
+            }
+        }
+        assert!(hidden > 0, "no adapter declares a sensitive file, so this proves nothing");
+    }
+
+    #[test]
+    fn a_missing_command_comes_with_the_page_of_that_command_only() {
+        let dir = tempdir().unwrap();
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let links = || {
+            let items = check_environment_with_env(&[dir.path().to_path_buf()], &|_| None);
+            let item = items.into_iter().find(|item| item.id == "env:toolchain").unwrap();
+            item.actions.into_iter().filter_map(|action| action.url).collect::<Vec<_>>()
+        };
+        assert_eq!(links(), ["https://git-scm.com", "https://nodejs.org"]);
+        std::fs::write(dir.path().join(format!("git{suffix}")), "").unwrap();
+        std::fs::write(dir.path().join(format!("node{suffix}")), "").unwrap();
+        assert_eq!(links(), ["https://nodejs.org"]);
+        std::fs::write(dir.path().join(format!("npm{suffix}")), "").unwrap();
+        assert!(links().is_empty());
+    }
+
+    #[test]
+    fn the_check_writes_nothing_about_a_login_that_ran_out() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("codex", "0.118.0");
+        let context = bind_account(&db, home, "codex", CODEX_MODEL);
+        let stored = || -> String {
+            db.with_connection(|conn| {
+                conn.query_row("SELECT data FROM auth_accounts", [], |row| row.get(0)).map_err(|e| e.to_string())
+            })
+            .unwrap()
+        };
+        let mut account: accounts::AuthAccount = serde_json::from_str(&stored()).unwrap();
+        account.state = AccountState::Pending;
+        account.pending_login = Some(accounts::PendingLogin {
+            id: "attempt".into(),
+            expires_at: 1,
+            context,
+            previous_state: AccountState::Expired,
+            external_terminal: false,
+            operation: "login".into(),
+        });
+        db.with_connection(|conn| {
+            conn.execute("UPDATE auth_accounts SET data=?1", [serde_json::to_string(&account).unwrap()])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let before = stored();
+
+        let report = doctor(&db, home, &registry, Some("codex"));
+        // Judged as if it had been cancelled, and left as it was.
+        let item = report.items.iter().find(|item| item.id == "account-managed:codex").unwrap();
+        assert_eq!(item.severity, DoctorSeverity::Warning);
+        assert_eq!(stored(), before);
     }
 }

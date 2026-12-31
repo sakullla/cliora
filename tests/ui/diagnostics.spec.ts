@@ -28,7 +28,9 @@ async function install(page: Page, { tools = ['claude_code', 'codex', 'pi'], rep
         const items = structuredClone(state.reports[id] ?? []);
         if (state.hold) await new Promise<void>(resolve => state.waiting.push(resolve));
         if (state.fail.includes(id)) throw { message: '探测超时' };
-        return { scopeToolId: args.toolId, summary: {}, items };
+        const changed = items.some((item: any) => item.id.startsWith('config-conflict'));
+        const toolFiles = id ? [{ toolId: id, appliedFileState: changed ? 'changed' : 'unchanged', nativeFiles: [{ role: 'settings', path: `/Users/demouser/accounts/${id}/settings.json` }] }] : [];
+        return { scopeToolId: args.toolId, summary: {}, items, toolFiles };
       }
       if (command === 'probe_remote_cli') return (await invoke('probe_remote_clis', { toolIds: [args.toolId] }))[0];
       if (command === 'recover_native_transactions') {
@@ -167,7 +169,7 @@ test('different answers under one shared id keep the more severe one and show bo
   const item = group(page, 'review').locator('[data-finding]');
   await expect(item).toHaveCount(1);
   await expect(item).toContainText('缺少常用命令');
-  // Nothing here can fix it, so it says why instead of offering a button.
+  // An answer without a page to open still says what to do.
   await expect(item).toContainText('请从它的官网安装');
   await expect(item.locator('[data-fix]')).toHaveCount(0);
   await item.locator('summary').click();
@@ -282,6 +284,59 @@ test('a write that was restored meanwhile is said so, and a double click restore
   await open.click();
   await expect(view(page)).toContainText('现在没有未完成的写入');
   await expect(view(page).locator('[data-local-recovery]').getByRole('button')).toHaveCount(0);
+});
+
+test('a missing command names its website, and each button says which one', async ({ page }) => {
+  await install(page, { reports: { ...base, codex: [shared('env:toolchain', 'warning', '基础工具链', '未找到 Git、npm', [
+    { kind: 'open_url', label: 'Git 官网', url: 'https://git-scm.com' }, { kind: 'open_url', label: 'Node.js 官网', url: 'https://nodejs.org' }])] } });
+  await openView(page);
+  const item = group(page, 'review').locator('[data-finding="env:toolchain"]');
+  await expect(item.locator('[data-fix="link"]')).toHaveText(['Git 官网', 'Node.js 官网']);
+  await expect(item).toContainText('重启 Cliora 再检查');
+  await item.getByRole('button', { name: 'Node.js 官网' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__homeCalls.filter((call: any) => call.command === 'open_external_url').map((call: any) => call.args.url))).toEqual(['https://nodejs.org']);
+});
+
+test('the files of a CLI and whether its configuration is in use come from its check, and never before it', async ({ page }) => {
+  await install(page, { reports: base, hold: true });
+  await openView(page);
+  const facts = view(page).locator('[data-tool-facts="codex"]');
+  await view(page).locator('[data-facts-toggle="codex"]').click();
+  const stage = facts.locator('[data-files-stage]');
+  await expect(stage).toHaveAttribute('data-files-stage', 'waiting');
+  await expect(facts).toContainText('还没有对照文件，不能确认是否在用 · 日常开发');
+  await expect(facts.getByText('当前生效')).toHaveCount(0);
+  await release(page);
+  await expect(stage).toHaveAttribute('data-files-stage', 'checking');
+  await view(page).getByRole('button', { name: '停止', exact: true }).click();
+  await doctor(page, "d.fail = ['codex']");
+  await release(page);
+  await expect(stage).toHaveAttribute('data-files-stage', 'failed');
+  await expect(facts.getByText('当前生效')).toHaveCount(0);
+  await doctor(page, 'd.hold = false; d.fail = []');
+  await view(page).getByRole('button', { name: '重新检查' }).click();
+  const path = facts.getByText('settings · /Users/demouser/accounts/codex/settings.json');
+  await expect(path).toBeVisible();
+  await expect(facts).toContainText('当前生效 · 日常开发');
+  await expect(path.locator('xpath=..').getByRole('button', { name: '复制路径' })).toBeVisible();
+  // The reads beside the check stay the short ones, which restore nothing.
+  const reads = await page.evaluate(() => (window as any).__homeCalls.filter((call: any) => call.command === 'get_registered_tool_workspace').map((call: any) => !!call.args.summary));
+  expect(reads.at(-1)).toBe(true);
+});
+
+for (const [name, answer, left] of [['all', [], 0], ['a part', ['tx-2'], 1], ['a failed', { message: '磁盘已满' }, 1]] as const) test(`after ${name} restore every CLI is checked again, not only the shared part`, async ({ page }) => {
+  await install(page, { reports: { ...base, claude_code: [PENDING, installed('claude_code')], codex: [installed('codex'), conflict] } });
+  await openView(page);
+  await expect(progress(page)).toHaveAttribute('data-doctor-progress', 'done');
+  await group(page, 'fix').locator('[data-fix="recovery"]').click();
+  await doctor(page, `d.recover = [${JSON.stringify(answer)}]; d.reports.codex = d.reports.codex.slice(0, 1); ${left ? '' : 'd.reports.claude_code = d.reports.claude_code.slice(1);'} d.asked = []`);
+  await view(page).getByRole('button', { name: '恢复到写入前' }).click();
+  await expect(view(page).getByRole('button', { name: '正在恢复…' })).toHaveCount(0);
+  await view(page).locator('[data-diagnostics-back]').click();
+  await expect(progress(page)).toHaveAttribute('data-doctor-progress', 'done');
+  expect((await asked(page)).slice(-3)).toEqual(['claude_code', 'codex', 'pi']);
+  await expect(view(page).locator('[data-finding*="config-conflict"]')).toHaveCount(0);
+  await expect(view(page).locator('[data-finding="config:pending-transactions"]')).toHaveCount(left);
 });
 
 for (const [width, density] of [[720, 'relaxed'], [1360, 'standard']] as const) test(`problems, long names and both languages fit at ${width}`, async ({ page }) => {

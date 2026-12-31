@@ -126,6 +126,7 @@ export function defaultDoctorReport(toolId: string | null = null): DoctorReport 
         ],
       },
     ],
+    toolFiles: [{ toolId: toolId ?? 'codex', nativeFiles: [{ role: 'settings', path: '/Users/demo/.codex/config.toml' }], appliedFileState: 'changed' }],
   };
 }
 

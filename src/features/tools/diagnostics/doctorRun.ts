@@ -1,5 +1,5 @@
-import type { DoctorCheckItem } from '../../../types/native';
-import type { CheckedItems } from './doctorModel';
+import type { DoctorCheckItem, DoctorToolFiles } from '../../../types/native';
+import type { CheckedItems, CheckStage } from './doctorModel';
 
 export type RunTool = { id: string; name: string };
 /** `stopping`: the check in progress ends first, the next ones are not started. */
@@ -14,16 +14,26 @@ export type RunState = {
   position: number;
   checked: ReadonlyMap<string, CheckedItems>;
   failures: ReadonlyMap<string, unknown>;
+  /** Shared answers of checks that began earlier no longer count. */
   sharedSince: number;
+  /** Files were put back, so no answer from before says anything: a new round is due. */
+  expired: boolean;
 };
-type Check = (toolId: string | null) => Promise<{ items: readonly DoctorCheckItem[] }>;
+type Check = (toolId: string | null) => Promise<{ items: readonly DoctorCheckItem[]; toolFiles?: readonly DoctorToolFiles[] }>;
 
 const COMPUTER = '';
-const EMPTY: RunState = { phase: 'idle', tools: [], current: null, position: 0, checked: new Map(), failures: new Map(), sharedSince: 0 };
+const EMPTY: RunState = { phase: 'idle', tools: [], current: null, position: 0, checked: new Map(), failures: new Map(), sharedSince: 0, expired: false };
 
 /** The CLIs of a round without an answer and without a failure. */
 export const unchecked = (state: RunState) => state.tools.filter(tool => !state.checked.has(tool.id) && !state.failures.has(tool.id));
 export const busy = (state: RunState) => state.phase === 'running' || state.phase === 'stopping';
+
+export function stageOf(state: RunState, toolId: string): CheckStage {
+  if (state.current?.id === toolId) return 'checking';
+  if (state.checked.has(toolId)) return 'done';
+  if (state.failures.has(toolId)) return 'failed';
+  return state.phase === 'stopped' || state.phase === 'stopping' ? 'stopped' : 'waiting';
+}
 
 /**
  * Checks the CLIs one after the other and never writes. Every round has its own number; an answer of an
@@ -38,6 +48,8 @@ export function createDoctorRun(check: Check) {
   const without = <T,>(map: ReadonlyMap<string, T>, id: string) => { const next = new Map(map); next.delete(id); return next; };
 
   async function walk(mine: number, queue: readonly RunTool[]) {
+    // The first answer of a round, of its rest or of a retry is newer than every shared one before it.
+    let first = true;
     for (const tool of queue) {
       if (mine !== round) return;
       if (state.phase === 'stopping') break;
@@ -47,7 +59,11 @@ export function createDoctorRun(check: Check) {
         const report = await check(tool.id || null);
         if (mine !== round) return;
         if (!Array.isArray(report?.items)) throw new TypeError('The diagnostics returned no list.');
-        set({ checked: new Map(state.checked).set(tool.id, { items: report.items, startedAt }) });
+        set({
+          checked: new Map(state.checked).set(tool.id, { items: report.items, startedAt, files: report.toolFiles?.find(item => item.toolId === tool.id) ?? null }),
+          sharedSince: first ? Math.max(state.sharedSince, startedAt) : state.sharedSince,
+        });
+        first = false;
       } catch (error) {
         if (mine !== round) return;
         set({ checked: without(state.checked, tool.id), failures: new Map(state.failures).set(tool.id, error) });
@@ -90,9 +106,15 @@ export function createDoctorRun(check: Check) {
       const report = await check(tool?.id || null);
       if (mine !== round || !Array.isArray(report?.items)) return null;
       const items = report.items.filter(item => !item.toolId);
-      // Kept apart from the CLI that was asked, whose own answer stays as it was.
-      set({ checked: new Map(state.checked).set('shared:', { items, startedAt }), sharedSince: startedAt });
+      // Kept apart from the CLI that was asked, whose own answer stays as it was. A check that began
+      // later may have answered meanwhile; then that one counts.
+      if (startedAt >= state.sharedSince) set({ checked: new Map(state.checked).set('shared:', { items, startedAt }), sharedSince: startedAt });
       return items;
+    },
+    /** After a restore, also a failed or partial one: drops every answer, those still on their way as well. */
+    expire() {
+      round++;
+      set({ ...EMPTY, tools: state.tools, expired: true });
     },
     dispose() { round++; state = EMPTY; },
   };

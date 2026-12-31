@@ -48,9 +48,9 @@ export function installToolsFixtures({ data, storage = {} }) {
       const mine = id === 'claude_code';
       const used = data.profiles.find((item) => item.id === applied.id);
       const path = `/Users/demouser/.local/bin/${id}`;
-      return { ...value, profileModelSummaries: undefined, profiles: mine ? data.profiles : data.profiles.slice(0, 1).map((item) => ({ ...item, tool: id })), common: null, appliedFileState: data.file, effectiveContextId: 'ctx',
+      return { ...value, profileModelSummaries: undefined, profiles: mine ? data.profiles : data.profiles.slice(0, 1).map((item) => ({ ...item, tool: id })), common: null, appliedFileState: args.summary ? 'unchecked' : data.file, effectiveContextId: 'ctx',
         binding: mine && used ? { scopeKey: 'global', tool: id, profileId: used.id, profileVersion: 1, appliedProfileAvailable: true, appliedSummary: { profileVersion: 1, profileRevision: used.revision, authentication: used.authentication, contextId: null, providerId: 'custom', baseUrl: null, model: used.connection.model }, commonVersion: null, commonRevision: null } : null,
-        probe: { ...value.probe, tool: id, latestVersionSupported: true, selectedPath: version && !data.broken.includes(id) ? path : null, installations: version ? [{ path, version, status: data.broken.includes(id) ? 'probe_failed' : 'available', source: 'native', detail: data.broken.includes(id) ? '启动后立即退出' : null }] : [], upgradeCommand: `${id} update`, nativeFiles: [{ role: 'settings', path: '/Users/demouser/.claude/settings.json', format: 'json', writable: true, sensitive: false }] } };
+        probe: { ...value.probe, tool: id, latestVersionSupported: true, selectedPath: version && !data.broken.includes(id) ? path : null, installations: version ? [{ path, version, status: data.broken.includes(id) ? 'probe_failed' : 'available', source: 'native', detail: data.broken.includes(id) ? '启动后立即退出' : null }] : [], upgradeCommand: `${id} update`, nativeFiles: args.summary ? [] : [{ role: 'settings', path: '/Users/demouser/.claude/settings.json', format: 'json', writable: true, sensitive: false }] } };
     }
     if (command === 'apply_registered_native_profile') { applied.id = args.profileId; return { transactionId: 'apply', changedFiles: [], status: 'written_for_next_session' }; }
     if (command === 'list_usage_queries') return data.queries;

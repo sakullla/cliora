@@ -12,7 +12,7 @@ import { focusPageHeading } from '../../../lib/uiNavigation';
 import type { AdapterDescriptor } from '../../../types/native';
 import type { WorkspaceOpenIntent } from '../ToolWorkspace';
 import { FINDING_CATEGORIES, findings, type Finding, type FindingAction } from './doctorModel';
-import { busy as isBusy, createDoctorRun, unchecked } from './doctorRun';
+import { busy as isBusy, createDoctorRun, stageOf, unchecked } from './doctorRun';
 import { LocalRecovery } from './LocalRecovery';
 import { ToolFacts } from './ToolFacts';
 import styles from './Diagnostics.module.css';
@@ -56,6 +56,10 @@ export function DiagnosticsView({ tools, firstToolId, projectPath, remoteTargetI
     run.start(queue);
     return run.dispose;
   }, [run, remote, queueKey, path]);
+  // A restore changed files: every CLI is read again as soon as the list is back in view.
+  useEffect(() => {
+    if (state.expired && !recovering && !remote) run.start(queue);
+  }, [state.expired, recovering]);
 
   const list = useMemo(() => findings(state.checked.values(), (toolId, place) => {
     const tool = tools.find(item => item.id === toolId);
@@ -114,7 +118,7 @@ export function DiagnosticsView({ tools, firstToolId, projectPath, remoteTargetI
     const done = copied === key;
     return <Button key={key} size="sm" variant={main ? 'secondary' : 'ghost'} title={action.command ?? action.url}
       icon={action.kind === 'copy' ? <Icon name={done ? 'check' : 'copy'} size={13} /> : action.kind === 'link' ? <Icon name="arrowUpRight" size={13} /> : undefined}
-      data-fix={action.kind} onClick={() => act(action, key)}>{done ? t('tools.doctor.copiedCommand') : t(`tools.doctor.actions.${action.kind}`)}</Button>;
+      data-fix={action.kind} onClick={() => act(action, key)}>{done ? t('tools.doctor.copiedCommand') : action.product ? t('tools.doctor.website', { name: action.product }) : t(`tools.doctor.actions.${action.kind}`)}</Button>;
   };
   const original = (item: Finding) => item.messages.some(message => message.title || message.detail) && <details className={styles.original}>
     <summary>{t('tools.doctor.original')}</summary>
@@ -125,7 +129,7 @@ export function DiagnosticsView({ tools, firstToolId, projectPath, remoteTargetI
     <div className={styles.copy}>
       <strong>{wording(item, 'title')}</strong>
       <p>{wording(item, 'impact')}</p>
-      {!item.primary && <p>{item.text.known ? t(`tools.doctor.items.${item.text.known}.manual`, { defaultValue: t('tools.doctor.noFix') }) : t('tools.doctor.noFix')}</p>}
+      {(!item.primary || item.primary.product) && <p>{item.text.known ? t(`tools.doctor.items.${item.text.known}.manual`, { defaultValue: t('tools.doctor.noFix') }) : t('tools.doctor.noFix')}</p>}
       {original(item)}
     </div>
     {item.primary && <div className={styles.actions}>{button(item.primary, item, true)}{item.others.map(action => button(action, item, false))}</div>}
@@ -178,7 +182,7 @@ export function DiagnosticsView({ tools, firstToolId, projectPath, remoteTargetI
       {tools.length > 0 && <section aria-labelledby="doctor-tools">
         <h2 id="doctor-tools">{t('tools.doctor.toolFacts')}</h2>
         <ul>{queue.map(({ id }) => <ToolRow key={id} tool={tools.find(item => item.id === id)!}>{tool => <ToolFacts tool={tool} remoteTargetId={remote ? remoteTargetId : null} projectPath={path}
-          changed={list.some(item => item.toolId === id && item.text.known === 'config-conflict.warning')}
+          stage={stageOf(state, id)} checked={state.checked.get(id) ?? null}
           onOpenConfig={() => onOpenTool(id, { resource: 'config', ...(remote ? {} : scope) })}
           onOpenAccounts={(tool.management?.accounts ?? true) ? () => onOpenTool(id, { resource: 'accounts', ...(remote ? {} : scope) }) : undefined}
           onOpenInstall={() => onOpenTool(id, { resource: 'config', openInstall: true, ...(remote ? {} : scope) })} />}</ToolRow>)}</ul>

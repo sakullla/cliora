@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { translationResources } from '../../src/i18n/catalog.ts';
 import { FINDING_CATEGORIES, KNOWN_FINDINGS, findings } from '../../src/features/tools/diagnostics/doctorModel.ts';
-import { busy, createDoctorRun, unchecked } from '../../src/features/tools/diagnostics/doctorRun.ts';
+import { busy, createDoctorRun, stageOf, unchecked } from '../../src/features/tools/diagnostics/doctorRun.ts';
 import { onboardingStart } from '../../src/lib/onboarding.ts';
 
 const everywhere = () => true;
@@ -121,6 +121,56 @@ test('a newer reading of the computer replaces the older shared answers only', a
   assert.equal((await reading).length, 1);
   const list = findings(run.state().checked.values(), everywhere, run.state().sharedSince);
   assert.deepEqual(list.map(entry => entry.text.known), ['config-conflict.warning', 'env_path.ok']);
+});
+
+test('after a restore nothing from before counts, also not an answer still on its way', async () => {
+  const { calls, run } = manual();
+  run.start(tools.slice(0, 2));
+  calls[0].answer([item('config:pending-transactions', 'error'), own('a', 'config-syntax:a', 'error')]); await tick();
+  run.expire();
+  calls[1].answer([own('b', 'config-conflict:b', 'warning')]); await tick();
+  assert.equal(run.state().expired, true);
+  assert.equal(run.state().checked.size, 0);
+  assert.equal(calls.length, 2);
+  // The recovery page can still ask about the computer, and the next round starts clean.
+  const reading = run.refreshShared();
+  calls[2].answer([item('config:pending-transactions', 'error')]);
+  assert.equal((await reading).length, 1);
+  run.start(tools.slice(0, 1));
+  assert.equal(run.state().expired, false);
+  assert.equal(run.state().checked.size, 0);
+});
+
+test('a retry replaces the shared answers read before it, but a failed one does not', async () => {
+  const { calls, run } = manual();
+  run.start(tools.slice(0, 2));
+  calls[0].answer([item('config:pending-transactions', 'error')]); await tick();
+  calls[1].fail(new Error('x')); await tick();
+  const reading = run.refreshShared();
+  calls[2].answer([item('config:pending-transactions', 'error')]); await reading;
+  const known = () => findings(run.state().checked.values(), everywhere, run.state().sharedSince).map(entry => entry.text.known);
+  run.retry('b'); calls[3].fail(new Error('x')); await tick();
+  assert.deepEqual(known(), ['config_pending-transactions.error']);
+  run.retry('b'); calls[4].answer([item('env:path', 'ok')]); await tick();
+  assert.deepEqual(known(), ['env_path.ok']);
+});
+
+test('the stage of a CLI never says done before its answer', async () => {
+  const { calls, run } = manual();
+  const stages = () => tools.map(tool => stageOf(run.state(), tool.id));
+  run.start(tools);
+  assert.deepEqual(stages(), ['checking', 'waiting', 'waiting']);
+  calls[0].answer(); await tick();
+  run.stop();
+  calls[1].fail(new Error('x')); await tick();
+  assert.deepEqual(stages(), ['done', 'failed', 'stopped']);
+  run.retry('b');
+  assert.equal(stages()[1], 'checking');
+});
+
+test('download pages are told apart by product', () => {
+  const [found] = findings(checked([item('env:toolchain', 'warning', { actions: ['https://git-scm.com', 'https://nodejs.org', 'https://example.test'].map(url => ({ kind: 'open_url', url })) })]), everywhere);
+  assert.deepEqual([found.primary, ...found.others].map(action => action.product), ['Git', 'Node.js', undefined]);
 });
 
 test('the guide only shows for a fresh database without a CLI and without an earlier close', () => {

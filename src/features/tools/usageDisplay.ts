@@ -184,8 +184,12 @@ export function quotaTime(value: string, now: number): string {
 /** Why a reading is missing or old, with the time of the last one that is still shown. Empty when all is well. */
 export function quotaStateNote(state: QuotaState, cache: UsageCache | undefined, now: number): string {
   if (state === 'ok') return '';
+  return [i18n.t(`tools.quotaState.${state}`), quotaLastReading(cache, now)].filter(Boolean).join(' · ');
+}
+/** When the reading that is still shown was made. */
+function quotaLastReading(cache: UsageCache | undefined, now: number): string {
   const measured = cache?.success?.result.metrics.length ? cache.success.measuredAt : null;
-  return [i18n.t(`tools.quotaState.${state}`), measured && Number.isFinite(Date.parse(measured)) ? i18n.t('tools.quotaState.lastReading', { time: quotaTime(measured, now) }) : ''].filter(Boolean).join(' · ');
+  return measured && Number.isFinite(Date.parse(measured)) ? i18n.t('tools.quotaState.lastReading', { time: quotaTime(measured, now) }) : '';
 }
 
 /** `name` and `label` are the quota and its limit, when the reading behind the alert is known. */
@@ -225,5 +229,7 @@ export function quotaSummary(queries: readonly UsageQuery[], cache: readonly Usa
   const troubled = !!lead && !['ok', 'none', 'reading', 'unknown'].includes(lead.state);
   const tint: QuotaTone = lead?.tightest ? quotaTone(lead.tightest, now, lowPct) : 'ok';
   const tone: QuotaTone | 'none' = !lead?.tightest && !troubled ? 'none' : tint === 'ok' && troubled ? 'warning' : tint;
-  return { readings, lead, note, value: lead?.tightest ? quotaLeft(lead.tightest, now) : note, tone };
+  // The value of a failed or old query is not what is left now, so it is shown with its time.
+  const old = lead?.tightest && ['failed', 'expired', 'auth'].includes(lead.state) ? quotaLastReading(lead.entry, now) : '';
+  return { readings, lead, note, value: lead?.tightest ? quotaLeft(lead.tightest, now) : note, lastReading: old, tone };
 }

@@ -1,4 +1,4 @@
-import type { DoctorCheckItem, DoctorFixAction, DoctorSeverity } from '../../../types/native';
+import type { DoctorCheckItem, DoctorFixAction, DoctorSeverity, DoctorToolFiles } from '../../../types/native';
 
 /**
  * What the diagnostics show, from what the backend found. The backend writes its titles in Chinese, so
@@ -14,6 +14,8 @@ export type FindingAction = {
   toolId: string | null;
   command?: string;
   url?: string;
+  /** The product behind a known download page, so that two links are told apart. */
+  product?: string;
 };
 export type Finding = {
   key: string;
@@ -30,7 +32,9 @@ export type Finding = {
 };
 
 /** The answer for one CLI, and when its check began. */
-export type CheckedItems = { items: readonly DoctorCheckItem[]; startedAt: number };
+export type CheckedItems = { items: readonly DoctorCheckItem[]; startedAt: number; files?: DoctorToolFiles | null };
+/** How far the check of one CLI is, for what is said beside it. */
+export type CheckStage = 'waiting' | 'checking' | 'failed' | 'stopped' | 'done';
 
 const RANK: Record<string, number> = { error: 0, warning: 1, info: 2, ok: 3 };
 const rank = (severity: string) => RANK[severity] ?? 1;
@@ -43,13 +47,18 @@ export const KNOWN_FINDINGS: Readonly<Record<string, FindingGroup>> = {
   'config_pending-transactions.error': 'fix',
   'install.error': 'fix', 'install.warning': 'fix', 'install.ok': 'ok',
   'dep.warning': 'fix',
-  'config-conflict.warning': 'fix', 'config-syntax.error': 'fix', 'config-perm.warning': 'review', 'config-ok.ok': 'ok',
+  'config-context.error': 'fix', 'config-conflict.warning': 'fix', 'config-syntax.error': 'fix', 'config-perm.warning': 'review', 'config-ok.ok': 'ok',
   'acp.warning': 'fix', 'acp.ok': 'ok',
   'account-managed.warning': 'fix', 'account-managed.ok': 'ok',
   'account-native.warning': 'review', 'account-native.info': 'ok',
   'mcp-bin.warning': 'fix', 'mcp-source.warning': 'review', 'mcp-ok.ok': 'ok',
 };
 export const FINDING_CATEGORIES = ['environment', 'installation', 'configuration', 'acp', 'account', 'mcp'] as const;
+
+const DOWNLOADS: Readonly<Record<string, string>> = { 'git-scm.com': 'Git', 'nodejs.org': 'Node.js' };
+function productOf(url: string) {
+  try { return DOWNLOADS[new URL(url).hostname]; } catch { return undefined; }
+}
 
 /** Checks of the computer itself come back with every CLI. */
 const isShared = (item: DoctorCheckItem) => !item.toolId;
@@ -72,7 +81,7 @@ function groupOf(text: FindingText, severity: string): FindingGroup {
 function actionOf(action: DoctorFixAction, item: DoctorCheckItem, reachable: (toolId: string, place: 'accounts' | 'mcp' | 'config' | 'install') => boolean): FindingAction | null {
   const toolId = action.toolId || item.toolId || null;
   const open = (kind: 'install' | 'config' | 'accounts' | 'mcp'): FindingAction | null => toolId && reachable(toolId, kind) ? { kind, toolId } : null;
-  const link = (): FindingAction | null => action.url && /^https?:\/\//i.test(action.url) ? { kind: 'link', toolId, url: action.url } : null;
+  const link = (): FindingAction | null => action.url && /^https?:\/\//i.test(action.url) ? { kind: 'link', toolId, url: action.url, ...(productOf(action.url) && { product: productOf(action.url) }) } : null;
   const copy = (): FindingAction | null => action.command?.trim() ? { kind: 'copy', toolId, command: action.command } : null;
   switch (action.kind) {
     case 'open_install': case 'open_acp_bridge': return open('install');

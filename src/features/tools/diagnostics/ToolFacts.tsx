@@ -10,6 +10,7 @@ import { displayPath } from '../../../lib/paths';
 import { versionInRange } from '../../../types/launch';
 import type { AdapterDescriptor, RegisteredToolWorkspace } from '../../../types/native';
 import type { RemoteCliProbe } from '../../../types/remote';
+import type { CheckedItems, CheckStage } from './doctorModel';
 import styles from './Diagnostics.module.css';
 
 const LIVE_LABEL = {
@@ -37,13 +38,14 @@ function PathRow({ path, role }: { path: string; role?: string }) {
 }
 
 /** What is known about one CLI: where it is, which configuration it uses, how it signs in and what it can do. Reads only. */
-export function ToolFacts({ tool, remoteTargetId, projectPath, changed, onOpenConfig, onOpenAccounts, onOpenInstall }: {
+export function ToolFacts({ tool, remoteTargetId, projectPath, stage, checked, onOpenConfig, onOpenAccounts, onOpenInstall }: {
   tool: AdapterDescriptor;
   /** Null on this computer. */
   remoteTargetId: string | null;
   projectPath: string | null;
-  /** The diagnostics found that its files were changed outside Cliora. */
-  changed: boolean;
+  /** The diagnostics of this computer read the files; the read made here names none and compares nothing. */
+  stage: CheckStage;
+  checked: CheckedItems | null;
   onOpenConfig: () => void;
   onOpenAccounts?: () => void;
   onOpenInstall: () => void;
@@ -64,7 +66,8 @@ export function ToolFacts({ tool, remoteTargetId, projectPath, changed, onOpenCo
       : native.getRegisteredToolWorkspace(tool.id, projectPath ? 'project' : 'global', projectPath ?? undefined, true).then(value => { if (live) setLocal(value); });
     read.catch(reason => { if (live) setError(errorMessage(reason)); });
     return () => { live = false; };
-  }, [tool.id, remoteTargetId, projectPath, turn]);
+    // Read again with every answer, so the name of the configuration is as new as the files beside it.
+  }, [tool.id, remoteTargetId, projectPath, turn, checked?.startedAt]);
 
   if (error) return <StatePanel state="error" layout="inline" title={t('tools.doctor.factsFailed')} detail={error} action={<Button size="sm" onClick={() => setTurn(value => value + 1)}>{t('tools.doctor.retry')}</Button>} />;
   if (!local && !remote) return <StatePanel state="loading" layout="inline" title={t('tools.doctor.factsLoading')} />;
@@ -75,11 +78,13 @@ export function ToolFacts({ tool, remoteTargetId, projectPath, changed, onOpenCo
   const version = (remoteTargetId ? remote?.version : selected?.version)?.trim();
   const path = remoteTargetId ? remote?.installed ? remote.executable : '' : probe?.selectedPath ?? '';
   const inRange = (range?: [string, string]) => !missing && versionInRange(version, range?.[0], range?.[1]);
-  const live = configurationLiveState(local?.binding, local?.profiles ?? [], local?.common, projectPath ? 'project' : 'global', !!remoteTargetId, changed ? 'changed' : 'unchecked');
-  const source = [t(LIVE_LABEL[live.state]), live.profile?.name ?? (remoteTargetId ? t('tools.workspace.liveUnconfirmedValue') : '')].filter(Boolean).join(' · ');
+  const live = configurationLiveState(local?.binding, local?.profiles ?? [], local?.common, projectPath ? 'project' : 'global', !!remoteTargetId, checked?.files?.appliedFileState ?? 'unknown');
+  const compared = !!remoteTargetId || stage === 'done';
+  // Only a comparison can say that a configuration is in use.
+  const source = [compared || !live.profile ? t(LIVE_LABEL[live.state]) : t('tools.doctor.sourceUnchecked'), live.profile?.name ?? (remoteTargetId ? t('tools.workspace.liveUnconfirmedValue') : '')].filter(Boolean).join(' · ');
   const files = remoteTargetId
     ? (tool.remoteNativeFiles ?? []).filter(file => file.scope === 'global').map(file => ({ role: file.role, path: file.relative }))
-    : (probe?.nativeFiles ?? []).filter(file => !file.sensitive).map(file => ({ role: file.role, path: displayPath(file.path) }));
+    : (stage === 'done' && checked?.files?.nativeFiles || []).map(file => ({ role: file.role, path: displayPath(file.path) }));
   const acp = tool.acp;
   const acpText = remoteTargetId ? t('tools.health.acpVerifyRemote')
     : missing ? t('tools.health.missingInstall')
@@ -133,6 +138,7 @@ export function ToolFacts({ tool, remoteTargetId, projectPath, changed, onOpenCo
       <div><dt>{t('tools.health.configSource')}</dt><dd>
         {source}
         {local?.nativeContextError && <p role="alert">{local.nativeContextError}</p>}
+        {!remoteTargetId && !files.length && <p data-files-stage={stage}>{t(`tools.doctor.files.${stage}`)}</p>}
         {files.map(file => <PathRow key={`${file.role}:${file.path}`} role={file.role} path={file.path} />)}
       </dd></div>
       {facts.map(([label, value]) => value && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
