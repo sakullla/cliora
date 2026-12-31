@@ -384,12 +384,15 @@ export async function installDesktopFeatureStubs(
       };
     };
 
+    const teamSessionIds = new Set<string>();
+    const teamLaunchRequests: Array<{ teamId: string; memberId: string; request: unknown }> = [];
+    const teamPermissionProfiles: Array<[string, string]> = [];
     const previousInvoke = win.__TAURI_INTERNALS__?.invoke?.bind(win.__TAURI_INTERNALS__);
     win.isTauri = true;
     win.__TAURI_EVENT_PLUGIN_INTERNALS__ = win.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {
       unregisterListener: () => {},
     };
-    win.__featureStubState = { teams, compareGroups, sessionMeta };
+    win.__featureStubState = { teams, compareGroups, sessionMeta, teamLaunchRequests, teamPermissionProfiles };
 
     const handleCommand = async (cmd: string, args: Record<string, unknown> = {}): Promise<{ handled: boolean; value?: unknown }> => {
       switch (cmd) {
@@ -575,7 +578,13 @@ export async function installDesktopFeatureStubs(
           if (!detail) throw new Error('团队不存在');
           const member = detail.members.find((m) => m.id === String(args.memberId));
           if (!member) throw new Error('成员不存在');
+          teamLaunchRequests.push({
+            teamId: detail.team.id,
+            memberId: member.id,
+            request: args.request ?? null,
+          });
           const sid = nextId('team-session');
+          teamSessionIds.add(sid);
           member.sessionId = sid;
           member.status = 'idle';
           member.updatedAt = nowMs();
@@ -595,6 +604,14 @@ export async function installDesktopFeatureStubs(
               },
             },
           };
+        }
+        case 'acp_set_permission_profile': {
+          const sid = String(args.sessionId ?? '');
+          if (teamSessionIds.has(sid)) {
+            teamPermissionProfiles.push([sid, String(args.profile ?? '')]);
+            return { handled: true, value: null };
+          }
+          return { handled: false };
         }
         case 'team_bind_member_session': {
           const detail = teams.get(String(args.teamId));

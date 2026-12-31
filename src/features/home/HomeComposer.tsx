@@ -216,7 +216,9 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
       toolId,
       // Preserve what the picker showed. An unread preference still waits for the launcher's read.
       ...(pickedInteraction || saved?.tool === toolId || settings ? { interaction } : {}),
-      ...(place.kind === 'repository' || pickedBranch ? { place: worktree ? 'worktree' as const : 'direct' as const } : {}),
+      ...(compare
+        ? { place: 'worktree' as const }
+        : (place.kind === 'repository' || pickedBranch ? { place: worktree ? 'worktree' as const : 'direct' as const } : {})),
       ...(base ? { base } : {}),
       ...(text.trim() ? { initialPrompt: text } : {}),
       ...(environment ? { environment: pickedEnv } : {}),

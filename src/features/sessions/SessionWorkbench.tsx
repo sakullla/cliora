@@ -10,7 +10,7 @@ import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
 import { acp, agentTeam, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, onTeamUpdated, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT, workbenchMeta } from '../../lib/native';
-import type { TeamDetail, TeamRecord } from '../../types/team';
+import type { TeamDetail, TeamMemberRecord, TeamRecord } from '../../types/team';
 import type { WorkbenchCompareGroupRecord, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../../types/workbenchMeta';
 import { TeamLaunchDialog } from '../team/TeamLaunchDialog';
 import { TeamMissionControl } from '../team/TeamMissionControl';
@@ -1081,13 +1081,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [teamLaunchOpen, setTeamLaunchOpen] = useState(false);
   const [teamMissionOpen, setTeamMissionOpen] = useState(false);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const [teamLaunchNotice, setTeamLaunchNotice] = useState<string | null>(null);
   const [sessionMetaById, setSessionMetaById] = useState<ReadonlyMap<string, WorkbenchSessionMetaRecord>>(() => new Map());
   const [distillRequest, setDistillRequest] = useState<SessionDistillRequest | null>(null);
   const [quickHandoffSource, setQuickHandoffSource] = useState<QuickHandoffSource | null>(null);
   const [quickHandoffLaunching, setQuickHandoffLaunching] = useState(false);
-  const [lineageMenuOpen, setLineageMenuOpen] = useState(false);
+  const [lineageMenuSessionId, setLineageMenuSessionId] = useState<string | null>(null);
   const metaHydratedRef = useRef(false);
   const savedCompareIdsRef = useRef<Set<string>>(new Set());
+  const allSessionsForMetaRef = useRef<WorkbenchSession[]>([]);
+  allSessionsForMetaRef.current = sessions;
+  const remoteProjectsForMetaRef = useRef(remoteProjects);
+  remoteProjectsForMetaRef.current = remoteProjects;
   const gridHydratedRef = useRef(false);
   const switchableSessionIdsRef = useRef<string[]>([]);
   const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
@@ -1991,6 +1996,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }, []);
 
+  // Dismiss the branch lineage menu on outside pointerdown or Escape (R3).
+  useEffect(() => {
+    if (!lineageMenuSessionId) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      const wrap = target?.closest('[data-branch-lineage-wrap]');
+      if (wrap?.getAttribute('data-branch-lineage-wrap') === lineageMenuSessionId) return;
+      setLineageMenuSessionId(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setLineageMenuSessionId(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [lineageMenuSessionId]);
+
   // Hydrate Compare groups and session organization metadata from SQLite on mount,
   // performing a one-time idempotent migration from legacy localStorage if SQLite is empty (R2).
   useEffect(() => {
@@ -2000,12 +2028,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     let cancelled = false;
     const applyHydrated = (
-      groups: WorkbenchCompareGroupRecord[],
-      metaList: WorkbenchSessionMetaRecord[],
+      rawGroups: WorkbenchCompareGroupRecord[] | null | undefined,
+      rawMeta: WorkbenchSessionMetaRecord[] | null | undefined,
     ) => {
       if (cancelled) return;
+      const groups = Array.isArray(rawGroups) ? rawGroups : [];
+      const metaList = Array.isArray(rawMeta) ? rawMeta : [];
       const hydratedGroups: CompareGroup[] = [];
       for (const rec of groups) {
+        if (!rec || typeof rec !== 'object') continue;
         const data = rec.data as Partial<CompareGroup> | null;
         if (data && Array.isArray(data.candidates)) {
           hydratedGroups.push({
@@ -2028,32 +2059,56 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (metaList.length > 0) {
         const nextMap = new Map<string, WorkbenchSessionMetaRecord>();
         const nextNames: Record<string, string> = {};
-        const nextPinned: string[] = [];
         const nextArchived = new Set<string>();
         const nextStars = new Set<string>();
+        const knownSessions = allSessionsForMetaRef.current;
+        const knownRemoteProjects = remoteProjectsForMetaRef.current;
         for (const item of metaList) {
+          if (!item || typeof item.sessionId !== 'string') continue;
           nextMap.set(item.sessionId, item);
           if (item.customName) nextNames[item.sessionId] = item.customName;
-          if (item.pinned) nextPinned.push(item.sessionId);
           if (item.archived) nextArchived.add(item.sessionId);
-          if (item.starred) nextStars.add(JSON.stringify(['local', item.sessionId]));
+          if (item.starred) {
+            const storedHost = typeof item.meta?.starHostId === 'string' && item.meta.starHostId
+              ? item.meta.starHostId
+              : null;
+            const liveSession = storedHost ? null : knownSessions.find((s) => s.id === item.sessionId);
+            const hostId = storedHost
+              ?? (liveSession ? (libraryHostId(liveSession.projectId, knownRemoteProjects) ?? liveSession.targetId ?? 'local') : 'local');
+            nextStars.add(JSON.stringify([hostId, item.sessionId]));
+          }
         }
+        const pinnedSorted = metaList
+          .filter((item) => item && item.pinned)
+          .sort((a, b) => {
+            const ao = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+            const bo = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+            return ao !== bo ? ao - bo : a.updatedAt - b.updatedAt;
+          })
+          .map((item) => item.sessionId);
+        const orderedNormal = metaList
+          .filter((item) => item && !item.pinned && typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder))
+          .sort((a, b) => (a.sortOrder! - b.sortOrder!) || (a.updatedAt - b.updatedAt))
+          .map((item) => item.sessionId);
+
         setSessionMetaById(nextMap);
-        if (Object.keys(nextNames).length > 0) {
-          setCustomSessionNames((prev) => ({ ...prev, ...nextNames }));
-        }
-        if (nextPinned.length > 0) {
-          setArrangement((prev) => ({
+        // SQLite is authoritative once non-empty metadata is present, superseding stale localStorage.
+        setCustomSessionNames(nextNames);
+        writeStoredSessionNames(nextNames);
+        setArrangement((prev) => {
+          const pinnedSet = new Set(pinnedSorted);
+          const orderedSet = new Set(orderedNormal);
+          const liveFallback = prev.order.filter((id) => !pinnedSet.has(id) && !orderedSet.has(id) && !nextMap.has(id));
+          return {
             ...prev,
-            pinned: [...new Set([...prev.pinned, ...nextPinned])],
-          }));
-        }
-        if (nextArchived.size > 0) {
-          setArchivedIds((prev) => new Set([...prev, ...nextArchived]));
-        }
-        if (nextStars.size > 0) {
-          setStarredKeys((prev) => new Set([...prev, ...nextStars]));
-        }
+            pinned: pinnedSorted,
+            order: [...orderedNormal, ...liveFallback],
+          };
+        });
+        setArchivedIds(nextArchived);
+        writeStoredArchivedSessions(nextArchived);
+        setStarredKeys(nextStars);
+        writeTaskStars(nextStars);
       }
       metaHydratedRef.current = true;
     };
@@ -2061,8 +2116,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void Promise.all([
       workbenchMeta.listCompareGroups().catch(() => [] as WorkbenchCompareGroupRecord[]),
       workbenchMeta.listSessionMeta().catch(() => [] as WorkbenchSessionMetaRecord[]),
-    ]).then(async ([dbGroups, dbMeta]) => {
+    ]).then(async ([rawGroups, rawMeta]) => {
       if (cancelled) return;
+      const dbGroups = Array.isArray(rawGroups) ? rawGroups : [];
+      const dbMeta = Array.isArray(rawMeta) ? rawMeta : [];
       if (dbGroups.length === 0 && dbMeta.length === 0) {
         const legacyGroups = readStoredCompareGroups();
         const legacyNames = readStoredSessionNames();
@@ -2070,10 +2127,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const legacyArrange = readRailArrangement();
         const legacyStars = readTaskStars();
         const starIds = new Set<string>();
+        const starHostById = new Map<string, string>();
         for (const key of legacyStars) {
           try {
             const parsed = JSON.parse(key) as unknown;
-            if (Array.isArray(parsed) && typeof parsed[1] === 'string') starIds.add(parsed[1]);
+            if (Array.isArray(parsed) && typeof parsed[1] === 'string') {
+              starIds.add(parsed[1]);
+              if (typeof parsed[0] === 'string' && parsed[0]) {
+                starHostById.set(parsed[1], parsed[0]);
+              }
+            }
           } catch { /* ignore malformed legacy key */ }
         }
         const allIds = new Set<string>([
@@ -2085,18 +2148,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ]);
         const now = Date.now();
         const migratedMeta: WorkbenchSessionMetaRecord[] = [...allIds].map((sessionId) => {
-          const idx = legacyArrange.order.indexOf(sessionId);
+          const pinnedIdx = legacyArrange.pinned.indexOf(sessionId);
+          const orderIdx = legacyArrange.order.indexOf(sessionId);
+          const sortOrder = pinnedIdx >= 0 ? pinnedIdx : (orderIdx >= 0 ? orderIdx : null);
+          const starHost = starHostById.get(sessionId);
           return {
             sessionId,
             starred: starIds.has(sessionId),
-            pinned: legacyArrange.pinned.includes(sessionId),
-            sortOrder: idx >= 0 ? idx : null,
+            pinned: pinnedIdx >= 0,
+            sortOrder,
             archived: legacyArchived.has(sessionId),
             customName: legacyNames[sessionId] ?? null,
             parentSessionId: null,
             forkAnchorId: null,
             handoffSourceId: null,
-            meta: {},
+            meta: starHost ? { starHostId: starHost } : {},
             updatedAt: now,
           };
         });
@@ -2115,16 +2181,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               compareGroups: migratedGroups,
               sessionMeta: migratedMeta,
             });
-            const [freshGroups, freshMeta] = await Promise.all([
+            const [rawFreshGroups, rawFreshMeta] = await Promise.all([
               workbenchMeta.listCompareGroups().catch(() => migratedGroups),
               workbenchMeta.listSessionMeta().catch(() => migratedMeta),
             ]);
+            const freshGroups = Array.isArray(rawFreshGroups) ? rawFreshGroups : migratedGroups;
+            const freshMeta = Array.isArray(rawFreshMeta) ? rawFreshMeta : migratedMeta;
             applyHydrated(freshGroups, freshMeta);
             return;
           } catch { /* fall through to existing state */ }
         }
       }
       applyHydrated(dbGroups, dbMeta);
+    }).catch(() => {
+      if (!cancelled) metaHydratedRef.current = true;
     });
     return () => { cancelled = true; };
   }, []);
@@ -4648,7 +4718,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         nextWorkspaceValue = repoOption.value;
         setWorkspaceValue(repoOption.value);
         setBusinessSelection(repoOption.selection);
-        if (!prefill.place) {
+        if (!prefill.place && !prefill.compare) {
           setDialogPlace('direct');
           dialogPlaceTouched.current = true;
         }
@@ -4676,7 +4746,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setWorkspaceValue(nextWorkspaceValue);
       setBusinessSelection(selection ?? null);
       if (!repoOption) setCustomFolderPath(prefill.directory);
-      if (selection && !prefill.place) {
+      if (selection && !prefill.place && !prefill.compare) {
         setDialogPlace('direct');
         dialogPlaceTouched.current = true;
       }
@@ -6162,22 +6232,42 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const pinnedIds = useMemo(() => new Set(arrangement.pinned), [arrangement]);
 
+  function sessionStarHostId(session: WorkbenchSession): string {
+    return libraryHostId(session.projectId, remoteProjects) ?? session.targetId ?? 'local';
+  }
+
   function sessionStarKey(session: WorkbenchSession): string {
-    const hostId = libraryHostId(session.projectId, remoteProjects) ?? session.targetId ?? 'local';
-    return JSON.stringify([hostId, session.id]);
+    return JSON.stringify([sessionStarHostId(session), session.id]);
+  }
+
+  function isSessionStarred(session: WorkbenchSession): boolean {
+    if (starredKeys.has(sessionStarKey(session))) return true;
+    const rec = sessionMetaById.get(session.id);
+    if (!rec?.starred) return false;
+    const storedHost = typeof rec.meta?.starHostId === 'string' && rec.meta.starHostId ? rec.meta.starHostId : null;
+    return !storedHost || storedHost === sessionStarHostId(session);
   }
 
   function toggleStarSession(session: WorkbenchSession) {
-    const key = sessionStarKey(session);
-    const willStar = !starredKeys.has(key);
+    const hostId = sessionStarHostId(session);
+    const key = JSON.stringify([hostId, session.id]);
+    const willStar = !isSessionStarred(session);
     setStarredKeys((current) => {
       const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (willStar) next.add(key);
+      else {
+        next.delete(key);
+        next.delete(JSON.stringify(['local', session.id]));
+      }
       writeTaskStars(next);
       return next;
     });
-    persistSessionMeta({ sessionId: session.id, starred: willStar });
+    const prevMeta = sessionMetaById.get(session.id)?.meta ?? {};
+    persistSessionMeta({
+      sessionId: session.id,
+      starred: willStar,
+      meta: { ...prevMeta, starHostId: hostId },
+    });
   }
 
   function batchArchiveSessions(targets: WorkbenchSession[], archive: boolean) {
@@ -6242,19 +6332,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  project group keeps every other group's position intact. */
   function reorderSessions(_group: string, ids: string[]) {
     if (!ids.length) return;
-    setArrangement((current) => {
-      const pinnedSet = new Set(current.pinned);
-      const reorderedPinned = ids.filter((id) => pinnedSet.has(id));
-      const reorderedNormal = ids.filter((id) => !pinnedSet.has(id));
-      const ranked = new Set([...current.order, ...current.pinned]);
-      const missing = sessions.filter((session) => !ranked.has(session.id)).map((session) => session.id);
-      const baseOrder = missing.length ? [...current.order, ...missing] : current.order;
-      return {
-        ...current,
-        pinned: reorderedPinned.length > 0 ? reorderSubsetInPlace(current.pinned, reorderedPinned) : current.pinned,
-        order: reorderedNormal.length > 0 ? reorderSubsetInPlace(baseOrder, reorderedNormal) : current.order,
-      };
-    });
+    const pinnedSet = new Set(arrangement.pinned);
+    const reorderedPinned = ids.filter((id) => pinnedSet.has(id));
+    const reorderedNormal = ids.filter((id) => !pinnedSet.has(id));
+    const ranked = new Set([...arrangement.order, ...arrangement.pinned]);
+    const missing = sessions.filter((session) => !ranked.has(session.id)).map((session) => session.id);
+    const baseOrder = missing.length ? [...arrangement.order, ...missing] : arrangement.order;
+    const nextPinned = reorderedPinned.length > 0 ? reorderSubsetInPlace(arrangement.pinned, reorderedPinned) : arrangement.pinned;
+    const nextOrder = reorderedNormal.length > 0 ? reorderSubsetInPlace(baseOrder, reorderedNormal) : arrangement.order;
+    setArrangement((current) => ({
+      ...current,
+      pinned: nextPinned,
+      order: nextOrder,
+    }));
+    if (reorderedPinned.length > 0) {
+      nextPinned.forEach((sessionId, index) => {
+        persistSessionMeta({ sessionId, pinned: true, sortOrder: index });
+      });
+    }
+    if (reorderedNormal.length > 0) {
+      nextOrder.forEach((sessionId, index) => {
+        persistSessionMeta({ sessionId, sortOrder: index });
+      });
+    }
   }
 
   function stepSession(step: 1 | -1) {
@@ -7059,7 +7159,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     if (currentRow) {
       const currentPinned = pinnedIds.has(currentRow.id);
-      const currentStarred = starredKeys.has(sessionStarKey(currentRow));
+      const currentStarred = isSessionStarred(currentRow);
       const currentArchived = isSessionArchived(currentRow, archivedIds);
       const currentRemote = !!currentRow.projectId?.startsWith('remote:');
       items.push({
@@ -7308,6 +7408,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     archivedIds,
     pinnedIds,
     starredKeys,
+    sessionMetaById,
     selectedId,
     launcherOpen,
     dialogPlace,
@@ -7712,7 +7813,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         elapsed: elapsedOf(session),
         tone: sessionTone(session),
         pinned: pinnedIds.has(session.id),
-        starred: starredKeys.has(sessionStarKey(session)),
+        starred: isSessionStarred(session),
         archived: isSessionArchived(session, archivedIds),
         attention: attentionIds.has(session.id),
         requestKinds: acpInboxRequests(acpStore.get(session.id)?.snapshot).map(request => request.kind),
@@ -7733,7 +7834,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         isWorktree: rowIsWorktree,
       };
     });
-  }, [activeTargetId, archivedIds, arrangedHostSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, remoteProjects, reviewStates, semanticsById, sessions, gridSlots, starredKeys, t, titles, tools, unreadIds]);
+  }, [activeTargetId, archivedIds, arrangedHostSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, remoteProjects, reviewStates, semanticsById, sessionMetaById, sessions, gridSlots, starredKeys, t, titles, tools, unreadIds]);
   const railSessions = useMemo(() => {
     if (!matchingSessionIds) return hostRailSessions;
     return hostRailSessions.filter((item) => matchingSessionIds.has(item.session.id));
@@ -8088,27 +8189,49 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
+  async function launchTeamMember(team: TeamRecord, member: TeamMemberRecord): Promise<string | null> {
+    const trimmedModel = member.model?.trim() || '';
+    const launched = await agentTeam.launchMember(team.id, member.id, {
+      toolId: member.toolId,
+      projectId: team.projectId,
+      sessionId: null,
+      directory: member.worktreePath || team.workspaceDir || null,
+      mode: member.permissionProfile === 'auto_yolo' ? 'yolo' : 'normal',
+      interaction: member.launchMode,
+      worktreeIntent: member.sharedDirectory ? 'given' : 'explicit',
+      taskText: `${team.name} · ${member.name}`,
+      ...(member.launchMode === 'acp' && trimmedModel
+        ? { acpInitialSettings: [{ selector: 'model' as const, value: trimmedModel }] }
+        : {}),
+    });
+    const sessionId = launched.launch.sessionId ?? null;
+    if (sessionId && member.launchMode === 'acp') {
+      if (member.permissionProfile === 'workspace_safe') {
+        await acp.setPermissionProfile(sessionId, 'workspace_safe');
+      }
+      const snap = await acp.session(sessionId).catch(() => null);
+      if (snap) registerConversation(snap);
+    }
+    return sessionId;
+  }
+
   async function handleTeamCreated(detail: TeamDetail, autoLaunchMembers: boolean) {
     setSelectedTeamId(detail.team.id);
     setTeams((prev) => [detail.team, ...prev.filter((item) => item.id !== detail.team.id)]);
+    setTeamLaunchNotice(null);
     if (autoLaunchMembers && nativeAvailable) {
+      const failures: string[] = [];
       for (const member of detail.members) {
         try {
-          const launched = await agentTeam.launchMember(detail.team.id, member.id, {
-            toolId: member.toolId,
-            projectId: detail.team.projectId,
-            sessionId: null,
-            directory: member.worktreePath || detail.team.workspaceDir || null,
-            mode: member.permissionProfile === 'auto_yolo' ? 'yolo' : 'normal',
-            interaction: member.launchMode,
-            worktreeIntent: member.sharedDirectory ? 'given' : 'explicit',
-            taskText: `${detail.team.name} · ${member.name}`,
-          });
-          if (launched.launch.sessionId && member.launchMode === 'acp') {
-            const snap = await acp.session(launched.launch.sessionId).catch(() => null);
-            if (snap) registerConversation(snap);
-          }
-        } catch { /* individual member launch failure is recorded in team detail */ }
+          await launchTeamMember(detail.team, member);
+        } catch (err) {
+          failures.push(`${member.name}: ${formatFailure(err, t('sessions.teamMemberLaunchFailed', { name: member.name }), '')}`);
+        }
+      }
+      if (failures.length > 0) {
+        const message = t('sessions.teamLaunchPartialFailure', { details: failures.join('；') });
+        setNotice(message);
+        setTeamLaunchNotice(message);
       }
       setReload((value) => value + 1);
     }
@@ -9428,21 +9551,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                               <span>{t('sessions.quickHandoffBack')}</span>
                             </button>
                           )}
-                          {family.length > 1 && (
-                            <span className={styles.lineageWrap}>
+                          {family.length > 1 && (() => {
+                            const lineageOpen = lineageMenuSessionId === current.id;
+                            return (
+                            <span className={styles.lineageWrap} data-branch-lineage-wrap={current.id}>
                               <button
                                 type="button"
                                 className={styles.lineageChip}
-                                data-branch-lineage-trigger=""
+                                data-branch-lineage-trigger={current.id}
                                 aria-haspopup="menu"
-                                aria-expanded={lineageMenuOpen}
-                                onClick={() => setLineageMenuOpen((v) => !v)}
+                                aria-expanded={lineageOpen}
+                                onClick={() => setLineageMenuSessionId((openId) => (openId === current.id ? null : current.id))}
                               >
                                 <Icon name="branch" size={11} />
                                 <span>{t('sessions.branchLineageLabel', { count: family.length })}</span>
                               </button>
-                              {lineageMenuOpen && (
-                                <div className={styles.lineageMenu} role="menu" data-branch-lineage-menu="">
+                              {lineageOpen && (
+                                <div className={styles.lineageMenu} role="menu" data-branch-lineage-menu={current.id}>
                                   {family.map((item) => (
                                     <button
                                       key={item.id}
@@ -9451,7 +9576,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                                       aria-checked={item.id === current.id}
                                       data-lineage-item={item.id}
                                       onClick={() => {
-                                        setLineageMenuOpen(false);
+                                        setLineageMenuSessionId(null);
                                         if (item.id !== current.id) selectSession(item.id, !acpStore.has(item.id));
                                       }}
                                     >
@@ -9462,7 +9587,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                                 </div>
                               )}
                             </span>
-                          )}
+                            );
+                          })()}
                         </>
                       );
                     })()}
@@ -10138,7 +10264,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const declared = conversationSnapshot?.agent?.sessionCapabilities;
       const isRemote = !!session.projectId?.startsWith('remote:');
       const pinned = pinnedIds.has(session.id);
-      const starred = starredKeys.has(sessionStarKey(session));
+      const starred = isSessionStarred(session);
       const archived = isSessionArchived(session, archivedIds);
       const grantsCount = conversationSnapshot?.grants?.length ?? 0;
       const diagnosticsLabel = diagnosticsCount > 0 ? t('sessions.acpDiagnostics', { count: diagnosticsCount }) : t('sessions.acpDiagnosticsMenuTitle');
@@ -10827,13 +10953,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       selectedTeamId={selectedTeamId}
       tools={tools}
       inboxItems={globalInboxItems}
-      onSelectTeam={setSelectedTeamId}
+      launchNotice={teamLaunchNotice}
+      onDismissLaunchNotice={() => setTeamLaunchNotice(null)}
+      onSelectTeam={(id) => {
+        setTeamLaunchNotice(null);
+        setSelectedTeamId(id);
+      }}
       onOpenCreateTeam={() => setTeamLaunchOpen(true)}
       onTeamsChanged={() => void reloadTeams()}
+      onLaunchMember={async (team, member) => {
+        await launchTeamMember(team, member);
+        setReload((value) => value + 1);
+      }}
       onFocusSession={(sessionId) => selectSession(sessionId, !acpStore.has(sessionId))}
       onInspectDiff={(sessionId) => {
-        selectSession(sessionId, false);
-        requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
+        if (acpStore.has(sessionId)) {
+          selectSession(sessionId, false);
+          requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
+          return;
+        }
+        const targetSession = scopedSessions.find((item) => item.id === sessionId);
+        if (targetSession) void startStageReview(targetSession);
       }}
       onReviewTwiglane={(sessionId) => {
         const targetSession = scopedSessions.find((item) => item.id === sessionId);
@@ -10841,7 +10981,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }}
       onRespondInboxInline={respondInboxInline}
       onSelectInboxItem={selectInboxItem}
-      onClose={() => setTeamMissionOpen(false)}
+      onClose={() => {
+        setTeamLaunchNotice(null);
+        setTeamMissionOpen(false);
+      }}
     />
     <SessionDistillDialog
       request={distillRequest}

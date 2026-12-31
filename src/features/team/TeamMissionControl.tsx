@@ -9,12 +9,14 @@ import { agentTeam, nativeAvailable, onTeamMailbox, onTeamUpdated } from '../../
 import type { AdapterDescriptor } from '../../types/native';
 import type {
   MailboxKind,
+  MemberStatus,
   TaskStatus,
   TeamDetail,
   TeamMemberRecord,
   TeamRecord,
   TeamStatus,
   TeamTaskRecord,
+  VerificationGate,
 } from '../../types/team';
 import type { GlobalInboxItem } from '../sessions/GlobalInboxPopover';
 import {
@@ -34,9 +36,12 @@ export type TeamMissionControlProps = {
   selectedTeamId: string | null;
   tools: AdapterDescriptor[];
   inboxItems: readonly GlobalInboxItem[];
+  launchNotice?: string | null;
+  onDismissLaunchNotice?: () => void;
   onSelectTeam: (teamId: string) => void;
   onOpenCreateTeam: () => void;
   onTeamsChanged: () => void;
+  onLaunchMember?: (team: TeamRecord, member: TeamMemberRecord) => Promise<void>;
   onFocusSession: (sessionId: string) => void;
   onInspectDiff?: (sessionId: string) => void;
   onReviewTwiglane?: (sessionId: string) => void;
@@ -50,6 +55,13 @@ type MissionTab = 'tasks' | 'members' | 'mailbox' | 'approvals';
 function teamStatusTone(status: TeamStatus): 'success' | 'warning' | 'danger' | 'neutral' {
   if (status === 'active' || status === 'completed') return 'success';
   if (status === 'paused' || status === 'waiting_human') return 'warning';
+  if (status === 'failed') return 'danger';
+  return 'neutral';
+}
+
+function memberStatusTone(status: MemberStatus): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (status === 'busy') return 'success';
+  if (status === 'waiting_approval' || status === 'paused') return 'warning';
   if (status === 'failed') return 'danger';
   return 'neutral';
 }
@@ -72,9 +84,12 @@ export function TeamMissionControl({
   selectedTeamId,
   tools,
   inboxItems,
+  launchNotice,
+  onDismissLaunchNotice,
   onSelectTeam,
   onOpenCreateTeam,
   onTeamsChanged,
+  onLaunchMember,
   onFocusSession,
   onInspectDiff,
   onReviewTwiglane,
@@ -98,6 +113,9 @@ export function TeamMissionControl({
   const [newTaskPaths, setNewTaskPaths] = useState('');
   const [newTaskDeps, setNewTaskDeps] = useState<string[]>([]);
   const [newTaskAssignee, setNewTaskAssignee] = useState('');
+  const [newTaskGateKind, setNewTaskGateKind] = useState<'none' | 'command' | 'reviewer'>('none');
+  const [newTaskGateCommand, setNewTaskGateCommand] = useState('');
+  const [newTaskGateReviewerId, setNewTaskGateReviewerId] = useState('');
 
   // Mailbox compose state
   const [mailTo, setMailTo] = useState<string>('__broadcast__');
@@ -229,6 +247,13 @@ export function TeamMissionControl({
 
   async function handleAddTask() {
     if (!activeTeamId || !newTaskTitle.trim()) return;
+    let verificationGate: VerificationGate | null = null;
+    if (newTaskGateKind === 'command' && newTaskGateCommand.trim()) {
+      const parts = newTaskGateCommand.trim().split(/\s+/);
+      verificationGate = { kind: 'command', command: parts[0], args: parts.slice(1) };
+    } else if (newTaskGateKind === 'reviewer' && newTaskGateReviewerId) {
+      verificationGate = { kind: 'reviewer', reviewerMemberId: newTaskGateReviewerId };
+    }
     await runAction('add-task', async () => {
       await agentTeam.createTasks(activeTeamId, [
         {
@@ -237,6 +262,7 @@ export function TeamMissionControl({
           ownedPaths: splitMultilineList(newTaskPaths),
           dependsOn: newTaskDeps,
           assignedMemberId: newTaskAssignee || null,
+          verificationGate,
         },
       ]);
       setNewTaskTitle('');
@@ -244,6 +270,9 @@ export function TeamMissionControl({
       setNewTaskPaths('');
       setNewTaskDeps([]);
       setNewTaskAssignee('');
+      setNewTaskGateKind('none');
+      setNewTaskGateCommand('');
+      setNewTaskGateReviewerId('');
       setAddingTask(false);
     });
   }
@@ -417,7 +446,12 @@ export function TeamMissionControl({
               {loading && <span className={styles.loadingNote}>{t('sessions.loading')}</span>}
             </div>
 
-            {error && <p className={styles.error} role="alert">{error}</p>}
+            {launchNotice && (
+              <p className={styles.error} role="alert" data-team-launch-notice="">
+                {launchNotice}
+              </p>
+            )}
+            {error && <p className={styles.error} role="alert" data-team-error="">{error}</p>}
 
             {detail && tab === 'tasks' && (
               <section className={styles.panel} data-team-tasks-panel="">
@@ -489,6 +523,40 @@ export function TeamMissionControl({
                         ]}
                         onChange={setNewTaskAssignee}
                       />
+                    </div>
+                    <div className={styles.inlineFormRow}>
+                      <Segmented<'none' | 'command' | 'reviewer'>
+                        size="sm"
+                        label={t('sessions.teamTaskGateKind')}
+                        value={newTaskGateKind}
+                        onChange={(nextKind) => {
+                          setNewTaskGateKind(nextKind);
+                          if (nextKind === 'reviewer' && !newTaskGateReviewerId) {
+                            setNewTaskGateReviewerId(detail.members[0]?.id ?? '');
+                          }
+                        }}
+                        options={[
+                          { value: 'none', label: t('sessions.teamTaskGateNone') },
+                          { value: 'command', label: t('sessions.teamTaskGateCommand') },
+                          { value: 'reviewer', label: t('sessions.teamTaskGateReviewer') },
+                        ]}
+                      />
+                      {newTaskGateKind === 'command' && (
+                        <input
+                          type="text"
+                          value={newTaskGateCommand}
+                          placeholder={t('sessions.teamTaskGateCmdPlaceholder')}
+                          onChange={(event) => setNewTaskGateCommand(event.currentTarget.value)}
+                        />
+                      )}
+                      {newTaskGateKind === 'reviewer' && (
+                        <FilterSelect
+                          label={t('sessions.teamTaskGateReviewerSelect')}
+                          value={newTaskGateReviewerId}
+                          options={detail.members.map((m) => ({ value: m.id, label: m.name }))}
+                          onChange={setNewTaskGateReviewerId}
+                        />
+                      )}
                     </div>
                     {detail.tasks.length > 0 && (
                       <div className={styles.depList}>
@@ -669,12 +737,16 @@ export function TeamMissionControl({
                         <ToolIcon toolId={member.toolId} size={16} />
                         <strong>{member.name}</strong>
                         {member.isLead && <Badge>{t('sessions.teamLeadBadge')}</Badge>}
-                        <Badge tone={member.status === 'busy' || member.status === 'idle' ? 'success' : member.status === 'failed' ? 'danger' : 'warning'} dot>
+                        <Badge tone={memberStatusTone(member.status)} dot data-team-member-status={member.status}>
                           {t(`sessions.teamMemberStatus_${member.status}`)}
                         </Badge>
                         <span className={styles.metaChip}>{toolName(member.toolId)}</span>
                         <span className={styles.metaChip}>
                           {member.launchMode === 'acp' ? t('sessions.acpModeChat') : t('sessions.acpModeTerminal')}
+                        </span>
+                        {member.model && <span className={styles.metaChip} data-team-member-model-badge="">{member.model}</span>}
+                        <span className={styles.metaChip}>
+                          {t(`sessions.acpPermissionProfile_${member.permissionProfile}`, { defaultValue: member.permissionProfile })}
                         </span>
                         <span className={styles.metaChip}>
                           {member.transportMode === 'mcp' ? 'MCP' : 'CLI env'}
@@ -697,6 +769,22 @@ export function TeamMissionControl({
                         </span>
                       </div>
                       <div className={styles.cardActions}>
+                        {!member.sessionId && onLaunchMember && !isTeamTerminal(detail.team.status) && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={!!busyAction}
+                            data-team-launch-member={member.id}
+                            onClick={() =>
+                              void runAction(`launch:${member.id}`, async () => {
+                                onDismissLaunchNotice?.();
+                                await onLaunchMember(detail.team, member);
+                              })
+                            }
+                          >
+                            {t('sessions.teamLaunchMember')}
+                          </Button>
+                        )}
                         {member.sessionId && (
                           <Button
                             size="sm"
@@ -709,11 +797,12 @@ export function TeamMissionControl({
                             {t('sessions.teamFocusSession')}
                           </Button>
                         )}
-                        {member.sessionId && onInspectDiff && (
+                        {member.sessionId && member.launchMode === 'acp' && onInspectDiff && (
                           <Button
                             size="sm"
                             variant="ghost"
                             icon={<Icon name="gitCompare" size={13} />}
+                            data-team-inspect-diff={member.id}
                             onClick={() => {
                               onInspectDiff(member.sessionId!);
                               onClose();
@@ -727,6 +816,7 @@ export function TeamMissionControl({
                             size="sm"
                             variant="ghost"
                             icon={<Icon name="arrowUpRight" size={13} />}
+                            data-team-review-twiglane={member.id}
                             onClick={() => {
                               onReviewTwiglane(member.sessionId!);
                               onClose();

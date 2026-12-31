@@ -17,11 +17,15 @@ import type {
 } from '../../types/team';
 import {
   buildDefaultTeamMembers,
+  createDraftMemberId,
   DEFAULT_MAX_AUTO_ROUNDS,
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MAX_GATE_RETRIES,
+  inferRolePresetId,
   splitMultilineList,
+  TEAM_ROLE_PRESETS,
   validateTeamDraft,
+  type TeamRolePresetId,
   type TeamTaskDraft,
 } from './teamModel';
 import styles from './TeamLaunchDialog.module.css';
@@ -45,6 +49,8 @@ type EditableTask = {
   dependsOn: string[];
   gateKind: 'none' | 'command' | 'reviewer';
   gateCommand: string;
+  gateReviewerMemberId: string;
+  gateReviewerInstructions: string;
 };
 
 export function TeamLaunchDialog({
@@ -84,7 +90,13 @@ export function TeamLaunchDialog({
     setMaxAutoRounds(DEFAULT_MAX_AUTO_ROUNDS);
     setMaxGateRetries(DEFAULT_MAX_GATE_RETRIES);
     setCostBudget('');
-    setMembers(buildDefaultTeamMembers(launchableTools, preferredToolId));
+    setMembers(
+      buildDefaultTeamMembers(launchableTools, preferredToolId).map((member) => ({
+        ...member,
+        id: member.id ?? createDraftMemberId(),
+        model: member.model ?? '',
+      })),
+    );
     setTasks([]);
     setAutoLaunch(true);
     setSubmitting(false);
@@ -99,11 +111,23 @@ export function TeamLaunchDialog({
   }, [costBudget]);
 
   const draftInput = useMemo<CreateTeamInput>(() => {
+    const normalizedMembers: CreateTeamMemberInput[] = members.map((member) => ({
+      ...member,
+      model: member.model?.trim() ? member.model.trim() : null,
+      rolePrompt: member.rolePrompt?.trim() ?? '',
+    }));
     const taskInputs: TeamTaskDraft[] = tasks.map((task) => {
       let verificationGate: VerificationGate | null = null;
       if (task.gateKind === 'command' && task.gateCommand.trim()) {
         const parts = task.gateCommand.trim().split(/\s+/);
         verificationGate = { kind: 'command', command: parts[0], args: parts.slice(1) };
+      } else if (task.gateKind === 'reviewer' && task.gateReviewerMemberId.trim()) {
+        const instructions = task.gateReviewerInstructions.trim();
+        verificationGate = {
+          kind: 'reviewer',
+          reviewerMemberId: task.gateReviewerMemberId.trim(),
+          ...(instructions ? { instructions } : {}),
+        };
       }
       return {
         clientKey: task.clientKey,
@@ -124,7 +148,7 @@ export function TeamLaunchDialog({
       maxAutoRounds,
       maxGateRetries,
       costBudgetUsd: parsedBudget,
-      members,
+      members: normalizedMembers,
       tasks: taskInputs,
     };
   }, [name, goal, defaultProjectId, workspaceDir, maxConcurrency, maxAutoRounds, maxGateRetries, parsedBudget, members, tasks]);
@@ -136,19 +160,29 @@ export function TeamLaunchDialog({
   function addMember() {
     const nextTool = launchableTools[members.length % Math.max(1, launchableTools.length)];
     if (!nextTool) return;
+    const workerPreset = TEAM_ROLE_PRESETS.find((p) => p.id === 'worker');
     setMembers((prev) => [
       ...prev,
       {
+        id: createDraftMemberId(),
         name: `${nextTool.name} #${prev.length + 1}`,
-        role: 'Worker',
-        rolePrompt: '',
+        role: workerPreset?.role ?? 'Worker',
+        rolePrompt: workerPreset?.rolePrompt ?? '',
         isLead: prev.length === 0,
         toolId: nextTool.id,
         launchMode: nextTool.acp?.state === 'supported' ? 'acp' : 'terminal',
+        model: '',
         permissionProfile: 'workspace_safe',
         sharedDirectory: false,
       },
     ]);
+  }
+
+  function applyRolePreset(index: number, presetId: TeamRolePresetId) {
+    if (presetId === 'custom') return;
+    const preset = TEAM_ROLE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    updateMember(index, { role: preset.role, rolePrompt: preset.rolePrompt });
   }
 
   function updateMember(index: number, patch: Partial<CreateTeamMemberInput>) {
@@ -163,16 +197,34 @@ export function TeamLaunchDialog({
   }
 
   function removeMember(index: number) {
-    setMembers((prev) => {
-      if (prev.length <= 1) return prev;
-      const next = prev.filter((_, idx) => idx !== index);
-      if (!next.some((m) => m.isLead) && next[0]) next[0] = { ...next[0], isLead: true };
-      return next;
-    });
+    const removedId = members[index]?.id ?? null;
+    const nextMembers = members.length <= 1 ? members : members.filter((_, idx) => idx !== index);
+    if (nextMembers.length === members.length) return;
+    if (!nextMembers.some((m) => m.isLead) && nextMembers[0]) {
+      nextMembers[0] = { ...nextMembers[0], isLead: true };
+    }
+    setMembers(nextMembers);
+    if (removedId) {
+      const fallbackReviewer = nextMembers.find((m) => inferRolePresetId(m.role) === 'reviewer')?.id
+        ?? nextMembers[0]?.id
+        ?? '';
+      setTasks((prev) =>
+        prev.map((task) =>
+          task.gateReviewerMemberId === removedId
+            ? { ...task, gateReviewerMemberId: fallbackReviewer }
+            : task,
+        ),
+      );
+    }
   }
 
   function addTask() {
     const key = `t${tasks.length + 1}`;
+    const defaultReviewerId =
+      members.find((m) => inferRolePresetId(m.role) === 'reviewer')?.id
+      ?? members.find((m) => m.isLead)?.id
+      ?? members[0]?.id
+      ?? '';
     setTasks((prev) => [
       ...prev,
       {
@@ -184,6 +236,8 @@ export function TeamLaunchDialog({
         dependsOn: [],
         gateKind: 'none',
         gateCommand: '',
+        gateReviewerMemberId: defaultReviewerId,
+        gateReviewerInstructions: '',
       },
     ]);
   }
@@ -337,8 +391,9 @@ export function TeamLaunchDialog({
             {members.map((member, index) => {
               const tool = launchableTools.find((item) => item.id === member.toolId) ?? null;
               const acpSupported = tool?.acp?.state === 'supported';
+              const presetValue = inferRolePresetId(member.role);
               return (
-                <div key={index} className={styles.memberCard} data-team-member-draft={index}>
+                <div key={member.id ?? index} className={styles.memberCard} data-team-member-draft={index}>
                   <div className={styles.memberRow}>
                     <input
                       type="text"
@@ -348,9 +403,21 @@ export function TeamLaunchDialog({
                       placeholder={t('sessions.teamMemberName')}
                       onChange={(event) => updateMember(index, { name: event.currentTarget.value })}
                     />
+                    <FilterSelect
+                      label={t('sessions.teamMemberRolePreset')}
+                      value={presetValue}
+                      options={[
+                        { value: 'planner', label: t('sessions.teamRolePreset_planner') },
+                        { value: 'worker', label: t('sessions.teamRolePreset_worker') },
+                        { value: 'reviewer', label: t('sessions.teamRolePreset_reviewer') },
+                        { value: 'custom', label: t('sessions.teamRolePreset_custom') },
+                      ]}
+                      onChange={(nextPreset) => applyRolePreset(index, nextPreset as TeamRolePresetId)}
+                    />
                     <input
                       type="text"
                       className={styles.memberRole}
+                      data-team-member-role={index}
                       value={member.role ?? ''}
                       aria-label={t('sessions.teamMemberRole')}
                       placeholder={t('sessions.teamMemberRole')}
@@ -401,6 +468,15 @@ export function TeamLaunchDialog({
                         { value: 'terminal', label: t('sessions.acpModeTerminal') },
                       ]}
                     />
+                    <input
+                      type="text"
+                      className={styles.memberModel}
+                      data-team-member-model={index}
+                      value={member.model ?? ''}
+                      aria-label={t('sessions.teamMemberModel')}
+                      placeholder={t('sessions.teamMemberModelPlaceholder')}
+                      onChange={(event) => updateMember(index, { model: event.currentTarget.value })}
+                    />
                     <FilterSelect
                       label={t('sessions.acpPermissionProfileLabel')}
                       value={member.permissionProfile ?? 'workspace_safe'}
@@ -420,6 +496,15 @@ export function TeamLaunchDialog({
                       <span>{t('sessions.teamSharedDirectory')}</span>
                     </label>
                   </div>
+                  <textarea
+                    rows={1}
+                    className={styles.memberRolePrompt}
+                    data-team-member-role-prompt={index}
+                    value={member.rolePrompt ?? ''}
+                    aria-label={t('sessions.teamMemberRolePromptPlaceholder')}
+                    placeholder={t('sessions.teamMemberRolePromptPlaceholder')}
+                    onChange={(event) => updateMember(index, { rolePrompt: event.currentTarget.value })}
+                  />
                 </div>
               );
             })}
@@ -468,18 +553,62 @@ export function TeamLaunchDialog({
                       placeholder={t('sessions.teamTaskOwnedPathsPlaceholder')}
                       onChange={(event) => updateTask(idx, { ownedPathsRaw: event.currentTarget.value })}
                     />
-                    <input
-                      type="text"
-                      value={task.gateCommand}
-                      placeholder={t('sessions.teamTaskGateCmdPlaceholder')}
-                      onChange={(event) =>
+                    <Segmented<'none' | 'command' | 'reviewer'>
+                      size="sm"
+                      label={t('sessions.teamTaskGateKind')}
+                      value={task.gateKind}
+                      onChange={(nextGate) => {
+                        const fallbackReviewer =
+                          task.gateReviewerMemberId
+                          || members.find((m) => inferRolePresetId(m.role) === 'reviewer')?.id
+                          || members.find((m) => m.isLead)?.id
+                          || members[0]?.id
+                          || '';
                         updateTask(idx, {
-                          gateCommand: event.currentTarget.value,
-                          gateKind: event.currentTarget.value.trim() ? 'command' : 'none',
-                        })
-                      }
+                          gateKind: nextGate,
+                          ...(nextGate === 'reviewer' ? { gateReviewerMemberId: fallbackReviewer } : {}),
+                        });
+                      }}
+                      options={[
+                        { value: 'none', label: t('sessions.teamTaskGateNone') },
+                        { value: 'command', label: t('sessions.teamTaskGateCommand') },
+                        { value: 'reviewer', label: t('sessions.teamTaskGateReviewer') },
+                      ]}
                     />
                   </div>
+                  {task.gateKind === 'command' && (
+                    <div className={styles.gateRow}>
+                      <input
+                        type="text"
+                        data-team-task-gate-cmd={idx}
+                        value={task.gateCommand}
+                        placeholder={t('sessions.teamTaskGateCmdPlaceholder')}
+                        onChange={(event) => updateTask(idx, { gateCommand: event.currentTarget.value })}
+                      />
+                    </div>
+                  )}
+                  {task.gateKind === 'reviewer' && (
+                    <div className={styles.gateRow}>
+                      <FilterSelect
+                        label={t('sessions.teamTaskGateReviewerSelect')}
+                        value={task.gateReviewerMemberId}
+                        options={members
+                          .filter((m) => Boolean(m.id))
+                          .map((m) => ({
+                            value: m.id!,
+                            label: m.name.trim() || m.role || m.toolId,
+                          }))}
+                        onChange={(reviewerMemberId) => updateTask(idx, { gateReviewerMemberId: reviewerMemberId })}
+                      />
+                      <input
+                        type="text"
+                        data-team-task-gate-instructions={idx}
+                        value={task.gateReviewerInstructions}
+                        placeholder={t('sessions.teamTaskGateReviewerInstructionsPlaceholder')}
+                        onChange={(event) => updateTask(idx, { gateReviewerInstructions: event.currentTarget.value })}
+                      />
+                    </div>
+                  )}
                   {tasks.length > 1 && (
                     <div className={styles.depRow}>
                       <span>{t('sessions.teamTaskDependsOn')}</span>

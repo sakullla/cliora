@@ -30,6 +30,49 @@ export const TASK_STATUS_ORDER: readonly TaskStatus[] = [
   'cancelled',
 ];
 
+export type TeamRolePresetId = 'planner' | 'worker' | 'reviewer' | 'custom';
+
+export const TEAM_ROLE_PRESETS: ReadonlyArray<{
+  id: Exclude<TeamRolePresetId, 'custom'>;
+  role: string;
+  rolePrompt: string;
+}> = [
+  {
+    id: 'planner',
+    role: 'Planner / Lead',
+    rolePrompt: 'Decompose goals into a DAG with ownedPaths and acceptance criteria, coordinate teammates, and verify results.',
+  },
+  {
+    id: 'worker',
+    role: 'Worker',
+    rolePrompt: 'Claim ready tasks, respect ownedPaths leases, run verification checks, and report concise summaries.',
+  },
+  {
+    id: 'reviewer',
+    role: 'Reviewer',
+    rolePrompt: 'Independently review completed changes against acceptance criteria, identify regressions, and approve or request fixes via verification gates.',
+  },
+];
+
+let draftMemberSeq = 1;
+
+/** Generates a unique draft member ID accepted by Rust `CreateTeamMemberInput.id` so Reviewer gates can reference draft members before submit. */
+export function createDraftMemberId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `member-${Date.now()}-${draftMemberSeq++}`;
+}
+
+/** Infers the matching built-in role preset for a member role label. */
+export function inferRolePresetId(role?: string | null): TeamRolePresetId {
+  const normalized = (role ?? '').trim().toLowerCase();
+  if (normalized === 'planner / lead' || normalized === 'planner' || normalized === 'lead') return 'planner';
+  if (normalized === 'worker') return 'worker';
+  if (normalized === 'reviewer') return 'reviewer';
+  return 'custom';
+}
+
 export type TeamDraftValidationIssue =
   | { kind: 'empty_name' }
   | { kind: 'no_members' }
@@ -38,6 +81,7 @@ export type TeamDraftValidationIssue =
   | { kind: 'missing_member_name'; index: number }
   | { kind: 'invalid_guardrail'; field: 'maxConcurrency' | 'maxAutoRounds' | 'maxGateRetries' | 'costBudgetUsd' }
   | { kind: 'missing_task_title'; index: number }
+  | { kind: 'missing_reviewer_member'; index: number }
   | { kind: 'task_cycle'; cycle: string[] };
 
 export type TeamCoordinationSummary = {
@@ -170,9 +214,16 @@ export function validateTeamDraft(input: CreateTeamInput): TeamDraftValidationIs
   if (input.costBudgetUsd != null && (!Number.isFinite(input.costBudgetUsd) || input.costBudgetUsd <= 0)) {
     issues.push({ kind: 'invalid_guardrail', field: 'costBudgetUsd' });
   }
+  const memberIds = new Set(members.map((m) => m.id?.trim()).filter((id): id is string => Boolean(id)));
   const tasks = input.tasks ?? [];
   tasks.forEach((task, index) => {
     if (!task.title.trim()) issues.push({ kind: 'missing_task_title', index });
+    if (task.verificationGate?.kind === 'reviewer') {
+      const reviewerId = task.verificationGate.reviewerMemberId?.trim() ?? '';
+      if (!reviewerId || (memberIds.size > 0 && !memberIds.has(reviewerId))) {
+        issues.push({ kind: 'missing_reviewer_member', index });
+      }
+    }
   });
   const cycle = detectTaskCycle(
     tasks.map((task, idx) => ({

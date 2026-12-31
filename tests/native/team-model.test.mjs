@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   buildDefaultTeamMembers,
   computeCoordinationOverhead,
+  createDraftMemberId,
   detectTaskCycle,
   filterAndSortTeamTasks,
   findTaskLeaseOverlaps,
+  inferRolePresetId,
   isTeamActive,
   pathsOverlap,
   splitMultilineList,
@@ -184,4 +186,47 @@ test('computeCoordinationOverhead and buildDefaultTeamMembers work without hardc
   assert.equal(isTeamActive({ status: 'disbanded' }), false);
   assert.deepEqual(splitMultilineList('src/a.ts, src/b.ts\nsrc/c.ts'), ['src/a.ts', 'src/b.ts', 'src/c.ts']);
   assert.equal(utf8ByteLength('你好'), 6);
+});
+
+test('createDraftMemberId, inferRolePresetId, and Reviewer verification gate validation work accurately', () => {
+  const id1 = createDraftMemberId();
+  const id2 = createDraftMemberId();
+  assert.ok(id1.length > 0 && id2.length > 0 && id1 !== id2);
+
+  assert.equal(inferRolePresetId('Planner / Lead'), 'planner');
+  assert.equal(inferRolePresetId('Worker'), 'worker');
+  assert.equal(inferRolePresetId('Reviewer'), 'reviewer');
+  assert.equal(inferRolePresetId('Security Auditor'), 'custom');
+
+  const badReviewerIssues = validateTeamDraft({
+    name: 'Review Team',
+    members: [
+      { id: 'm-lead', name: 'Lead', isLead: true, toolId: 'cli-a', launchMode: 'acp' },
+      { id: 'm-rev', name: 'Reviewer', isLead: false, toolId: 'cli-b', launchMode: 'acp' },
+    ],
+    tasks: [
+      {
+        clientKey: 't1',
+        title: 'Audit changes',
+        verificationGate: { kind: 'reviewer', reviewerMemberId: 'missing-id' },
+      },
+    ],
+  });
+  assert.ok(badReviewerIssues.some((i) => i.kind === 'missing_reviewer_member'));
+
+  const okReviewerIssues = validateTeamDraft({
+    name: 'Review Team',
+    members: [
+      { id: 'm-lead', name: 'Lead', isLead: true, toolId: 'cli-a', launchMode: 'acp' },
+      { id: 'm-rev', name: 'Reviewer', isLead: false, toolId: 'cli-b', launchMode: 'acp' },
+    ],
+    tasks: [
+      {
+        clientKey: 't1',
+        title: 'Audit changes',
+        verificationGate: { kind: 'reviewer', reviewerMemberId: 'm-rev', instructions: 'Verify edge cases' },
+      },
+    ],
+  });
+  assert.deepEqual(okReviewerIssues, []);
 });

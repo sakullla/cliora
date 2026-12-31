@@ -29,6 +29,8 @@
 .textarea,
 .memberName,
 .memberRole,
+.memberModel,
+.memberRolePrompt,
 .taskTitle,
 .taskCard input {
   width: 100%;
@@ -40,6 +42,11 @@
   background: var(--surface);
   color: var(--text);
   font-size: var(--fs-control);
+}
+
+.memberRolePrompt {
+  resize: vertical;
+  font-family: var(--font-sans);
 }
 
 .textarea {
@@ -93,7 +100,6 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface-2);
 }
@@ -101,16 +107,21 @@
 .memberRow,
 .taskTop {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
 
 .memberName {
-  flex: 1 1 160px;
+  flex: 1 1 150px;
 }
 
 .memberRole {
-  flex: 1 1 140px;
+  flex: 1 1 130px;
+}
+
+.memberModel {
+  flex: 1 1 160px;
 }
 
 .memberControls {
@@ -118,6 +129,17 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+.gateRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.gateRow > input {
+  flex: 1 1 200px;
 }
 
 .leadToggle,

@@ -494,4 +494,251 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(page.locator('[data-session-distill-dialog="prompt"]')).toBeVisible();
     await expect(page.locator('[data-distill-body]')).toContainText('Candidate A implementation summary.');
   });
+
+  test('R1/R2/R3: Team model/role-preset/Reviewer gate, workspace_safe + manual launch + error surfacing, terminal diff gating, SQLite sortOrder & lineage menu dismissal', async ({ page }) => {
+    const sess1 = snapshot({
+      id: 's1',
+      info: { title: '分支根会话', updatedAt: null, usage: null },
+      timeline: [agentMessage('m1', 'Root conversation.')],
+    });
+    const sess2 = snapshot({
+      id: 's2',
+      info: { title: '分支子会话', updatedAt: null, usage: null },
+      timeline: [agentMessage('m2', 'Forked conversation.')],
+    });
+
+    // Seed stale localStorage that contradicts authoritative SQLite metadata.
+    await page.addInitScript(() => {
+      localStorage.setItem('cliora:workbench-session-names', JSON.stringify({ s1: 'Stale Local Name' }));
+      localStorage.setItem('cliora:workbench-rail-arrange', JSON.stringify({ pinned: [], order: ['s1', 's2'] }));
+    });
+
+    await installAcpMock(page, { conversations: [sess1, sess2] });
+    await installDesktopFeatureStubs(page, {
+      teams: [],
+      sessionMeta: [
+        {
+          sessionId: 's2',
+          starred: false,
+          pinned: false,
+          sortOrder: 0,
+          archived: false,
+          customName: 'SQLite 优先名称',
+          parentSessionId: 's1',
+          forkAnchorId: 'm1',
+          handoffSourceId: null,
+          meta: {},
+          updatedAt: Date.now(),
+        },
+        {
+          sessionId: 's1',
+          starred: false,
+          pinned: false,
+          sortOrder: 1,
+          archived: false,
+          customName: null,
+          parentSessionId: null,
+          forkAnchorId: null,
+          handoffSourceId: null,
+          meta: {},
+          updatedAt: Date.now(),
+        },
+      ],
+    });
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await openWorkbench(page);
+
+    // 1) Authoritative SQLite metadata overrides stale localStorage (customName + sortOrder puts s2 before s1).
+    const railTabs = page.getByRole('tablist', { name: '会话列表' }).getByRole('tab');
+    await expect(railTabs).toHaveCount(2);
+    await expect(railTabs.nth(0)).toContainText('SQLite 优先名称');
+    await expect(railTabs.nth(1)).toContainText('分支根会话');
+    await expect(railTabs.nth(1)).not.toContainText('Stale Local Name');
+
+    // 2) Branch lineage menu opens scoped to session and dismisses on outside pointerdown and Escape.
+    const activeSid = await page.locator('[data-branch-lineage-trigger]').first().getAttribute('data-branch-lineage-trigger');
+    expect(activeSid).toBeTruthy();
+    const lineageTrigger = page.locator(`[data-branch-lineage-trigger="${activeSid}"]`);
+    await expect(lineageTrigger).toBeVisible();
+    await lineageTrigger.click();
+    await expect(page.locator(`[data-branch-lineage-menu="${activeSid}"]`)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator(`[data-branch-lineage-menu="${activeSid}"]`)).toHaveCount(0);
+    await lineageTrigger.click();
+    await expect(page.locator(`[data-branch-lineage-menu="${activeSid}"]`)).toBeVisible();
+    await page.getByRole('log').click();
+    await expect(page.locator(`[data-branch-lineage-menu="${activeSid}"]`)).toHaveCount(0);
+
+    // 3) Create Agent Team with member model, rolePrompt, Reviewer verification gate, and deferred launch (autoLaunch unchecked).
+    await openPaneMenuItem(page, '创建自主 Agent Team');
+    const dialog = page.locator('[data-team-launch-dialog]');
+    await expect(dialog).toBeVisible();
+    await dialog.locator('[data-team-name-input]').fill('Review Gate Squad');
+    await dialog.locator('[data-team-member-model="0"]').fill('gpt-5.4');
+    await dialog.locator('[data-team-member-role-prompt="0"]').fill('Lead architect');
+
+    // Switch member #2 to Terminal mode so we also verify Inspect Diff is gated for terminal members.
+    await dialog.locator('[data-team-member-draft="1"]').getByRole('radio', { name: '终端' }).click();
+
+    // Add task with Reviewer gate.
+    await dialog.locator('[data-team-add-task]').click();
+    await dialog.locator('[data-team-task-draft="0"] input').first().fill('Implement auth guard');
+    await dialog.locator('[data-team-task-draft="0"]').getByRole('radio', { name: 'Reviewer 门禁' }).click();
+    await dialog.locator('[data-team-task-gate-instructions="0"]').fill('Check lease isolation');
+
+    // Uncheck auto launch so members start unlaunched.
+    await page.getByLabel('创建后立即启动全部成员会话').uncheck();
+    await page.locator('[data-team-create-submit]').click();
+
+    const mc = page.locator('[data-team-mission-control]');
+    await expect(mc).toBeVisible();
+    await expect(mc.locator('[data-team-tasks-panel]')).toContainText('Reviewer 复核');
+
+    // Switch to Members tab: idle badge is NOT green success, and unlaunched members expose Launch button.
+    await mc.getByRole('radio', { name: /成员/ }).click();
+    const memberCards = mc.locator('[data-team-member-card]');
+    await expect(memberCards).toHaveCount(2);
+    await expect(memberCards.first().locator('[data-team-member-model-badge]')).toContainText('gpt-5.4');
+    await expect(memberCards.first().locator('[data-team-member-status="idle"]')).toHaveAttribute('data-tone', 'neutral');
+
+    // Manually launch ACP member #0 -> sends acpInitialSettings model + acp_set_permission_profile('workspace_safe').
+    await memberCards.nth(0).locator('[data-team-launch-member]').click();
+    await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamPermissionProfiles.length)).toBe(1);
+    const launchState = await page.evaluate(() => ({
+      requests: (window as any).__featureStubState.teamLaunchRequests,
+      profiles: (window as any).__featureStubState.teamPermissionProfiles,
+    }));
+    expect(launchState.requests[0].request.acpInitialSettings).toEqual([{ selector: 'model', value: 'gpt-5.4' }]);
+    expect(launchState.profiles[0][1]).toBe('workspace_safe');
+    await expect(memberCards.nth(0).locator('[data-team-inspect-diff]')).toBeVisible();
+
+    // Manually launch terminal member #1 -> terminal member hides Inspect Diff (no dead button) and keeps Twiglane review.
+    await memberCards.nth(1).locator('[data-team-launch-member]').click();
+    await expect(memberCards.nth(1).locator('[data-team-review-twiglane]')).toBeVisible();
+    await expect(memberCards.nth(1).locator('[data-team-inspect-diff]')).toHaveCount(0);
+  });
+
+  test('R2: HomeComposer Compare button keeps worktree mode for workspace-backed projects so basePreview loads', async ({ page }) => {
+    await page.addInitScript(() => {
+      const basePreviewCalls: string[] = [];
+      const tool = {
+        id: 'codex',
+        name: 'Codex',
+        interfaceFormats: [],
+        yoloAvailable: true,
+        resumeLatestAvailable: false,
+        projectModelOverride: false,
+        launchForm: 'terminal',
+        acp: { state: 'supported', protocol: 'v2' },
+        launch: { state: 'available', reason: '' },
+        history: { state: 'available', reason: '' },
+      };
+      const project = {
+        id: 'proj-ws-1',
+        name: 'cliora',
+        path: '/tmp/cliora-repo',
+        available: true,
+        preferredTool: 'codex',
+        lastOpened: Date.now(),
+        modelOverrides: {},
+        selectedProfiles: {},
+        appliedProfiles: {},
+        reapplyProfiles: {},
+        workspaceBacked: true,
+      };
+      Object.assign(window, {
+        isTauri: true,
+        __homeCompareBaseCalls: basePreviewCalls,
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+        __TAURI_INTERNALS__: {
+          transformCallback: () => 0,
+          invoke: async (command: string, args: Record<string, unknown> = {}) => {
+            if (command === 'get_bootstrap') {
+              return {
+                preferences: {
+                  schema_version: 1,
+                  managed_tools: ['codex'],
+                  theme: 'light',
+                  language: 'zh',
+                  remote_ssh_enabled: false,
+                  onboarding_completed: true,
+                },
+                tools: [],
+              };
+            }
+            if (command === 'list_cli_adapters') return { registered: [tool], managedIds: ['codex'], preservedUnknown: [] };
+            if (command === 'list_projects') return [project];
+            if (command === 'list_business_workspaces') {
+              return [{
+                id: 'ws-1',
+                name: 'Main Workspace',
+                revision: 1,
+                manifestPath: null,
+                manifestRevision: null,
+                error: null,
+                repositories: [{
+                  id: 'repo-1',
+                  name: 'cliora',
+                  favorite: false,
+                  locations: [{
+                    id: 'loc-1',
+                    hostId: 'local',
+                    path: '/tmp/cliora-repo',
+                    projectId: 'proj-ws-1',
+                    targetId: null,
+                    available: true,
+                    kind: 'repository',
+                    reason: null,
+                    worktrees: [],
+                  }],
+                }],
+              }];
+            }
+            if (command === 'worktree_base_preview') {
+              basePreviewCalls.push(String(args.directory ?? ''));
+              return {
+                kind: 'default',
+                reference: 'main',
+                commit: 'abcdef1234567890',
+                shortCommit: 'abcdef1',
+                remote: 'origin',
+                branch: 'main',
+                proposedBranch: 'compare-task',
+                degraded: null,
+                candidates: ['main'],
+                branches: ['main'],
+                available: true,
+                reason: null,
+              };
+            }
+            if (command === 'list_workbench_compare_groups' || command === 'list_workbench_session_meta') return [];
+            if (command === 'get_launch_settings') {
+              return {
+                selected: 'workbench',
+                terminals: [{ id: 'workbench', label: 'Workbench', available: true }],
+                cliMode: 'normal',
+                projectMode: 'normal',
+                worktreeLaunch: 'direct',
+              };
+            }
+            if (command === 'get_tray_status') return { available: false, error: null };
+            if (command === 'query_prompts') return { items: [], total: 0, tags: [], nextOffset: null };
+            return command === 'plugin:event|listen' ? 0 : [];
+          },
+        },
+      });
+    });
+
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.goto('/');
+    await page.getByRole('navigation').getByRole('button', { name: '首页', exact: true }).click();
+    const composer = page.locator('[data-home-composer]');
+    await expect(composer).toBeVisible();
+    await composer.locator('textarea').fill('Compare two approaches');
+    await composer.locator('[data-home-compare]').click();
+
+    // WorkbenchLauncher opens in Compare mode with worktree basePreview loaded!
+    await expect.poll(() => page.evaluate(() => (window as any).__homeCompareBaseCalls)).toContain('/tmp/cliora-repo');
+    await expect(page.locator('[data-compare-launch-submit]')).toBeEnabled();
+  });
 });
