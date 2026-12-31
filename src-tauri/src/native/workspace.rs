@@ -2177,6 +2177,129 @@ pub fn preserve_withheld_credentials(
     Ok(files)
 }
 
+/// Resolves the effective API connection of a saved named profile (including
+/// inherited common configuration and adapter-derived settings) without opening
+/// a mutable draft session.
+pub fn resolve_saved_profile_connection(
+    registry: &Registry,
+    db: &Database,
+    profile: &RegisteredProfile,
+) -> Option<Connection> {
+    registry.get(&profile.tool)?;
+    let common = if profile.inherit_common {
+        profile::get_registered_common(db, &profile.tool).ok().flatten()
+    } else {
+        None
+    };
+    let mut source = profile.clone();
+    let _ = configuration::normalize_legacy(registry, &mut source, Scope::Global, None);
+    let baseline_files = source.files.clone();
+    let draft = ConfigurationDraft {
+        session_id: format!("batch-check-{}", profile.id),
+        revision: 0,
+        request_generation: 0,
+        native_credential_target: None,
+        scope: Scope::Global,
+        profile: source,
+        baseline_files,
+        common,
+        view: Value::Null,
+        issues: Vec::new(),
+        subject: Some(ConfigurationSubject::Profile),
+        context_id: None,
+        project_path: None,
+        descriptor: None,
+        draft_connection: None,
+        credential: Some(ConfigurationCredential::Native),
+        catalog_support: None,
+        credential_status: None,
+        source_capabilities: Vec::new(),
+        remote_target_id: None,
+    };
+    let refreshed = refresh(registry, draft);
+    refreshed
+        .draft_connection
+        .or(refreshed.profile.connection)
+        .filter(|connection| !connection.base_url.trim().is_empty())
+}
+
+/// Runs a non-billing batch connectivity check across saved named profiles for
+/// a registered CLI tool. Profiles without an API endpoint (e.g. native-login
+/// only) receive a clear `skipped` entry without aborting the batch.
+pub fn batch_check_saved_profiles<F>(
+    registry: &Registry,
+    db: &Database,
+    tool_id: &str,
+    profile_ids: Option<&[String]>,
+    credentials: &(dyn CredentialStore + Sync),
+    cancelled: F,
+) -> Result<Vec<super::models::BatchConnectionCheckResult>, String>
+where
+    F: Fn() -> bool + Sync,
+{
+    if registry.get(tool_id).is_none() {
+        return Err("CLI 适配器未注册".into());
+    }
+    let mut profiles = profile::list_registered_profiles(db, tool_id)?;
+    if let Some(filter_ids) = profile_ids {
+        profiles.retain(|item| filter_ids.iter().any(|id| id == &item.id));
+    }
+    let mut items = Vec::new();
+    let mut results_by_id = BTreeMap::new();
+    let checked_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    for item in &profiles {
+        match resolve_saved_profile_connection(registry, db, item) {
+            Some(connection) => {
+                items.push(super::models::BatchConnectionCheckItem {
+                    id: item.id.clone(),
+                    tool_id: item.tool.clone(),
+                    connection,
+                });
+            }
+            None => {
+                results_by_id.insert(
+                    item.id.clone(),
+                    super::models::BatchConnectionCheckResult {
+                        id: item.id.clone(),
+                        tool_id: item.tool.clone(),
+                        check: super::models::ConnectionCheck {
+                            format: super::models::CheckStep::new(
+                                "skipped",
+                                "此配置未设置远程 API 地址，跳过测速",
+                            ),
+                            connectivity: super::models::CheckStep::new(
+                                "skipped",
+                                "无独立 API 连接可测试",
+                            ),
+                            model_request: super::models::CheckStep::new(
+                                "skipped",
+                                "未发送模型请求",
+                            ),
+                        },
+                        checked_at,
+                        cancelled: false,
+                    },
+                );
+            }
+        }
+    }
+    for result in super::models::batch_check_registered_connections(
+        registry,
+        &items,
+        credentials,
+        cancelled,
+    ) {
+        results_by_id.insert(result.id.clone(), result);
+    }
+    Ok(profiles
+        .into_iter()
+        .filter_map(|item| results_by_id.remove(&item.id))
+        .collect())
+}
+
 #[cfg(test)]
 #[path = "workspace_tests.rs"]
 mod tests;

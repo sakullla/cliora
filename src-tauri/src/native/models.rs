@@ -1,7 +1,9 @@
 use crate::adapters::Registry;
 use std::collections::{BTreeSet, HashSet};
 use std::io::Read;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, AUTHORIZATION};
@@ -33,6 +35,35 @@ pub struct ModelDirectory {
 pub struct CheckStep {
     pub state: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+}
+
+impl CheckStep {
+    pub fn new(state: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            state,
+            message: message.into(),
+            latency_ms: None,
+            http_status: None,
+        }
+    }
+
+    pub fn with_metrics(
+        state: &'static str,
+        message: impl Into<String>,
+        latency_ms: Option<u64>,
+        http_status: Option<u16>,
+    ) -> Self {
+        Self {
+            state,
+            message: message.into(),
+            latency_ms,
+            http_status,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -43,11 +74,37 @@ pub struct ConnectionCheck {
     pub model_request: CheckStep,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchConnectionCheckItem {
+    pub id: String,
+    pub tool_id: String,
+    pub connection: Connection,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchConnectionCheckResult {
+    pub id: String,
+    pub tool_id: String,
+    pub check: ConnectionCheck,
+    pub checked_at: u64,
+    pub cancelled: bool,
+}
+
+pub const BATCH_CHECK_MAX_CONCURRENCY: usize = 3;
+
 fn step(state: &'static str, message: impl Into<String>) -> CheckStep {
-    CheckStep {
-        state,
-        message: message.into(),
-    }
+    CheckStep::new(state, message)
+}
+
+fn step_with_metrics(
+    state: &'static str,
+    message: impl Into<String>,
+    latency_ms: Option<u64>,
+    http_status: Option<u16>,
+) -> CheckStep {
+    CheckStep::with_metrics(state, message, latency_ms, http_status)
 }
 
 /// A separate, explicitly charged probe. The default path only checks the
@@ -163,26 +220,49 @@ pub fn test_registered_connection_guarded<F:Fn()->bool>(
         None => request,
     };
     if cancelled(){return ConnectionCheck {format,connectivity:step("skipped","请求已取消"),model_request:skipped()};}
+    let connectivity_started = Instant::now();
     let connectivity = match authorize(client.get(url.clone())).send() {
-        Ok(response) if response.status().is_success() => step(
-            "passed",
-            format!("模型目录可访问（HTTP {}）", response.status().as_u16()),
-        ),
-        Ok(response) if response.status().as_u16() == 404 => {
-            step("partial", "服务器可达，但没有模型目录；可直接填写模型 ID")
+        Ok(response) => {
+            let elapsed = Some(connectivity_started.elapsed().as_millis() as u64);
+            let status = response.status().as_u16();
+            if response.status().is_success() {
+                step_with_metrics(
+                    "passed",
+                    format!("模型目录可访问（HTTP {status}）"),
+                    elapsed,
+                    Some(status),
+                )
+            } else if status == 404 {
+                step_with_metrics(
+                    "partial",
+                    "服务器可达，但没有模型目录；可直接填写模型 ID",
+                    elapsed,
+                    Some(status),
+                )
+            } else if matches!(status, 401 | 403) {
+                step_with_metrics(
+                    "failed",
+                    "服务器可达，但认证失败",
+                    elapsed,
+                    Some(status),
+                )
+            } else {
+                step_with_metrics(
+                    "partial",
+                    format!("服务器返回 HTTP {status}；无法确认模型目录"),
+                    elapsed,
+                    Some(status),
+                )
+            }
         }
-        Ok(response) if matches!(response.status().as_u16(), 401 | 403) => {
-            step("failed", "服务器可达，但认证失败")
+        Err(error) => {
+            let elapsed = Some(connectivity_started.elapsed().as_millis() as u64);
+            if error.is_timeout() {
+                step_with_metrics("failed", "连接超时", elapsed, None)
+            } else {
+                step_with_metrics("failed", "无法连接服务器", elapsed, None)
+            }
         }
-        Ok(response) => step(
-            "partial",
-            format!(
-                "服务器返回 HTTP {}；无法确认模型目录",
-                response.status().as_u16()
-            ),
-        ),
-        Err(error) if error.is_timeout() => step("failed", "连接超时"),
-        Err(_) => step("failed", "无法连接服务器"),
     };
     if !allow_model_request {
         return ConnectionCheck {
@@ -226,36 +306,142 @@ pub fn test_registered_connection_guarded<F:Fn()->bool>(
         }
     };
     if cancelled(){return ConnectionCheck {format,connectivity,model_request:step("skipped","请求已取消，未发送模型请求")};}
+    let model_started = Instant::now();
     let model_request = match authorize(client.post(request_url).json(&body)).send() {
-        Ok(response) if response.status().is_success() => {
-            let mut bytes = Vec::new();
-            match response.take(2_000_001).read_to_end(&mut bytes) {
-                Ok(_) if bytes.len() <= 2_000_000 => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    Ok(value) if has_model_output(&connection.interface_format, &value) => {
-                        step("passed", "模型返回了有效输出；供应商可能计费用量")
-                    }
-                    _ => step("failed", "模型请求收到 HTTP 成功，但响应缺少所选接口格式的有效输出；请检查格式、模型或输出令牌限制，供应商仍可能计费"),
-                },
-                _ => step("failed", "模型响应无法完整读取或超过 2 MB；不能确认输出，供应商仍可能计费"),
+        Ok(response) => {
+            let status = response.status().as_u16();
+            if response.status().is_success() {
+                let mut bytes = Vec::new();
+                let read = response.take(2_000_001).read_to_end(&mut bytes);
+                let elapsed = Some(model_started.elapsed().as_millis() as u64);
+                match read {
+                    Ok(_) if bytes.len() <= 2_000_000 => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        Ok(value) if has_model_output(&connection.interface_format, &value) => {
+                            step_with_metrics("passed", "模型返回了有效输出；供应商可能计费用量", elapsed, Some(status))
+                        }
+                        _ => step_with_metrics("failed", "模型请求收到 HTTP 成功，但响应缺少所选接口格式的有效输出；请检查格式、模型或输出令牌限制，供应商仍可能计费", elapsed, Some(status)),
+                    },
+                    _ => step_with_metrics("failed", "模型响应无法完整读取或超过 2 MB；不能确认输出，供应商仍可能计费", elapsed, Some(status)),
+                }
+            } else {
+                let elapsed = Some(model_started.elapsed().as_millis() as u64);
+                step_with_metrics(
+                    "failed",
+                    format!(
+                        "模型请求返回 HTTP {status}；请检查模型、格式与配额"
+                    ),
+                    elapsed,
+                    Some(status),
+                )
             }
         }
-        Ok(response) => step(
-            "failed",
-            format!(
-                "模型请求返回 HTTP {}；请检查模型、格式与配额",
-                response.status().as_u16()
-            ),
-        ),
-        Err(error) if error.is_timeout() => {
-            step("failed", "模型请求超时，不能确认供应商是否已计费")
+        Err(error) => {
+            let elapsed = Some(model_started.elapsed().as_millis() as u64);
+            if error.is_timeout() {
+                step_with_metrics("failed", "模型请求超时，不能确认供应商是否已计费", elapsed, None)
+            } else {
+                step_with_metrics("failed", "模型请求未完成，不能确认供应商是否已计费", elapsed, None)
+            }
         }
-        Err(_) => step("failed", "模型请求未完成，不能确认供应商是否已计费"),
     };
     ConnectionCheck {
         format,
         connectivity,
         model_request,
     }
+}
+
+/// Batch non-billing connectivity check across multiple registered connections.
+/// Concurrency is strictly bounded to at most 3 simultaneous HTTP probes,
+/// cancellation is checked between and during items, and `allow_model_request`
+/// is hard-locked to `false` so batch checks can never trigger paid inference.
+pub fn batch_check_registered_connections<F>(
+    registry: &Registry,
+    items: &[BatchConnectionCheckItem],
+    credentials: &(dyn CredentialStore + Sync),
+    cancelled: F,
+) -> Vec<BatchConnectionCheckResult>
+where
+    F: Fn() -> bool + Sync,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let next_index = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<BatchConnectionCheckResult>>> =
+        (0..items.len()).map(|_| Mutex::new(None)).collect();
+    let worker_count = items.len().min(BATCH_CHECK_MAX_CONCURRENCY);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let next_index = &next_index;
+            let results = &results;
+            let cancelled = &cancelled;
+            scope.spawn(move || loop {
+                let index = next_index.fetch_add(1, Ordering::Relaxed);
+                if index >= items.len() {
+                    break;
+                }
+                let item = &items[index];
+                let entry = if cancelled() {
+                    BatchConnectionCheckResult {
+                        id: item.id.clone(),
+                        tool_id: item.tool_id.clone(),
+                        check: ConnectionCheck {
+                            format: step("skipped", "批量测速已取消"),
+                            connectivity: step("skipped", "批量测速已取消"),
+                            model_request: step("skipped", "未发送模型请求"),
+                        },
+                        checked_at: now(),
+                        cancelled: true,
+                    }
+                } else {
+                    // Hard-locked allow_model_request = false: never trigger paid model calls.
+                    let check = test_registered_connection_guarded(
+                        registry,
+                        &item.tool_id,
+                        &item.connection,
+                        credentials,
+                        false,
+                        cancelled,
+                    );
+                    let was_cancelled =
+                        cancelled() && check.connectivity.state == "skipped";
+                    BatchConnectionCheckResult {
+                        id: item.id.clone(),
+                        tool_id: item.tool_id.clone(),
+                        check,
+                        checked_at: now(),
+                        cancelled: was_cancelled,
+                    }
+                };
+                if let Ok(mut slot) = results[index].lock() {
+                    *slot = Some(entry);
+                }
+            });
+        }
+    });
+
+    results
+        .into_iter()
+        .enumerate()
+        .map(|(index, slot)| {
+            slot.into_inner()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| BatchConnectionCheckResult {
+                    id: items[index].id.clone(),
+                    tool_id: items[index].tool_id.clone(),
+                    check: ConnectionCheck {
+                        format: step("skipped", "测速未完成"),
+                        connectivity: step("skipped", "测速未完成"),
+                        model_request: step("skipped", "未发送模型请求"),
+                    },
+                    checked_at: now(),
+                    cancelled: true,
+                })
+        })
+        .collect()
 }
 
 fn has_model_output(format: &str, value: &serde_json::Value) -> bool {
@@ -664,11 +850,17 @@ mod tests {
         let free = test_connection(CliId::Codex, &connection, &NoCredential, false);
         assert_eq!(free.format.state, "passed");
         assert_eq!(free.connectivity.state, "passed");
+        assert_eq!(free.connectivity.http_status, Some(200));
+        assert!(free.connectivity.latency_ms.is_some());
         assert_eq!(free.model_request.state, "skipped");
+        assert_eq!(free.model_request.latency_ms, None);
         let paid = test_connection(CliId::Codex, &connection, &NoCredential, true);
         assert_eq!(paid.model_request.state, "passed");
+        assert_eq!(paid.model_request.http_status, Some(200));
+        assert!(paid.model_request.latency_ms.is_some());
         let empty = test_connection(CliId::Codex, &connection, &NoCredential, true);
         assert_eq!(empty.model_request.state, "failed");
+        assert_eq!(empty.model_request.http_status, Some(200));
         assert!(empty.model_request.message.contains("有效输出"));
         server.join().unwrap();
         let mut incompatible = connection;
@@ -677,6 +869,108 @@ mod tests {
         assert_eq!(rejected.format.state, "failed");
         assert_eq!(rejected.connectivity.state, "skipped");
         assert_eq!(rejected.model_request.state, "skipped");
+    }
+
+    #[test]
+    fn batch_check_bounds_concurrency_never_bills_and_supports_cancellation() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let saw_post = Arc::new(AtomicBool::new(false));
+        let active_server = Arc::clone(&active);
+        let max_active_server = Arc::clone(&max_active);
+        let saw_post_server = Arc::clone(&saw_post);
+
+        let server = thread::spawn(move || {
+            let mut handlers = Vec::new();
+            for index in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let active = Arc::clone(&active_server);
+                let max_active = Arc::clone(&max_active_server);
+                let saw_post = Arc::clone(&saw_post_server);
+                handlers.push(thread::spawn(move || {
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(current, Ordering::SeqCst);
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.starts_with("POST ") {
+                        saw_post.store(true, Ordering::SeqCst);
+                    }
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(45));
+                    let (status, body) = if index == 2 {
+                        ("401 Unauthorized", "{}")
+                    } else {
+                        ("200 OK", r#"{"data":[]}"#)
+                    };
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }));
+            }
+            for handle in handlers {
+                handle.join().unwrap();
+            }
+        });
+
+        let registry = Registry::builtins();
+        let items: Vec<BatchConnectionCheckItem> = (0..6)
+            .map(|index| BatchConnectionCheckItem {
+                id: format!("profile-{index}"),
+                tool_id: "codex".into(),
+                connection: Connection {
+                    provider_id: "fixture".into(),
+                    interface_format: "openai_responses".into(),
+                    base_url: format!("http://{address}/v1"),
+                    model: "tiny".into(),
+                    secret_ref: None,
+                    auth_env_var: None,
+                    model_records: Vec::new(),
+                },
+            })
+            .collect();
+
+        let results =
+            batch_check_registered_connections(&registry, &items, &NoCredential, || false);
+        server.join().unwrap();
+
+        assert_eq!(results.len(), 6);
+        assert!(!saw_post.load(Ordering::SeqCst));
+        assert!(
+            max_active.load(Ordering::SeqCst) <= BATCH_CHECK_MAX_CONCURRENCY,
+            "observed max concurrency {}",
+            max_active.load(Ordering::SeqCst)
+        );
+        for (index, item) in results.iter().enumerate() {
+            assert_eq!(item.id, format!("profile-{index}"));
+            assert_eq!(item.check.model_request.state, "skipped");
+            assert!(!item.cancelled);
+            assert!(item.check.connectivity.latency_ms.is_some());
+            assert!(item.check.connectivity.http_status.is_some());
+        }
+
+        // Verify cancellation immediately skips all pending checks without sending HTTP requests.
+        let cancelled =
+            batch_check_registered_connections(&registry, &items, &NoCredential, || true);
+        assert_eq!(cancelled.len(), 6);
+        assert!(cancelled
+            .iter()
+            .all(|item| item.cancelled && item.check.connectivity.state == "skipped"));
     }
 
 }

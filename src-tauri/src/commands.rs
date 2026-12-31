@@ -8776,7 +8776,7 @@ pub async fn check_configuration_connection(
                 let target = crate::remote::list_targets(db).map_err(|error| native_error(error.to_string()))?.into_iter().find(|item| item.id == target_id && item.enabled).ok_or_else(|| native_error("远程主机不可用".into()))?;
         bind_remote_target(&target)?;
                 let check = match crate::remote::probe_target(&target) {
-                    Ok(_) => models::ConnectionCheck { format: models::CheckStep { state: "passed", message: "远程 CLI 配置格式由所选主机维护".into() }, connectivity: models::CheckStep { state: "passed", message: "SSH 已连接到所选远程主机".into() }, model_request: models::CheckStep { state: "skipped", message: if allow_model_request { "模型请求需由远端 CLI 会话执行，未在本机发起".into() } else { "未发送模型请求".into() } } },
+                    Ok(_) => models::ConnectionCheck { format: models::CheckStep::new("passed", "远程 CLI 配置格式由所选主机维护"), connectivity: models::CheckStep::new("passed", "SSH 已连接到所选远程主机"), model_request: models::CheckStep::new("skipped", if allow_model_request { "模型请求需由远端 CLI 会话执行，未在本机发起" } else { "未发送模型请求" }) },
                     Err(error) => return Err(native_error(error.to_string())),
                 };
                 Ok(ConfigurationCheckResult { session_id: draft.session_id, revision: draft.revision, request_generation: draft.request_generation, check })

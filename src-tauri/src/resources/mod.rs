@@ -1,7 +1,9 @@
 pub mod mcp;
+pub mod mcp_probe;
 pub mod plugins;
 pub mod plugin_contents;
 pub mod rules;
+pub mod skill_remote;
 pub mod skills;
 pub use cliora_core::skill_manifest;
 pub mod agents;

@@ -274,6 +274,65 @@ impl UsageMetric {
             percent.is_finite().then_some(percent)
         })
     }
+
+    /// Remaining share in `0.0..=100.0`. Returns `None` for unlimited or missing
+    /// metrics so absent/errored data is never misreported as `0%`.
+    pub fn remaining_percent(&self) -> Option<f64> {
+        if self.unlimited {
+            return None;
+        }
+        let used_pct = self.percent()?;
+        Some((100.0 - used_pct).clamp(0.0, 100.0))
+    }
+
+    /// Remaining numeric reading when known; `None` for unlimited or missing data.
+    pub fn remaining_value(&self) -> Option<f64> {
+        if self.unlimited {
+            return None;
+        }
+        self.remaining
+            .or_else(|| self.used.zip(self.total).map(|(used, total)| total - used))
+            .filter(|v| v.is_finite())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaAlert {
+    pub key: String,
+    /// `low_remaining` | `depletion_risk` | `daily_budget` | `monthly_budget`
+    pub kind: String,
+    /// `warning` | `critical`
+    pub severity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    pub title: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_pct: Option<f64>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayQuotaSummary {
+    pub query_id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    /// `ok` | `low` | `depletion_risk` | `error` | `stale` | `unknown`
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+    pub display_text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

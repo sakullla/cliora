@@ -90,6 +90,7 @@ pub struct AttentionState {
     primed: AtomicBool,
     last_opened: Mutex<Option<String>>,
     completed: Mutex<HashSet<String>>,
+    quota_alert_seen: Mutex<HashSet<String>>,
     shortcut_registered: AtomicBool,
     shortcut_error: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
@@ -103,6 +104,7 @@ impl Default for AttentionState {
             primed: AtomicBool::new(false),
             last_opened: Mutex::new(None),
             completed: Mutex::new(HashSet::new()),
+            quota_alert_seen: Mutex::new(HashSet::new()),
             shortcut_registered: AtomicBool::new(false),
             shortcut_error: Mutex::new(None),
             last_error: Mutex::new(None),
@@ -177,6 +179,21 @@ impl AttentionState {
     pub(crate) fn record_completed(&self, key: &str) -> Result<bool, String> {
         let mut seen = self
             .completed
+            .lock()
+            .map_err(|_| "注意力状态暂不可用".to_owned())?;
+        if !seen.insert(key.to_owned()) {
+            return Ok(false);
+        }
+        if seen.len() > 512 {
+            seen.clear();
+        }
+        Ok(true)
+    }
+
+    /// Deduplicates quota & budget alerts within the same reset/day/month period.
+    pub(crate) fn record_quota_alert(&self, key: &str) -> Result<bool, String> {
+        let mut seen = self
+            .quota_alert_seen
             .lock()
             .map_err(|_| "注意力状态暂不可用".to_owned())?;
         if !seen.insert(key.to_owned()) {
@@ -436,9 +453,24 @@ pub fn install(app: &AppHandle) {
             .get("targetId")
             .and_then(|value| value.as_str())
             .map(str::to_owned);
-        match session_id {
-            Some(session_id) => open_session(&handle, &session_id, target_id),
-            None => crate::tray::show_main(&handle),
+        let quota_tool_id = extra
+            .get("quotaToolId")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned);
+        match (session_id, quota_tool_id) {
+            (Some(session_id), _) => open_session(&handle, &session_id, target_id),
+            (None, Some(tool_id)) => {
+                crate::tray::show_main(&handle);
+                let _ = handle.emit(
+                    "cliora:tray-repair",
+                    serde_json::json!({
+                        "page": "connections",
+                        "resourceView": "quota",
+                        "toolId": tool_id
+                    }),
+                );
+            }
+            (None, None) => crate::tray::show_main(&handle),
         }
     }) {
         if let Some(state) = app.try_state::<AttentionState>() {
@@ -565,6 +597,56 @@ pub fn notify_completed(
         saved.sound,
     );
     Ok(())
+}
+
+/// Emits a deduplicated in-app quota/budget alert event and (when not within
+/// DND and window is unfocused) sends a desktop notification through the shared
+/// attention notification channel. Returns `Ok(true)` if the alert was newly
+/// dispatched in this period.
+pub fn notify_quota_alert(
+    app: &AppHandle,
+    alert: &crate::usage::QuotaAlert,
+) -> Result<bool, String> {
+    let (saved, _lang) = notification_settings_and_language(app);
+    if !saved.enabled || !saved.quota_alerts_enabled {
+        return Ok(false);
+    }
+    if within_dnd(&saved, Local::now().time()) {
+        return Ok(false);
+    }
+    if let Some(state) = app.try_state::<AttentionState>() {
+        if !state.record_quota_alert(&alert.key)? {
+            return Ok(false);
+        }
+    }
+    let _ = app.emit("cliora:quota-alert", alert);
+    if !focused(app) {
+        let mut builder = app
+            .notification()
+            .builder()
+            .id(notification_id(&alert.key))
+            .title(&alert.title)
+            .body(&alert.detail);
+        if let Some(tool_id) = alert.tool_id.as_deref() {
+            builder = builder.extra("quotaToolId", tool_id);
+        }
+        if saved.sound {
+            builder = builder.sound("default");
+        }
+        match builder.show() {
+            Ok(()) => {
+                if let Some(state) = app.try_state::<AttentionState>() {
+                    state.set_error(None);
+                }
+            }
+            Err(error) => {
+                if let Some(state) = app.try_state::<AttentionState>() {
+                    state.set_error(Some(error.to_string()));
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn attention_sessions(app: &AppHandle) -> Vec<AttentionSession> {

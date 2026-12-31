@@ -19,8 +19,43 @@ use crate::adapters::Registry;
 use crate::projects;
 use super::skill_manifest::{self, SkillManifest};
 
-const MAX_FILES: usize = 256;
-const MAX_BYTES: usize = 12 * 1024 * 1024;
+pub(crate) const MAX_FILES: usize = 256;
+pub(crate) const MAX_BYTES: usize = 12 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SkillUpstreamMeta {
+    pub source_kind: String,
+    pub upstream_repo: Option<String>,
+    pub upstream_ref: Option<String>,
+    pub upstream_subpath: Option<String>,
+    pub upstream_etag: Option<String>,
+    pub last_checked_at: Option<u64>,
+}
+
+impl SkillUpstreamMeta {
+    pub(crate) fn local() -> Self {
+        Self {
+            source_kind: "local".into(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn local_zip() -> Self {
+        Self {
+            source_kind: "local_zip".into(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn https_zip(etag: Option<String>, checked_at: Option<u64>) -> Self {
+        Self {
+            source_kind: "https_zip".into(),
+            upstream_etag: etag,
+            last_checked_at: checked_at,
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +71,17 @@ pub struct SkillPackage {
     pub in_library: bool,
     /// Specification issue codes from the package SKILL.md.
     pub issues: Vec<String>,
+    pub source_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_subpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_etag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -162,12 +208,13 @@ pub struct SkillFileChange {
     pub after_digest: Option<String>,
 }
 
-struct Candidate {
-    name: String,
-    manifest: SkillManifest,
-    source: String,
-    files: BTreeMap<String, String>,
-    digest: String,
+pub(crate) struct Candidate {
+    pub(crate) name: String,
+    pub(crate) manifest: SkillManifest,
+    pub(crate) source: String,
+    pub(crate) files: BTreeMap<String, String>,
+    pub(crate) digest: String,
+    pub(crate) upstream: SkillUpstreamMeta,
 }
 
 const TEXT_PREVIEW_BYTES: usize = 256 * 1024;
@@ -221,7 +268,7 @@ fn compare_files(
         .collect()
 }
 
-fn preview_candidate(db: &Database, candidate: &Candidate) -> Result<SkillImportPreview, String> {
+pub(crate) fn preview_candidate(db: &Database, candidate: &Candidate) -> Result<SkillImportPreview, String> {
     let existing: Option<(String, String)> = db.with_connection(|conn| {
         conn.query_row(
             "SELECT digest, files_json FROM skill_packages WHERE name = ?1",
@@ -1182,6 +1229,7 @@ fn local_candidate(source: &str) -> Result<Candidate, String> {
         source: path.display().to_string(),
         files,
         digest: checksum,
+        upstream: SkillUpstreamMeta::local(),
     })
 }
 
@@ -1214,7 +1262,7 @@ pub fn import_local(
         expected_existing,
     )
 }
-fn save_candidate(
+pub(crate) fn save_candidate(
     db: &Database,
     candidate: Candidate,
     expected_new: Option<&str>,
@@ -1238,7 +1286,13 @@ fn save_candidate(
         source,
         files,
         digest: checksum,
+        upstream,
     } = candidate;
+    let source_kind = if upstream.source_kind.trim().is_empty() {
+        "local".to_owned()
+    } else {
+        upstream.source_kind
+    };
     let issues = manifest.issue_codes();
     let SkillManifest { description, compatibility, .. } = manifest;
     let id = db
@@ -1253,21 +1307,53 @@ fn save_candidate(
         })?
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let updated_at = timestamp();
+    let last_checked_i64 = upstream.last_checked_at.map(|v| v as i64);
     db.with_connection(|conn| {
-        let changed = conn.execute("INSERT INTO skill_packages (id, name, description, source, digest, files_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            ON CONFLICT(id) DO UPDATE SET description = excluded.description, source = excluded.source, digest = excluded.digest, files_json = excluded.files_json, updated_at = excluded.updated_at
-            WHERE skill_packages.digest = ?8",
-            params![id, name, description, source, checksum, serde_json::to_string(&files).map_err(|error| error.to_string())?, updated_at as i64, preview.existing_digest.as_deref().unwrap_or("")])
-            .map_err(|error| error.to_string())?;
+        let changed = conn.execute(
+            "INSERT INTO skill_packages (
+                id, name, description, source, digest, files_json, updated_at,
+                source_kind, upstream_repo, upstream_ref, upstream_subpath, upstream_etag, last_checked_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(id) DO UPDATE SET
+                description = excluded.description,
+                source = excluded.source,
+                digest = excluded.digest,
+                files_json = excluded.files_json,
+                updated_at = excluded.updated_at,
+                source_kind = excluded.source_kind,
+                upstream_repo = excluded.upstream_repo,
+                upstream_ref = excluded.upstream_ref,
+                upstream_subpath = excluded.upstream_subpath,
+                upstream_etag = excluded.upstream_etag,
+                last_checked_at = excluded.last_checked_at
+             WHERE skill_packages.digest = ?14",
+            params![
+                id,
+                name,
+                description,
+                source,
+                checksum,
+                serde_json::to_string(&files).map_err(|error| error.to_string())?,
+                updated_at as i64,
+                source_kind,
+                upstream.upstream_repo,
+                upstream.upstream_ref,
+                upstream.upstream_subpath,
+                upstream.upstream_etag,
+                last_checked_i64,
+                preview.existing_digest.as_deref().unwrap_or("")
+            ],
+        )
+        .map_err(|error| error.to_string())?;
         if changed != 1 { return Err("同名 Skills 包在预览后变化，请重新比较".into()); }
         Ok(())
     })?;
-        let in_library = db.with_connection(|conn| {
-            conn.query_row("SELECT in_library FROM skill_packages WHERE id = ?1", [&id], |row| row.get::<_, i64>(0))
-                .map(|value| value != 0)
-                .map_err(|error| error.to_string())
-        })?;
-        Ok(SkillPackage {
+    let in_library = db.with_connection(|conn| {
+        conn.query_row("SELECT in_library FROM skill_packages WHERE id = ?1", [&id], |row| row.get::<_, i64>(0))
+            .map(|value| value != 0)
+            .map_err(|error| error.to_string())
+    })?;
+    Ok(SkillPackage {
         id,
         name,
         description,
@@ -1278,14 +1364,18 @@ fn save_candidate(
         in_library,
         updated_at,
         issues,
+        source_kind,
+        upstream_repo: upstream.upstream_repo,
+        upstream_ref: upstream.upstream_ref,
+        upstream_subpath: upstream.upstream_subpath,
+        upstream_etag: upstream.upstream_etag,
+        last_checked_at: upstream.last_checked_at,
     })
 }
 
 fn download_zip(source: &str) -> Result<Vec<u8>, String> {
+    super::skill_remote::validate_public_https_url(source)?;
     let parsed = url::Url::parse(source).map_err(|_| "来源 URL 无效")?;
-    if parsed.scheme() != "https" {
-        return Err("远程 Skills 来源需要 HTTPS ZIP 地址".into());
-    }
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
@@ -1329,11 +1419,11 @@ pub fn list_zip_entries(source: &str, local: bool) -> Result<Vec<String>, String
 }
 
 pub fn preview_local_zip(db: &Database, source: &str, subdirectory: Option<&str>) -> Result<SkillImportPreview, String> {
-    preview_candidate(db, &zip_candidate(source, subdirectory, read_zip(source)?)?)
+    preview_candidate(db, &zip_candidate_with_upstream(source, subdirectory, read_zip(source)?, SkillUpstreamMeta::local_zip())?)
 }
 
 pub fn import_local_zip(db: &Database, source: &str, subdirectory: Option<&str>, expected_new: Option<&str>, expected_existing: Option<&str>) -> Result<SkillPackage, String> {
-    save_candidate(db, zip_candidate(source, subdirectory, read_zip(source)?)?, expected_new, expected_existing)
+    save_candidate(db, zip_candidate_with_upstream(source, subdirectory, read_zip(source)?, SkillUpstreamMeta::local_zip())?, expected_new, expected_existing)
 }
 pub fn preview_https_zip(
     db: &Database,
@@ -1342,7 +1432,7 @@ pub fn preview_https_zip(
 ) -> Result<SkillImportPreview, String> {
     preview_candidate(
         db,
-        &zip_candidate(source, subdirectory, download_zip(source)?)?,
+        &zip_candidate_with_upstream(source, subdirectory, download_zip(source)?, SkillUpstreamMeta::https_zip(None, Some(timestamp())))?,
     )
 }
 pub fn import_https_zip(
@@ -1354,15 +1444,16 @@ pub fn import_https_zip(
 ) -> Result<SkillPackage, String> {
     save_candidate(
         db,
-        zip_candidate(source, subdirectory, download_zip(source)?)?,
+        zip_candidate_with_upstream(source, subdirectory, download_zip(source)?, SkillUpstreamMeta::https_zip(None, Some(timestamp())))?,
         expected_new,
         expected_existing,
     )
 }
-fn zip_candidate(
+fn zip_candidate_with_upstream(
     source: &str,
     subdirectory: Option<&str>,
     bytes: Vec<u8>,
+    upstream: SkillUpstreamMeta,
 ) -> Result<Candidate, String> {
     let archive_files = zip_files(bytes)?;
     let prefix = if let Some(chosen) = subdirectory.filter(|value| !value.trim().is_empty()) {
@@ -1376,14 +1467,14 @@ fn zip_candidate(
         if candidates.len() != 1 { return Err("归档中找到零个或多个 SKILL.md；请选择 Skills 包".into()); }
         candidates[0].clone()
     };
-    candidate_from_zip_files(source, prefix, archive_files)
+    candidate_from_zip_files(source, prefix, archive_files, upstream)
 }
 
-fn zip_roots(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+pub(crate) fn zip_roots(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
     files.keys().filter_map(|path| path.strip_suffix("/SKILL.md").or_else(|| (path == "SKILL.md").then_some(""))).map(str::to_owned).collect()
 }
 
-fn zip_files(bytes: Vec<u8>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub(crate) fn zip_files(bytes: Vec<u8>) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "来源不是可读取的 ZIP 归档")?;
     if archive.len() > MAX_FILES * 4 {
@@ -1430,7 +1521,12 @@ fn zip_files(bytes: Vec<u8>) -> Result<BTreeMap<String, Vec<u8>>, String> {
     Ok(archive_files)
 }
 
-fn candidate_from_zip_files(source: &str, prefix: String, archive_files: BTreeMap<String, Vec<u8>>) -> Result<Candidate, String> {
+pub(crate) fn candidate_from_zip_files(
+    source: &str,
+    prefix: String,
+    archive_files: BTreeMap<String, Vec<u8>>,
+    upstream: SkillUpstreamMeta,
+) -> Result<Candidate, String> {
     let name = prefix
         .rsplit('/')
         .next()
@@ -1473,6 +1569,7 @@ fn candidate_from_zip_files(source: &str, prefix: String, archive_files: BTreeMa
         source: source_label,
         files,
         digest: checksum,
+        upstream,
     })
 }
 pub fn set_in_library(db: &Database, id: &str, in_library: bool) -> Result<(), String> {
@@ -1491,7 +1588,8 @@ pub fn list(db: &Database) -> Result<Vec<SkillPackage>, String> {
         let mut statement = conn.prepare("SELECT id, name, description, source, digest,
             CASE WHEN json_valid(files_json) THEN json_extract(files_json, '$.\"SKILL.md\"') END,
             updated_at, in_library,
-            CASE WHEN json_valid(files_json) THEN (SELECT count(*) FROM json_each(files_json)) ELSE 0 END
+            CASE WHEN json_valid(files_json) THEN (SELECT count(*) FROM json_each(files_json)) ELSE 0 END,
+            source_kind, upstream_repo, upstream_ref, upstream_subpath, upstream_etag, last_checked_at
             FROM skill_packages ORDER BY name COLLATE NOCASE")
             .map_err(|error| error.to_string())?;
         let rows = statement.query_map([], |row| {
@@ -1508,28 +1606,139 @@ pub fn list(db: &Database) -> Result<Vec<SkillPackage>, String> {
                 Some(manifest) => { let issues = manifest.issue_codes(); (manifest.description, manifest.compatibility, issues) }
                 None => (stored, None, Vec::new()),
             };
-            Ok(SkillPackage { id: row.get(0)?, name, description, compatibility, source: row.get(3)?, digest: row.get(4)?, file_count, updated_at: row.get::<_, i64>(6)?.max(0) as u64, in_library: row.get::<_, i64>(7)? != 0, issues })
+            Ok(SkillPackage {
+                id: row.get(0)?,
+                name,
+                description,
+                compatibility,
+                source: row.get(3)?,
+                digest: row.get(4)?,
+                file_count,
+                updated_at: row.get::<_, i64>(6)?.max(0) as u64,
+                in_library: row.get::<_, i64>(7)? != 0,
+                issues,
+                source_kind: row.get::<_, Option<String>>(9)?.unwrap_or_else(|| "local".into()),
+                upstream_repo: row.get(10)?,
+                upstream_ref: row.get(11)?,
+                upstream_subpath: row.get(12)?,
+                upstream_etag: row.get(13)?,
+                last_checked_at: row.get::<_, Option<i64>>(14)?.map(|v| v.max(0) as u64),
+            })
         }).map_err(|error| error.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
         Ok(rows)
     })
 }
-/// `skill_packages` columns: id, name, description, source, digest, files_json, updated_at, in_library.
-type PackageRow = (String, String, String, String, String, String, i64, i64);
 
-fn package(db: &Database, id: &str) -> Result<(SkillPackage, BTreeMap<String, String>), String> {
+pub(crate) fn update_last_checked(
+    db: &Database,
+    id: &str,
+    checked_at: u64,
+    etag: Option<&str>,
+) -> Result<(), String> {
     db.with_connection(|conn| {
-        let row: Option<PackageRow> = conn.query_row(
-            "SELECT id, name, description, source, digest, files_json, updated_at, in_library FROM skill_packages WHERE id = ?1", [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)))
-            .optional().map_err(|error| error.to_string())?;
-        let (id, name, _stored_description, source, checksum, json, updated_at, in_library) = row.ok_or("Skills 包不存在")?;
+        if let Some(etag) = etag {
+            conn.execute(
+                "UPDATE skill_packages SET last_checked_at = ?2, upstream_etag = ?3 WHERE id = ?1",
+                params![id, checked_at as i64, etag],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        } else {
+            conn.execute(
+                "UPDATE skill_packages SET last_checked_at = ?2 WHERE id = ?1",
+                params![id, checked_at as i64],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        }
+    })
+}
+
+pub(crate) fn package(db: &Database, id: &str) -> Result<(SkillPackage, BTreeMap<String, String>), String> {
+    db.with_connection(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT id, name, description, source, digest, files_json, updated_at, in_library,
+                        source_kind, upstream_repo, upstream_ref, upstream_subpath, upstream_etag, last_checked_at
+                 FROM skill_packages WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<String>>(12)?,
+                        row.get::<_, Option<i64>>(13)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let (
+            id,
+            name,
+            _stored_description,
+            source,
+            checksum,
+            json,
+            updated_at,
+            in_library,
+            source_kind,
+            upstream_repo,
+            upstream_ref,
+            upstream_subpath,
+            upstream_etag,
+            last_checked_at,
+        ) = row.ok_or("Skills 包不存在")?;
         let files: BTreeMap<String, String> = serde_json::from_str(&json).map_err(|_| "Skills 包内容损坏")?;
         if digest(&files)? != checksum || !files.contains_key("SKILL.md") { return Err("Skills 包完整性校验失败".into()); }
         let manifest = manifest_info(&files, &name)?;
         let issues = manifest.issue_codes();
-        let package = SkillPackage { id, name, description: manifest.description, compatibility: manifest.compatibility, source, digest: checksum, file_count: files.len(), updated_at: updated_at.max(0) as u64, in_library: in_library != 0, issues };
+        let package = SkillPackage {
+            id,
+            name,
+            description: manifest.description,
+            compatibility: manifest.compatibility,
+            source,
+            digest: checksum,
+            file_count: files.len(),
+            updated_at: updated_at.max(0) as u64,
+            in_library: in_library != 0,
+            issues,
+            source_kind: source_kind.unwrap_or_else(|| "local".into()),
+            upstream_repo,
+            upstream_ref,
+            upstream_subpath,
+            upstream_etag,
+            last_checked_at: last_checked_at.map(|v| v.max(0) as u64),
+        };
         Ok((package, files))
     })
+}
+
+/// Checks whether a remote-tracked Skill package has upstream changes and
+/// returns a full side-by-side text + SHA-256 diff preview without mutating
+/// the local library until the user explicitly confirms.
+pub fn check_skill_updates(
+    db: &Database,
+    package_id: &str,
+) -> Result<super::skill_remote::SkillUpdateCheck, String> {
+    super::skill_remote::check_skill_updates(db, package_id)
+}
+
+pub fn check_all_skill_updates(
+    db: &Database,
+) -> Result<Vec<super::skill_remote::SkillUpdateCheck>, String> {
+    super::skill_remote::check_all_skill_updates(db)
 }
 fn target(
     registry: &Registry,

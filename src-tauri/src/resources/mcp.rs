@@ -795,6 +795,38 @@ pub fn list_native(
     })
 }
 
+/// Backend-only helper for on-demand MCP probing: resolves a native or observed
+/// entry without redacting env/header values so the server process receives its
+/// configured credentials. The caller MUST redact all sensitive values from
+/// any diagnostic output or error messages before returning over IPC.
+pub(crate) fn resolve_native_entry_for_probe(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    target: &McpTargetRequest,
+    name: &str,
+) -> Result<NativeMcpEntry, String> {
+    let (location, _, _) = target_location(db, registry, target, home, false)?;
+    let (_, parsed) = parse_native(&location)?;
+    let adapter = registry.get(&target.tool_id).ok_or("此 CLI 尚无注册适配器")?;
+    let entries = adapter.mcp_entries(&parsed, &location)?;
+    if let Some(raw) = entries.get(name) {
+        return Ok(visible_entry_of(name, &adapter.mcp_entry_view(raw), false));
+    }
+    let project = match target.scope {
+        Scope::Global => None,
+        Scope::Project => Some(projects::checked_directory(
+            target.project_path.as_deref().ok_or("请选择项目目录")?,
+        )?),
+    };
+    if let Ok(found) = adapter.mcp_observations(target.scope, home, project.as_deref()) {
+        if let Some(observation) = found.servers.into_iter().find(|obs| obs.name == name) {
+            return Ok(visible_entry_of(&observation.name, &observation.entry, false));
+        }
+    }
+    Err(format!("在当前范围内未找到名为 {name} 的 MCP 条目"))
+}
+
 /// Enable or disable one imported MCP server through the CLI's own override.
 /// The foreign source file is located only to prove ownership; it is never the
 /// write target.

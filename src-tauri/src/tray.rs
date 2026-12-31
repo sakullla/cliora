@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -35,10 +35,14 @@ enum Action {
         session_id: String,
         target_id: Option<String>,
     },
+    OpenQuota {
+        tool_id: Option<String>,
+    },
     ShowAttention,
 }
 
 const ATTENTION_ROWS: usize = 8;
+const QUOTA_SUMMARY_ROWS: usize = 4;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +84,18 @@ impl RepairTarget {
             project_id,
             project_path,
             profile_id,
+        }
+    }
+
+    fn quota(tool_id: Option<String>) -> Self {
+        Self {
+            page: "connections",
+            resource_view: Some("quota"),
+            tool_id,
+            scope: None,
+            project_id: None,
+            project_path: None,
+            profile_id: None,
         }
     }
 
@@ -528,7 +544,7 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
     // Stage 1 (no icon lock): read all required DB state in a single access and
     // snapshot attention rows & tooltip text before constructing the menu.
     let registry = Registry::builtins();
-    let (tools, shown, project_mode, project_bindings) = app
+    let (tools, shown, project_mode, project_bindings, quota_summaries) = app
         .state::<AppState>()
         .with_database(app, |db| {
             let preferences = db.preferences().map_err(commands::native_error)?;
@@ -547,14 +563,20 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
             let recent = projects::list(db).map_err(commands::native_error)?;
             let (_, project_mode) = launch::saved_launch_modes(db).map_err(commands::native_error)?;
             let mut tools = Vec::new();
+            let mut active_profile_ids = HashSet::new();
+            let mut managed_set = HashSet::new();
             for id in managed {
                 let Some(adapter) = registry.get(&id) else {
                     continue;
                 };
+                managed_set.insert(id.clone());
                 let profiles =
                     profile::list_registered_profiles(db, &id).map_err(commands::native_error)?;
                 let global = apply::get_registered_binding(db, &id, "global")
                     .map_err(commands::native_error)?;
+                if let Some(binding) = global.as_ref() {
+                    active_profile_ids.insert(binding.profile_id.clone());
+                }
                 tools.push((id, adapter.name().to_owned(), profiles, global));
             }
             let shown: Vec<_> = recent.into_iter().take(RECENT_PROJECT_LIMIT).collect();
@@ -572,7 +594,20 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
                 }
                 project_bindings.push(row);
             }
-            Ok((tools, shown, project_mode, project_bindings))
+            let low_threshold = preferences.notifications.quota_low_threshold_pct;
+            let now_ts = chrono::Utc::now().timestamp();
+            let quota_summaries = db
+                .with_connection(|conn| {
+                    crate::usage::tray_quota_summaries_in_conn(
+                        conn,
+                        &active_profile_ids,
+                        &managed_set,
+                        low_threshold,
+                        now_ts,
+                    )
+                })
+                .unwrap_or_default();
+            Ok((tools, shown, project_mode, project_bindings, quota_summaries))
         })
         .map_err(|error| error.message)?;
 
@@ -659,6 +694,26 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
         }
     }
 
+    if !quota_summaries.is_empty() {
+        menu.append(&separator(app)?).map_err(|error| error.to_string())?;
+        menu.append(&section_label(app, "额度摘要")?)
+            .map_err(|error| error.to_string())?;
+        for summary in quota_summaries.iter().take(QUOTA_SUMMARY_ROWS) {
+            menu.append(&register_action(
+                app,
+                &mut actions,
+                &mut counter,
+                generation,
+                Action::OpenQuota {
+                    tool_id: summary.tool_id.clone(),
+                },
+                &summary.display_text,
+                true,
+            )?)
+            .map_err(|error| error.to_string())?;
+        }
+    }
+
     if !tools.is_empty() {
         menu.append(&separator(app)?).map_err(|error| error.to_string())?;
         menu.append(&section_label(app, "全局配置")?)
@@ -716,7 +771,27 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
                 true,
             )?)
             .map_err(|error| error.to_string())?;
-        if !tools.is_empty() {
+        if !quota_summaries.is_empty() {
+        menu.append(&separator(app)?).map_err(|error| error.to_string())?;
+        menu.append(&section_label(app, "额度摘要")?)
+            .map_err(|error| error.to_string())?;
+        for summary in quota_summaries.iter().take(QUOTA_SUMMARY_ROWS) {
+            menu.append(&register_action(
+                app,
+                &mut actions,
+                &mut counter,
+                generation,
+                Action::OpenQuota {
+                    tool_id: summary.tool_id.clone(),
+                },
+                &summary.display_text,
+                true,
+            )?)
+            .map_err(|error| error.to_string())?;
+        }
+    }
+
+    if !tools.is_empty() {
             submenu.append(&separator(app)?).map_err(|error| error.to_string())?;
             submenu
                 .append(&section_label(app, "项目配置")?)
@@ -857,6 +932,10 @@ fn on_menu(app: &AppHandle, id: &str) {
             session_id,
             target_id,
         } => crate::attention::open_session(app, &session_id, target_id),
+        Action::OpenQuota { tool_id } => {
+            show_main(app);
+            let _ = app.emit("cliora:tray-repair", RepairTarget::quota(tool_id));
+        }
         Action::ShowAttention => crate::attention::show_all(app),
         Action::RepairProject { project } => {
             show_main(app);
