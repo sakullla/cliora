@@ -37,6 +37,7 @@ pub use cliora_remote_core::agent_protocol;
 pub use cliora_remote_core::agent_store;
 pub use cliora_remote_core::agent_bootstrap;
 pub use cliora_remote_core::agent_pool;
+pub use cliora_remote_core::ssh_config;
 pub(crate) mod session_kernel;
 pub mod transactions;
 pub mod directory_receipts;
@@ -3489,12 +3490,501 @@ pub fn delete_project(db: &Database, id: &str) -> Result<(), RemoteError> {
 }
 
 // ---------------------------------------------------------------------------
+// OpenSSH `~/.ssh/config` Read-Only Preview & Batch Import (R12)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigImportCandidate {
+    pub alias: String,
+    pub host_name: String,
+    pub user: String,
+    pub user_inferred: bool,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_jump: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_config: Option<String>,
+    #[serde(default)]
+    pub unsupported_directives: Vec<String>,
+    pub source_file: String,
+    pub duplicate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate_target_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigImportPreview {
+    pub source_path: String,
+    pub candidates: Vec<SshConfigImportCandidate>,
+    #[serde(default)]
+    pub skipped_patterns: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigImportSelection {
+    pub alias: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub default_path: Option<String>,
+    #[serde(default)]
+    pub overwrite_duplicate: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigImportSkipped {
+    pub alias: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigImportResult {
+    pub source_path: String,
+    pub imported: Vec<RemoteTarget>,
+    pub skipped: Vec<SshConfigImportSkipped>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+fn default_ssh_user_fallback() -> String {
+    for key in ["USER", "USERNAME", "LOGNAME"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if valid_text(trimmed, 64)
+                && !trimmed
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || matches!(ch, '/' | '\\' | '@'))
+            {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    "root".to_owned()
+}
+
+fn expand_ssh_config_input_path(path: &Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    if raw == "~" {
+        return dirs::home_dir().unwrap_or_else(|| path.to_path_buf());
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn find_duplicate_target<'a>(
+    existing: &'a [RemoteTarget],
+    alias: &str,
+    host_name: &str,
+    port: u16,
+    user: &str,
+) -> Option<(&'a RemoteTarget, &'static str)> {
+    if let Some(found) = existing
+        .iter()
+        .find(|target| target.name.eq_ignore_ascii_case(alias))
+    {
+        return Some((found, "name"));
+    }
+    if let Some(found) = existing.iter().find(|target| {
+        target.port == port
+            && target.user.eq_ignore_ascii_case(user)
+            && (target.host.eq_ignore_ascii_case(host_name)
+                || target.host.eq_ignore_ascii_case(alias))
+    }) {
+        return Some((found, "endpoint"));
+    }
+    None
+}
+
+/// Strictly read-only preview of OpenSSH config hosts (`~/.ssh/config` by default
+/// or a user-selected file). Marks existing duplicates and never reads any
+/// `IdentityFile` private key contents.
+pub fn preview_ssh_config_import(
+    db: &Database,
+    path: Option<&Path>,
+) -> Result<SshConfigImportPreview, RemoteError> {
+    let default_path = ssh_config::default_ssh_config_path();
+    let (config_path, is_custom) = match path.filter(|p| !p.as_os_str().is_empty()) {
+        Some(custom) => {
+            let expanded = expand_ssh_config_input_path(custom);
+            let is_custom = default_path
+                .as_deref()
+                .is_none_or(|default| default != expanded.as_path());
+            (expanded, is_custom)
+        }
+        None => {
+            let resolved = default_path
+                .ok_or_else(|| RemoteError::Storage("无法定位默认 ~/.ssh/config 路径".into()))?;
+            (resolved, false)
+        }
+    };
+
+    if !is_custom && !config_path.exists() {
+        return Ok(SshConfigImportPreview {
+            source_path: config_path.display().to_string(),
+            candidates: Vec::new(),
+            skipped_patterns: Vec::new(),
+            warnings: vec![format!(
+                "默认 SSH 配置文件不存在：{}",
+                config_path.display()
+            )],
+        });
+    }
+
+    let parsed = ssh_config::parse_ssh_config_file(&config_path).map_err(RemoteError::Storage)?;
+    let existing = list_targets(db)?;
+    let fallback_user = default_ssh_user_fallback();
+
+    let candidates = parsed
+        .hosts
+        .into_iter()
+        .map(|entry| {
+            let (user, user_inferred) = match entry.user {
+                Some(u) if !u.trim().is_empty() => (u, false),
+                _ => (fallback_user.clone(), true),
+            };
+            let duplicate = find_duplicate_target(
+                &existing,
+                &entry.alias,
+                &entry.host_name,
+                entry.port,
+                &user,
+            );
+            let ssh_config_ref = if entry.proxy_jump.is_some() || is_custom {
+                Some(parsed.source_path.clone())
+            } else {
+                None
+            };
+            SshConfigImportCandidate {
+                alias: entry.alias,
+                host_name: entry.host_name,
+                user,
+                user_inferred,
+                port: entry.port,
+                // Preserve path reference only; never open, stat, or read private key bytes.
+                identity_file: entry.identity_file,
+                proxy_jump: entry.proxy_jump,
+                ssh_config: ssh_config_ref,
+                unsupported_directives: entry.unsupported_directives,
+                source_file: entry.source_file,
+                duplicate: duplicate.is_some(),
+                duplicate_target_id: duplicate.map(|(target, _)| target.id.clone()),
+                duplicate_reason: duplicate.map(|(_, reason)| reason.to_owned()),
+            }
+        })
+        .collect();
+
+    Ok(SshConfigImportPreview {
+        source_path: parsed.source_path,
+        candidates,
+        skipped_patterns: parsed.skipped_patterns,
+        warnings: parsed.warnings,
+    })
+}
+
+/// Batch import checked hosts from an OpenSSH config file into `remote_targets`.
+/// Skips duplicates unless explicitly allowed, preserves `IdentityFile` path
+/// references without ever reading private key files, and returns imported and
+/// skipped summaries.
+pub fn import_ssh_config_hosts(
+    db: &Database,
+    path: Option<&Path>,
+    selections: &[SshConfigImportSelection],
+) -> Result<SshConfigImportResult, RemoteError> {
+    let preview = preview_ssh_config_import(db, path)?;
+    if selections.is_empty() {
+        return Ok(SshConfigImportResult {
+            source_path: preview.source_path,
+            imported: Vec::new(),
+            skipped: Vec::new(),
+            warnings: preview.warnings,
+        });
+    }
+
+    let candidate_map: BTreeMap<String, SshConfigImportCandidate> = preview
+        .candidates
+        .into_iter()
+        .map(|candidate| (candidate.alias.clone(), candidate))
+        .collect();
+    let mut existing = list_targets(db)?;
+    let mut seen_aliases = HashSet::new();
+    let mut imported = Vec::new();
+    let mut skipped = Vec::new();
+
+    for selection in selections {
+        let alias = selection.alias.trim();
+        if alias.is_empty() || !seen_aliases.insert(alias.to_owned()) {
+            continue;
+        }
+        let Some(candidate) = candidate_map.get(alias) else {
+            skipped.push(SshConfigImportSkipped {
+                alias: alias.to_owned(),
+                reason: "配置中未找到对应 Host 条目".into(),
+            });
+            continue;
+        };
+
+        let target_name = selection
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&candidate.alias)
+            .to_owned();
+        let target_user = selection
+            .user
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&candidate.user)
+            .to_owned();
+        let target_port = selection
+            .port
+            .filter(|&port| port > 0)
+            .unwrap_or(candidate.port);
+        // When ProxyJump is declared, route SSH through the Host alias with `-F <config>`
+        // so OpenSSH honors ProxyJump and host-specific directives automatically.
+        let target_host = if candidate.proxy_jump.is_some() {
+            candidate.alias.clone()
+        } else {
+            candidate.host_name.clone()
+        };
+        let target_default_path = selection
+            .default_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+
+        let existing_match = find_duplicate_target(
+            &existing,
+            &target_name,
+            &candidate.host_name,
+            target_port,
+            &target_user,
+        );
+        if let Some((dup, _)) = existing_match {
+            if !selection.overwrite_duplicate {
+                skipped.push(SshConfigImportSkipped {
+                    alias: candidate.alias.clone(),
+                    reason: format!("已存在重复远程主机：{}", dup.name),
+                });
+                continue;
+            }
+        }
+
+        let target = RemoteTarget {
+            id: existing_match
+                .filter(|_| selection.overwrite_duplicate)
+                .map(|(dup, _)| dup.id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            name: target_name,
+            host: target_host,
+            port: target_port,
+            user: target_user,
+            auth_method: "key".into(),
+            identity_file: candidate.identity_file.clone(),
+            ssh_config: candidate.ssh_config.clone(),
+            default_path: target_default_path,
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+
+        if let Err(error) = validate_target(&target) {
+            skipped.push(SshConfigImportSkipped {
+                alias: candidate.alias.clone(),
+                reason: error.to_string(),
+            });
+            continue;
+        }
+
+        match save_target(db, target) {
+            Ok(saved) => {
+                existing.retain(|item| item.id != saved.id);
+                existing.push(saved.clone());
+                imported.push(saved);
+            }
+            Err(error) => {
+                skipped.push(SshConfigImportSkipped {
+                    alias: candidate.alias.clone(),
+                    reason: error.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(SshConfigImportResult {
+        source_path: preview.source_path,
+        imported,
+        skipped,
+        warnings: preview.warnings,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Remote Host Probe (`sys.probe`)
 // ---------------------------------------------------------------------------
 
-/// Probe remote host reachability, OS/home/drives, and optional default path
-/// through the persistent remote agent (`sys.probe`). Never falls back to
-/// legacy per-command SSH.
+pub const PROBE_ERROR_AUTH_FAILED: &str = "auth_failed";
+pub const PROBE_ERROR_TIMEOUT: &str = "timeout";
+pub const PROBE_ERROR_UNREACHABLE: &str = "unreachable";
+pub const PROBE_ERROR_REMOTE_PATH: &str = "remote_path";
+
+/// Classify a probe failure into one of the four canonical host health buckets:
+/// `auth_failed`, `timeout`, `unreachable`, or `remote_path`.
+pub fn classify_probe_error(error: &RemoteError) -> &'static str {
+    match error {
+        RemoteError::Operation(failure) => {
+            classify_probe_stage_and_message(&failure.reason, &failure.stage, &failure.message)
+        }
+        RemoteError::Transport { stage, detail } => {
+            classify_probe_stage_and_message(stage, stage, detail)
+        }
+        RemoteError::InvalidPath => PROBE_ERROR_REMOTE_PATH,
+        RemoteError::InvalidName
+        | RemoteError::InvalidHost
+        | RemoteError::InvalidUser
+        | RemoteError::NotFound
+        | RemoteError::Disabled
+        | RemoteError::Storage(_) => PROBE_ERROR_UNREACHABLE,
+    }
+}
+
+fn classify_probe_stage_and_message(reason: &str, stage: &str, message: &str) -> &'static str {
+    let reason_lower = reason.to_ascii_lowercase();
+    let stage_lower = stage.to_ascii_lowercase();
+    let msg_lower = message.to_ascii_lowercase();
+
+    if matches!(
+        reason_lower.as_str(),
+        "auth_failed" | "authentication" | "host_key"
+    ) || matches!(
+        stage_lower.as_str(),
+        "auth_failed" | "authentication" | "host_key"
+    ) {
+        return PROBE_ERROR_AUTH_FAILED;
+    }
+    if reason_lower == "timeout" || stage_lower == "timeout" {
+        return PROBE_ERROR_TIMEOUT;
+    }
+    if matches!(
+        reason_lower.as_str(),
+        "remote_path" | "directory_missing" | "directory_type" | "directory_access"
+    ) || matches!(
+        stage_lower.as_str(),
+        "remote_path" | "directory_missing" | "directory_type" | "directory_access"
+    ) {
+        return PROBE_ERROR_REMOTE_PATH;
+    }
+    if msg_lower.contains("permission denied")
+        || msg_lower.contains("could not authenticate")
+        || msg_lower.contains("authentication failed")
+        || msg_lower.contains("too many authentication failures")
+        || msg_lower.contains("host key verification failed")
+        || msg_lower.contains("remote host identification has changed")
+        || msg_lower.contains("no matching host key")
+    {
+        return PROBE_ERROR_AUTH_FAILED;
+    }
+    if msg_lower.contains("timed out")
+        || msg_lower.contains("timeout")
+        || message.contains("超时")
+    {
+        return PROBE_ERROR_TIMEOUT;
+    }
+    if msg_lower.contains("cliora:remote-path-failed")
+        || msg_lower.contains("cliora:directory-missing")
+        || msg_lower.contains("cliora:directory-type")
+        || msg_lower.contains("cliora:directory-access")
+    {
+        return PROBE_ERROR_REMOTE_PATH;
+    }
+    PROBE_ERROR_UNREACHABLE
+}
+
+fn is_preserved_probe_lifecycle_stage(stage: &str) -> bool {
+    matches!(
+        stage,
+        "agent_unsupported_platform"
+            | "agent_download_failed"
+            | "agent_verify_failed"
+            | "agent_remote_permission"
+            | "agent_handshake_failed"
+            | "cancelled"
+            | "identity"
+    )
+}
+
+fn probe_category_action(category: &'static str) -> &'static str {
+    match category {
+        PROBE_ERROR_AUTH_FAILED => "检查主机认证凭据、私钥权限或 known_hosts 主机指纹后重试。",
+        PROBE_ERROR_TIMEOUT => "连接或探测超时；检查网络连通性、代理或端口后重试。",
+        PROBE_ERROR_REMOTE_PATH => "检查远端默认工作目录是否存在且具有访问权限。",
+        _ => "远端主机不可达；检查主机地址、端口与网络状态后重试。",
+    }
+}
+
+fn normalize_probe_error(error: RemoteError) -> RemoteError {
+    match error {
+        RemoteError::Operation(mut failure) => {
+            if is_preserved_probe_lifecycle_stage(&failure.reason)
+                || is_preserved_probe_lifecycle_stage(&failure.stage)
+            {
+                return RemoteError::Operation(failure);
+            }
+            let category = classify_probe_stage_and_message(
+                &failure.reason,
+                &failure.stage,
+                &failure.message,
+            );
+            failure.code = format!("remote_{category}");
+            failure.stage = category.into();
+            failure.reason = category.into();
+            if failure.action.trim().is_empty() {
+                failure.action = probe_category_action(category).into();
+            }
+            RemoteError::Operation(failure)
+        }
+        RemoteError::Transport { stage, detail } => {
+            let category = classify_probe_stage_and_message(stage, stage, &detail);
+            let context = operations::current().unwrap_or_else(|| {
+                operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE)
+            });
+            let RemoteError::Operation(mut failure) = context.failure(category, &detail) else {
+                unreachable!()
+            };
+            failure.code = format!("remote_{category}");
+            failure.stage = category.into();
+            failure.reason = category.into();
+            failure.action = probe_category_action(category).into();
+            RemoteError::Operation(failure)
+        }
+        other => other,
+    }
+}
+
+/// Probe remote host reachability, OS/home/drives, RTT latency, and optional
+/// default path through the persistent remote agent (`sys.probe`). Never falls
+/// back to legacy per-command SSH.
 pub fn probe_target(target: &RemoteTarget) -> Result<RemoteProbe, RemoteError> {
     let context = operations::current()
         .unwrap_or_else(|| operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE));
@@ -3510,6 +4000,38 @@ pub fn probe_target_using_credentials(
     operations::scoped(context, || probe_target_inner(target, credentials))
 }
 
+/// Non-throwing host health probe returning a `RemoteProbe` with `rtt_ms` and
+/// categorized `stage` (`ready` / `auth_failed` / `timeout` / `unreachable` / `remote_path`).
+pub fn probe_target_health(target: &RemoteTarget) -> RemoteProbe {
+    let started = std::time::Instant::now();
+    match probe_target(target) {
+        Ok(probe) => probe,
+        Err(error) => {
+            let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let stage = classify_probe_error(&error).to_owned();
+            let detail = match &error {
+                RemoteError::Operation(failure) => failure.message.clone(),
+                RemoteError::Transport { detail, .. } => detail.clone(),
+                other => other.to_string(),
+            };
+            RemoteProbe {
+                target_id: target.id.clone(),
+                stage,
+                reachable: false,
+                identity: None,
+                system: None,
+                home: None,
+                detail: Some(detail),
+                os: None,
+                path_sep: None,
+                drives: None,
+                agent_version: None,
+                rtt_ms: Some(rtt_ms),
+            }
+        }
+    }
+}
+
 fn probe_uses_ephemeral_pool(target: &RemoteTarget, credentials: &RemoteTarget) -> bool {
     credentials.id != target.id || target.id.trim().is_empty()
 }
@@ -3519,43 +4041,46 @@ fn probe_target_inner(
     credentials: &RemoteTarget,
 ) -> Result<RemoteProbe, RemoteError> {
     validate_target(target)?;
+    let started = std::time::Instant::now();
     let params = serde_json::json!({
         "defaultPath": target.default_path,
     });
-    let response = if !probe_uses_ephemeral_pool(target, credentials) {
-        agent_call(target, "sys.probe", &params, &[])?
+    let call_result = if !probe_uses_ephemeral_pool(target, credentials) {
+        agent_call(target, "sys.probe", &params, &[])
     } else {
         // Ephemeral "test before save" target (unsaved key-auth target with
         // empty id, or temporary password credentials): run in a throwaway pool
         // so it never lingers in the global pool.
         #[cfg(test)]
         if let Some(pool) = tests::local_pool(credentials) {
-            pool.call(credentials, "sys.probe", &params, &[])?
+            pool.call(credentials, "sys.probe", &params, &[])
         } else {
             let pool = agent_pool::AgentPool::default();
             let res = pool.call(credentials, "sys.probe", &params, &[]);
             let _ = pool.shutdown_all();
-            res?
+            res
         }
         #[cfg(not(test))]
         {
             let pool = agent_pool::AgentPool::default();
             let res = pool.call(credentials, "sys.probe", &params, &[]);
             let _ = pool.shutdown_all();
-            res?
+            res
         }
     };
+    let response = call_result.map_err(normalize_probe_error)?;
+    let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let probed: SysProbeResult = serde_json::from_value(response.meta)
         .map_err(|_| RemoteError::Storage("远端主机探测响应无法解析".into()))?;
     if let Some(check) = &probed.default_path_check {
         if !check.ok {
-            return Err(RemoteError::Transport {
-                stage: "remote_path",
+            return Err(normalize_probe_error(RemoteError::Transport {
+                stage: PROBE_ERROR_REMOTE_PATH,
                 detail: check
                     .detail
                     .clone()
                     .unwrap_or_else(|| "默认目录不存在或不可访问".into()),
-            });
+            }));
         }
     }
     Ok(RemoteProbe {
@@ -3570,7 +4095,7 @@ fn probe_target_inner(
         path_sep: (!probed.path_sep.is_empty()).then_some(probed.path_sep),
         drives: Some(probed.drives),
         agent_version: (!probed.agent_version.is_empty()).then_some(probed.agent_version),
-        rtt_ms: None,
+        rtt_ms: Some(rtt_ms),
     })
 }
 
@@ -4275,6 +4800,251 @@ pub(crate) mod tests {
                 1,
                 "multiple non-terminal RPCs must reuse one persistent ssh -T channel"
             );
+            assert!(probe.rtt_ms.is_some(), "probe_target must record rtt_ms");
+        });
+    }
+
+    #[test]
+    fn ssh_config_preview_and_batch_import_mark_duplicates_and_never_read_private_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("remote-import.db")).unwrap();
+
+        // Pre-existing host that collides with `existing-api` by name.
+        let existing = save_target(
+            &db,
+            RemoteTarget {
+                id: String::new(),
+                name: "existing-api".into(),
+                host: "10.0.0.99".into(),
+                port: 22,
+                user: "ops".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: None,
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+
+        // Create an unreadable private key file (or nonexistent path) to verify it is NEVER opened.
+        let key_path = temp.path().join("unreadable_id_ed25519");
+        std::fs::write(&key_path, "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+
+        let config_path = temp.path().join("ssh_config");
+        let config_text = format!(
+            r#"
+Host *
+  User default-dev
+  Port 2222
+  IdentityFile "{key}"
+  ServerAliveInterval 60
+
+Host prod-web
+  HostName 10.1.0.10
+  User deploy
+
+Host bastion-box
+  HostName 10.1.0.20
+  Port 2200
+  ProxyJump jump.example.com
+  LocalForward 8080 127.0.0.1:80
+
+Host existing-api
+  HostName 10.0.0.99
+  User ops
+  Port 22
+
+Host *.wildcard !negated
+  User ignored
+"#,
+            key = key_path.display()
+        );
+        std::fs::write(&config_path, config_text).unwrap();
+
+        let preview = preview_ssh_config_import(&db, Some(&config_path)).unwrap();
+        let aliases: Vec<&str> = preview
+            .candidates
+            .iter()
+            .map(|c| c.alias.as_str())
+            .collect();
+        assert_eq!(aliases, vec!["prod-web", "bastion-box", "existing-api"]);
+        assert!(preview.skipped_patterns.contains(&"*".to_owned()));
+        assert!(preview.skipped_patterns.contains(&"*.wildcard".to_owned()));
+        assert!(preview.skipped_patterns.contains(&"!negated".to_owned()));
+
+        let prod = &preview.candidates[0];
+        assert_eq!(prod.host_name, "10.1.0.10");
+        assert_eq!(prod.user, "deploy");
+        assert_eq!(prod.port, 2222);
+        assert_eq!(
+            prod.identity_file.as_deref(),
+            Some(key_path.to_string_lossy().as_ref())
+        );
+        assert!(!prod.duplicate);
+
+        let bastion = &preview.candidates[1];
+        assert_eq!(bastion.proxy_jump.as_deref(), Some("jump.example.com"));
+        assert!(bastion
+            .unsupported_directives
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case("LocalForward")));
+        assert!(!bastion.duplicate);
+
+        let dup = &preview.candidates[2];
+        assert!(dup.duplicate);
+        assert_eq!(dup.duplicate_target_id.as_deref(), Some(existing.id.as_str()));
+
+        // Batch import selecting all 3 without overwrite -> imports 2 new, skips 1 duplicate.
+        let result = import_ssh_config_hosts(
+            &db,
+            Some(&config_path),
+            &[
+                SshConfigImportSelection {
+                    alias: "prod-web".into(),
+                    name: None,
+                    user: None,
+                    port: None,
+                    default_path: Some("/srv/app".into()),
+                    overwrite_duplicate: false,
+                },
+                SshConfigImportSelection {
+                    alias: "bastion-box".into(),
+                    name: None,
+                    user: None,
+                    port: None,
+                    default_path: None,
+                    overwrite_duplicate: false,
+                },
+                SshConfigImportSelection {
+                    alias: "existing-api".into(),
+                    name: None,
+                    user: None,
+                    port: None,
+                    default_path: None,
+                    overwrite_duplicate: false,
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(result.imported.len(), 2);
+        assert_eq!(result.skipped.len(), 1);
+        assert_eq!(result.skipped[0].alias, "existing-api");
+
+        let imported_prod = result
+            .imported
+            .iter()
+            .find(|t| t.name == "prod-web")
+            .unwrap();
+        assert_eq!(imported_prod.host, "10.1.0.10");
+        assert_eq!(imported_prod.port, 2222);
+        assert_eq!(imported_prod.user, "deploy");
+        assert_eq!(imported_prod.default_path.as_deref(), Some("/srv/app"));
+        assert_eq!(
+            imported_prod.identity_file.as_deref(),
+            Some(key_path.to_string_lossy().as_ref())
+        );
+
+        let imported_bastion = result
+            .imported
+            .iter()
+            .find(|t| t.name == "bastion-box")
+            .unwrap();
+        assert_eq!(imported_bastion.host, "bastion-box");
+        assert_eq!(imported_bastion.port, 2200);
+        assert_eq!(
+            imported_bastion.ssh_config.as_deref(),
+            Some(config_path.to_string_lossy().as_ref())
+        );
+
+        // Restore permissions so tempdir cleanup succeeds cleanly on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+
+    #[test]
+    fn probe_error_classification_covers_all_four_buckets_and_preserves_agent_lifecycle() {
+        let ctx = operations::Context::local(operations::Kind::Read, Duration::from_secs(10));
+
+        let auth_err = normalize_probe_error(ctx.failure("authentication", "Permission denied (publickey)"));
+        assert_eq!(classify_probe_error(&auth_err), PROBE_ERROR_AUTH_FAILED);
+        match auth_err {
+            RemoteError::Operation(failure) => {
+                assert_eq!(failure.stage, PROBE_ERROR_AUTH_FAILED);
+                assert_eq!(failure.reason, PROBE_ERROR_AUTH_FAILED);
+            }
+            other => panic!("expected Operation error, got {other:?}"),
+        }
+
+        let timeout_err = normalize_probe_error(ctx.failure("timeout", "远程连接超时"));
+        assert_eq!(classify_probe_error(&timeout_err), PROBE_ERROR_TIMEOUT);
+        match timeout_err {
+            RemoteError::Operation(failure) => {
+                assert_eq!(failure.stage, PROBE_ERROR_TIMEOUT);
+                assert_eq!(failure.reason, PROBE_ERROR_TIMEOUT);
+            }
+            other => panic!("expected Operation error, got {other:?}"),
+        }
+
+        let unreachable_err =
+            normalize_probe_error(ctx.failure("connect", "ssh: Could not resolve hostname bad.invalid"));
+        assert_eq!(classify_probe_error(&unreachable_err), PROBE_ERROR_UNREACHABLE);
+        match unreachable_err {
+            RemoteError::Operation(failure) => {
+                assert_eq!(failure.stage, PROBE_ERROR_UNREACHABLE);
+                assert_eq!(failure.reason, PROBE_ERROR_UNREACHABLE);
+            }
+            other => panic!("expected Operation error, got {other:?}"),
+        }
+
+        let path_err = normalize_probe_error(RemoteError::Transport {
+            stage: "remote_path",
+            detail: "默认目录不存在".into(),
+        });
+        assert_eq!(classify_probe_error(&path_err), PROBE_ERROR_REMOTE_PATH);
+        match path_err {
+            RemoteError::Operation(failure) => {
+                assert_eq!(failure.stage, PROBE_ERROR_REMOTE_PATH);
+                assert_eq!(failure.reason, PROBE_ERROR_REMOTE_PATH);
+            }
+            other => panic!("expected Operation error, got {other:?}"),
+        }
+
+        // Agent lifecycle errors must keep their original stage for RemoteAgentRecovery.
+        let agent_err = normalize_probe_error(ctx.failure("agent_download_failed", "download failed"));
+        match agent_err {
+            RemoteError::Operation(failure) => {
+                assert_eq!(failure.stage, "agent_download_failed");
+                assert_eq!(failure.reason, "agent_download_failed");
+            }
+            other => panic!("expected Operation error, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_target_records_rtt_and_classifies_missing_default_path() {
+        let mut target = gate_target(&format!("e2e-rtt-{}.invalid", Uuid::new_v4()));
+        target.default_path = Some("$HOME/does-not-exist-subdir".into());
+        with_local_transport_and_spawns(&target, |_home, _| {
+            let err = probe_target(&target).unwrap_err();
+            assert_eq!(classify_probe_error(&err), PROBE_ERROR_REMOTE_PATH);
+
+            let health = probe_target_health(&target);
+            assert!(!health.reachable);
+            assert_eq!(health.stage, PROBE_ERROR_REMOTE_PATH);
+            assert!(health.rtt_ms.is_some());
         });
     }
 

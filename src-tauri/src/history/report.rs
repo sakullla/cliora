@@ -391,40 +391,97 @@ impl Tally {
 fn conditions(filter: &HistoryFilter, from: Option<i64>, to: Option<i64>, untimed: bool, with_model: bool) -> (String, Vec<SqlValue>) {
     let mut clauses = vec!["1 = 1".to_owned()];
     let mut values = Vec::new();
-    let mut bind = |clause: &str, value: SqlValue, clauses: &mut Vec<String>| {
+    fn bind(clause: &str, value: SqlValue, clauses: &mut Vec<String>, values: &mut Vec<SqlValue>) {
         values.push(value);
         clauses.push(clause.replace('?', &format!("?{}", values.len())));
-    };
+    }
     if let Some(tool) = filter.tool_id.as_deref().filter(|tool| !tool.is_empty()) {
-        bind("u.tool = ?", SqlValue::Text(tool.into()), &mut clauses);
+        bind("u.tool = ?", SqlValue::Text(tool.into()), &mut clauses, &mut values);
     }
     if let Some(project) = filter.project_id.as_deref().filter(|project| !project.is_empty()) {
         if project == "__unknown__" {
             clauses.push("s.project_id IS NULL".into());
         } else {
-            bind("s.project_id = ?", SqlValue::Text(project.into()), &mut clauses);
+            bind("s.project_id = ?", SqlValue::Text(project.into()), &mut clauses, &mut values);
         }
     }
     if filter.favorite_only {
         clauses.push("s.favorite = 1".into());
     }
-    if let Some(search) = super::search_pattern(filter.search.as_deref()) {
-        bind("(s.title LIKE ? ESCAPE '\\' OR s.messages_json LIKE ? ESCAPE '\\')", SqlValue::Text(search), &mut clauses);
+    let raw_search = filter
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let raw_file_path = filter
+        .file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    if let Some(fts) = super::search::build_combined_fts_query(raw_search, raw_file_path) {
+        values.push(SqlValue::Text(fts));
+        let fts_p = values.len();
+        let mut fallback_parts = Vec::new();
+        if let Some(search_like) = super::search_pattern(raw_search) {
+            values.push(SqlValue::Text(search_like));
+            let s_p = values.len();
+            fallback_parts.push(format!(
+                "(s.title LIKE ?{s_p} ESCAPE '\\' OR s.messages_json LIKE ?{s_p} ESCAPE '\\')"
+            ));
+        }
+        if let Some(fp_like) = raw_file_path
+            .map(super::search::normalize_path_for_search)
+            .and_then(|normalized| super::search_pattern(Some(&normalized)))
+        {
+            values.push(SqlValue::Text(fp_like));
+            let fp_p = values.len();
+            fallback_parts.push(format!(
+                "(LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{fp_p} ESCAPE '\\'
+                  OR LOWER(REPLACE(s.messages_json, '\\\\', '/')) LIKE ?{fp_p} ESCAPE '\\')"
+            ));
+            clauses.push(format!(
+                "(s.rowid IN (SELECT rowid FROM history_sessions_fts WHERE history_sessions_fts MATCH ?{fts_p}
+                              AND (LOWER(REPLACE(file_paths, '\\', '/')) LIKE ?{fp_p} ESCAPE '\\'
+                                   OR LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{fp_p} ESCAPE '\\'))
+                  OR (NOT EXISTS (SELECT 1 FROM history_sessions_fts WHERE history_sessions_fts.rowid = s.rowid)
+                      AND {}))",
+                fallback_parts.join(" AND ")
+            ));
+        } else {
+            clauses.push(format!(
+                "(s.rowid IN (SELECT rowid FROM history_sessions_fts WHERE history_sessions_fts MATCH ?{fts_p})
+                  OR (NOT EXISTS (SELECT 1 FROM history_sessions_fts WHERE history_sessions_fts.rowid = s.rowid)
+                      AND {}))",
+                fallback_parts.join(" AND ")
+            ));
+        }
+    } else if let Some(search) = super::search_pattern(raw_search) {
+        bind("(s.title LIKE ? ESCAPE '\\' OR s.messages_json LIKE ? ESCAPE '\\')", SqlValue::Text(search), &mut clauses, &mut values);
+    } else if let Some(fp_like) = raw_file_path
+        .map(super::search::normalize_path_for_search)
+        .and_then(|normalized| super::search_pattern(Some(&normalized)))
+    {
+        bind(
+            "(LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ? ESCAPE '\\' OR LOWER(REPLACE(s.messages_json, '\\\\', '/')) LIKE ? ESCAPE '\\')",
+            SqlValue::Text(fp_like),
+            &mut clauses,
+            &mut values,
+        );
     }
     if with_model {
         if let Some(model) = filter.model.as_deref().filter(|model| !model.is_empty()) {
             if model == "__unknown__" {
                 clauses.push("u.model IS NULL".into());
             } else {
-                bind("u.model = ?", SqlValue::Text(model.into()), &mut clauses);
+                bind("u.model = ?", SqlValue::Text(model.into()), &mut clauses, &mut values);
             }
         }
     }
     if let Some(from) = from {
-        bind("u.timestamp >= ?", SqlValue::Integer(from), &mut clauses);
+        bind("u.timestamp >= ?", SqlValue::Integer(from), &mut clauses, &mut values);
     }
     if let Some(to) = to {
-        bind("u.timestamp < ?", SqlValue::Integer(to), &mut clauses);
+        bind("u.timestamp < ?", SqlValue::Integer(to), &mut clauses, &mut values);
     }
     if untimed {
         clauses.push("u.timestamp IS NULL".into());
@@ -443,7 +500,11 @@ fn conditions(filter: &HistoryFilter, from: Option<i64>, to: Option<i64>, untime
 
 /// Session filters require the join; unfiltered catalog scans can use the usage index.
 fn usage_source(filter: &HistoryFilter) -> &'static str {
-    if filter.favorite_only || super::search_pattern(filter.search.as_deref()).is_some() || filter.project_id.as_deref().is_some_and(|project| !project.is_empty()) {
+    if filter.favorite_only
+        || super::search_pattern(filter.search.as_deref()).is_some()
+        || filter.file_path.as_deref().is_some_and(|path| !path.trim().is_empty())
+        || filter.project_id.as_deref().is_some_and(|project| !project.is_empty())
+    {
         "history_usage u JOIN history_sessions s ON s.id = u.session_id"
     } else {
         "history_usage u"
@@ -860,4 +921,64 @@ pub fn session_totals(db: &Database, id: &str) -> Result<UsageTotals, String> {
         for call in &loaded.calls { tally.add(call); }
         Ok(tally.finish())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+
+    #[test]
+    fn usage_report_supports_fts_search_and_file_path_compound_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("usage-fts.db")).unwrap();
+        let now = now_ms();
+        db.with_connection(|conn| {
+            let msg1 = serde_json::json!([
+                {"id":"m1","role":"user","text":"Fix oauth login in src/auth/login.rs"}
+            ])
+            .to_string();
+            let msg2 = serde_json::json!([
+                {"id":"m2","role":"user","text":"Update docs/readme.md"}
+            ])
+            .to_string();
+            conn.execute(
+                "INSERT INTO history_sessions
+                 (id, tool, source_key, source_path, source_fingerprint, native_id, title, cwd, model,
+                  started_at, updated_at, messages_json, usage_json, children_json,
+                  message_count, usage_count, partial, stale, project_id, favorite)
+                 VALUES
+                  ('s1','codex','k1','/tmp/1','fp','n1','OAuth fix','/repo','gpt-5',?1,?1,?2,'[]','[]',1,1,0,0,NULL,0),
+                  ('s2','codex','k2','/tmp/2','fp','n2','Docs update','/repo','gpt-5',?1,?1,?3,'[]','[]',1,1,0,0,NULL,0)",
+                params![now, msg1, msg2],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO history_usage
+                 (session_id, event_id, tool, model, timestamp, input, output, cache_read, cache_write, input_includes_cache, request_count)
+                 VALUES
+                  ('s1','e1','codex','gpt-5',?1,100,50,0,0,0,1),
+                  ('s2','e2','codex','gpt-5',?1,200,80,0,0,0,1)",
+                params![now],
+            )
+            .map_err(|e| e.to_string())?;
+            super::super::search::upsert_fts_entry(conn, "s1", "codex", "OAuth fix", Some("/repo"), &msg1)?;
+            super::super::search::upsert_fts_entry(conn, "s2", "codex", "Docs update", Some("/repo"), &msg2)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let report = usage_report(
+            &db,
+            &HistoryFilter {
+                search: Some("oauth".into()),
+                file_path: Some("src/auth/login.rs".into()),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.totals.sessions, 1);
+        assert_eq!(report.totals.input, 100);
+        assert_eq!(report.totals.output, 50);
+    }
 }

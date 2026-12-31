@@ -25,7 +25,10 @@ pub(crate) mod source_cache;
 pub(crate) mod remote_native;
 
 pub use report::{usage_report, UsageReport};
-pub use search::{search_previews, HistorySearchPreview};
+pub use search::{
+    backfill_fts, backfill_fts_controlled, cancel_fts_backfill, fts_backfill_progress,
+    search_previews, start_fts_backfill, FtsBackfillProgress, HistorySearchPreview,
+};
 
 /// Usage lives at the end of long sessions, so whole files are streamed. The cap only
 /// protects against devices or runaway files, not ordinary large rollouts.
@@ -948,6 +951,14 @@ pub struct HistoryDetail {
     pub totals: report::UsageTotals,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySort {
+    #[default]
+    Recent,
+    Relevance,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryFilter {
@@ -964,6 +975,30 @@ pub struct HistoryFilter {
     /// The records page leaves this unset so its existing infinite rendering and
     /// filtering behavior stays unchanged.
     pub limit: Option<u32>,
+    /// Optional modified/referenced file path filter (matched against FTS5 `file_paths` and `cwd`).
+    #[serde(default)]
+    pub file_path: Option<String>,
+    /// Optional sort mode (`recent` or `relevance` via FTS5 bm25 when searching).
+    #[serde(default)]
+    pub sort_by: Option<HistorySort>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchExportSkippedItem {
+    pub session_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchExportResult {
+    pub destination: String,
+    pub format: String,
+    pub requested_count: usize,
+    pub exported_count: usize,
+    pub skipped: Vec<BatchExportSkippedItem>,
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1266,6 +1301,7 @@ fn store_encoded_session(
     for event in previous.keys() {
         remove.execute(params![id, event]).map_err(|error| error.to_string())?;
     }
+    search::upsert_fts_entry(conn, &id, tool, &parsed.title, parsed.cwd.as_deref(), &encoded.messages)?;
     Ok(())
 }
 
@@ -1494,8 +1530,8 @@ fn scan_adapter_sources_controlled(db: &Database, adapter: &dyn CliAdapter, disc
     }
     let failed: Vec<&str> = failures.iter().map(|(key, _)| key.as_str()).collect();
     let removed: Vec<&str> = cached.keys().filter(|key| !seen.contains(*key)).map(String::as_str).collect();
-    if let Err(error) = settle_sources(db, "UPDATE history_sessions SET stale = 1 WHERE source_key = ?1", &failed, cancelled)
-        .and_then(|()| settle_sources(db, "DELETE FROM history_sessions WHERE source_key = ?1", &removed, cancelled))
+    if let Err(error) = settle_sources(db, "UPDATE history_sessions SET stale = 1 WHERE source_key = ?1", &failed, false, cancelled)
+        .and_then(|()| settle_sources(db, "DELETE FROM history_sessions WHERE source_key = ?1", &removed, true, cancelled))
     {
         report.incomplete = true;
         report.detail = error;
@@ -1503,10 +1539,16 @@ fn scan_adapter_sources_controlled(db: &Database, adapter: &dyn CliAdapter, disc
     report
 }
 
-/// Marks or removes index rows in slices. Deleting a session also deletes its usage rows, so a
-/// removed directory with many sessions takes long. Each row stands alone: a stop part way
-/// leaves the others for the next scan.
-fn settle_sources(db: &Database, sql: &str, keys: &[&str], cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+/// Marks or removes index rows in slices. Deleting a session also deletes its usage rows and
+/// FTS5 index rows, so a removed directory with many sessions takes long. Each row stands alone:
+/// a stop part way leaves the others for the next scan.
+fn settle_sources(
+    db: &Database,
+    sql: &str,
+    keys: &[&str],
+    delete_fts: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let mut rest = keys;
     while !rest.is_empty() {
         let taken = db.with_background_connection(|conn| {
@@ -1515,6 +1557,9 @@ fn settle_sources(db: &Database, sql: &str, keys: &[&str], cancelled: &dyn Fn() 
             let mut taken = 0;
             for key in rest {
                 check_cancelled(cancelled)?;
+                if delete_fts {
+                    search::delete_fts_for_source_key(&transaction, key)?;
+                }
                 transaction.execute(sql, [key]).map_err(|error| error.to_string())?;
                 taken += 1;
                 if started.elapsed() >= WRITE_SLICE {
@@ -1637,59 +1682,309 @@ pub(crate) fn search_pattern(search: Option<&str>) -> Option<String> {
 }
 
 pub fn list(db: &Database, filter: &HistoryFilter) -> Result<Vec<HistorySession>, String> {
-    let search = search_pattern(filter.search.as_deref());
-    // The body is stored as JSON. A quote or a Windows path must match its encoded text,
-    // while the title and native id are plain strings.
-    let body_search = filter.search.as_deref().and_then(|term| {
-        let json = serde_json::to_string(term.trim()).ok()?;
-        search_pattern(Some(&json[1..json.len() - 1]))
-    });
+    let raw_search = filter
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let raw_file_path = filter
+        .file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let fts_query = search::build_combined_fts_query(raw_search, raw_file_path);
+    let file_path_like = raw_file_path
+        .map(search::normalize_path_for_search)
+        .and_then(|normalized| search_pattern(Some(&normalized)));
+    let tool_id = filter.tool_id.as_deref().filter(|tool| !tool.is_empty());
+    let project_id = filter.project_id.as_deref().filter(|project| !project.is_empty());
     let model = filter.model.as_deref().filter(|model| !model.is_empty());
-    let tools: Vec<&String> = filter.tools.as_ref().map(|list| list.iter().filter(|tool| !tool.is_empty()).collect()).unwrap_or_default();
+    let tools: Vec<&str> = filter
+        .tools
+        .as_ref()
+        .map(|list| list.iter().map(String::as_str).filter(|tool| !tool.is_empty()).collect())
+        .unwrap_or_default();
+    let limit = filter.limit.map(|value| value.clamp(1, 5_000) as i64);
+    let use_relevance = raw_search.is_some() && !matches!(filter.sort_by, Some(HistorySort::Recent));
+
     db.with_read_connection(|conn| {
-        // A session belongs to a date range when it was last active there or when any
-        // of its model calls happened there, so long sessions show up on every day used.
-        // Browsing needs only metadata. For a multi-tool list SQLite otherwise
-        // probes idx_history_tool_time, visits transcript rows and sorts them.
-        let source = if search.is_none() && filter.tool_id.is_none() && tools.len() > 1 {
-            "history_sessions s INDEXED BY idx_history_list"
-        } else {
-            "history_sessions s"
-        };
-        let mut sql = format!(
-            "SELECT id,tool,native_id,title,cwd,model,project_id,started_at,updated_at,favorite,partial,stale,message_count,usage_count
-             FROM {source} WHERE (?1 IS NULL OR tool = ?1)
-             AND (?2 IS NULL OR project_id = ?2 OR (?2 = '__unknown__' AND project_id IS NULL))
-             AND ((?4 IS NULL AND ?5 IS NULL)
-               OR ((?4 IS NULL OR updated_at >= ?4) AND (?5 IS NULL OR updated_at < ?5))
-               OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id
-                 AND (?4 IS NULL OR u.timestamp >= ?4) AND (?5 IS NULL OR u.timestamp < ?5)))
-             AND (?6 = 0 OR favorite = 1)
-             AND (?7 IS NULL
-               OR (?7 = '__unknown__' AND (model IS NULL OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id AND u.model IS NULL)))
-               OR model = ?7
-               OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id AND u.model = ?7))");
-        if search.is_some() {
-            sql.push_str(" AND (title LIKE ?3 ESCAPE '\\' OR native_id LIKE ?3 ESCAPE '\\' OR messages_json LIKE ?8 ESCAPE '\\')");
+        if raw_search.is_none() && raw_file_path.is_none() {
+            return list_browse(conn, tool_id, project_id, filter, model, &tools, limit);
         }
-        if !tools.is_empty() {
-            let first = if search.is_some() { 9 } else { 8 };
-            let placeholders = (0..tools.len()).map(|index| format!("?{}", index + first)).collect::<Vec<_>>().join(",");
-            sql.push_str(&format!(" AND tool IN ({placeholders})"));
+
+        let mut results = Vec::new();
+        let mut seen_ids = HashSet::new();
+
+        if let Some(ref fts) = fts_query {
+            let fts_hits = list_fts(
+                conn,
+                fts,
+                file_path_like.as_deref(),
+                tool_id,
+                project_id,
+                filter,
+                model,
+                &tools,
+                use_relevance,
+                limit,
+            )?;
+            for session in fts_hits {
+                if seen_ids.insert(session.id.clone()) {
+                    results.push(session);
+                }
+            }
         }
-        sql.push_str(" ORDER BY favorite DESC, updated_at DESC, id");
-        let limit = filter.limit.map(|value| value.clamp(1, 5_000) as i64);
-        if limit.is_some() { sql.push_str(" LIMIT ?"); }
-        let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
-        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&filter.tool_id, &filter.project_id, &search, &filter.from_ms, &filter.to_ms, &filter.favorite_only, &model];
-        if search.is_some() { values.push(&body_search); }
-        for tool in &tools { values.push(*tool); }
-        if let Some(limit) = &limit { values.push(limit); }
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(values), row_session)
-            .map_err(|error| error.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+
+        // Preserve readability during incremental backfill (unindexed rows) and fall back to
+        // exact LIKE matching when FTS5 yields no hits (e.g. punctuation-heavy queries, mid-word
+        // CJK substrings, native IDs, or rows modified outside standard ingestion).
+        let need_full_fallback = results.is_empty();
+        let need_unindexed_fallback = !need_full_fallback
+            && limit.is_none_or(|cap| (results.len() as i64) < cap)
+            && search::has_unindexed_sessions(conn)?;
+
+        if need_full_fallback || need_unindexed_fallback {
+            let remaining_limit = limit.map(|cap| cap.saturating_sub(results.len() as i64).max(1));
+            let fallback_hits = list_like_fallback(
+                conn,
+                raw_search,
+                file_path_like.as_deref(),
+                tool_id,
+                project_id,
+                filter,
+                model,
+                &tools,
+                need_unindexed_fallback && !need_full_fallback,
+                remaining_limit,
+            )?;
+            for session in fallback_hits {
+                if limit.is_some_and(|cap| (results.len() as i64) >= cap) {
+                    break;
+                }
+                if seen_ids.insert(session.id.clone()) {
+                    results.push(session);
+                }
+            }
+        }
+
+        Ok(results)
     })
+}
+
+fn append_common_session_filters(
+    sql: &mut String,
+    values: &mut Vec<rusqlite::types::Value>,
+    tool_id: Option<&str>,
+    project_id: Option<&str>,
+    filter: &HistoryFilter,
+    model: Option<&str>,
+    tools: &[&str],
+) {
+    let mut push_param = |val: rusqlite::types::Value| -> usize {
+        values.push(val);
+        values.len()
+    };
+
+    if let Some(tool) = tool_id {
+        let p = push_param(rusqlite::types::Value::Text(tool.to_owned()));
+        sql.push_str(&format!(" AND s.tool = ?{p}"));
+    }
+    if let Some(project) = project_id {
+        if project == "__unknown__" {
+            sql.push_str(" AND s.project_id IS NULL");
+        } else {
+            let p = push_param(rusqlite::types::Value::Text(project.to_owned()));
+            sql.push_str(&format!(" AND s.project_id = ?{p}"));
+        }
+    }
+    if filter.from_ms.is_some() || filter.to_ms.is_some() {
+        let from_p = filter.from_ms.map(|v| push_param(rusqlite::types::Value::Integer(v)));
+        let to_p = filter.to_ms.map(|v| push_param(rusqlite::types::Value::Integer(v)));
+        let session_bounds = match (from_p, to_p) {
+            (Some(f), Some(t)) => format!("(s.updated_at >= ?{f} AND s.updated_at < ?{t})"),
+            (Some(f), None) => format!("(s.updated_at >= ?{f})"),
+            (None, Some(t)) => format!("(s.updated_at < ?{t})"),
+            (None, None) => unreachable!(),
+        };
+        let usage_bounds = match (from_p, to_p) {
+            (Some(f), Some(t)) => format!("u.timestamp >= ?{f} AND u.timestamp < ?{t}"),
+            (Some(f), None) => format!("u.timestamp >= ?{f}"),
+            (None, Some(t)) => format!("u.timestamp < ?{t}"),
+            (None, None) => unreachable!(),
+        };
+        sql.push_str(&format!(
+            " AND ({session_bounds} OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id AND {usage_bounds}))"
+        ));
+    }
+    if filter.favorite_only {
+        sql.push_str(" AND s.favorite = 1");
+    }
+    if let Some(model) = model {
+        if model == "__unknown__" {
+            sql.push_str(
+                " AND (s.model IS NULL OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id AND u.model IS NULL))",
+            );
+        } else {
+            let p = push_param(rusqlite::types::Value::Text(model.to_owned()));
+            sql.push_str(&format!(
+                " AND (s.model = ?{p} OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id AND u.model = ?{p}))"
+            ));
+        }
+    }
+    if !tools.is_empty() {
+        let mut placeholders = Vec::with_capacity(tools.len());
+        for tool in tools {
+            let p = push_param(rusqlite::types::Value::Text((*tool).to_owned()));
+            placeholders.push(format!("?{p}"));
+        }
+        sql.push_str(&format!(" AND s.tool IN ({})", placeholders.join(",")));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_browse(
+    conn: &Connection,
+    tool_id: Option<&str>,
+    project_id: Option<&str>,
+    filter: &HistoryFilter,
+    model: Option<&str>,
+    tools: &[&str],
+    limit: Option<i64>,
+) -> Result<Vec<HistorySession>, String> {
+    let source = if tool_id.is_none() && tools.len() > 1 {
+        "history_sessions s INDEXED BY idx_history_list"
+    } else {
+        "history_sessions s"
+    };
+    let mut sql = format!(
+        "SELECT s.id,s.tool,s.native_id,s.title,s.cwd,s.model,s.project_id,s.started_at,s.updated_at,
+                s.favorite,s.partial,s.stale,s.message_count,s.usage_count
+         FROM {source} WHERE 1 = 1"
+    );
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    append_common_session_filters(&mut sql, &mut values, tool_id, project_id, filter, model, tools);
+    sql.push_str(" ORDER BY s.favorite DESC, s.updated_at DESC, s.id");
+    if let Some(cap) = limit {
+        values.push(rusqlite::types::Value::Integer(cap));
+        sql.push_str(&format!(" LIMIT ?{}", values.len()));
+    }
+    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values), row_session)
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_fts(
+    conn: &Connection,
+    fts_query: &str,
+    file_path_like: Option<&str>,
+    tool_id: Option<&str>,
+    project_id: Option<&str>,
+    filter: &HistoryFilter,
+    model: Option<&str>,
+    tools: &[&str],
+    use_relevance: bool,
+    limit: Option<i64>,
+) -> Result<Vec<HistorySession>, String> {
+    let mut values: Vec<rusqlite::types::Value> =
+        vec![rusqlite::types::Value::Text(fts_query.to_owned())];
+    let mut sql = String::from(
+        "SELECT s.id,s.tool,s.native_id,s.title,s.cwd,s.model,s.project_id,s.started_at,s.updated_at,
+                s.favorite,s.partial,s.stale,s.message_count,s.usage_count
+         FROM history_sessions_fts
+         JOIN history_sessions s ON s.rowid = history_sessions_fts.rowid
+         WHERE history_sessions_fts MATCH ?1",
+    );
+    if let Some(fp) = file_path_like {
+        values.push(rusqlite::types::Value::Text(fp.to_owned()));
+        let p = values.len();
+        sql.push_str(&format!(
+            " AND (LOWER(REPLACE(history_sessions_fts.file_paths, '\\', '/')) LIKE ?{p} ESCAPE '\\'
+                   OR LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{p} ESCAPE '\\')"
+        ));
+    }
+    append_common_session_filters(&mut sql, &mut values, tool_id, project_id, filter, model, tools);
+    if use_relevance {
+        sql.push_str(
+            " ORDER BY bm25(history_sessions_fts, 0.0, 5.0, 1.0, 2.0, 2.0) ASC, s.updated_at DESC, s.id",
+        );
+    } else {
+        sql.push_str(" ORDER BY s.favorite DESC, s.updated_at DESC, s.id");
+    }
+    if let Some(cap) = limit {
+        values.push(rusqlite::types::Value::Integer(cap));
+        sql.push_str(&format!(" LIMIT ?{}", values.len()));
+    }
+    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values), row_session)
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_like_fallback(
+    conn: &Connection,
+    raw_search: Option<&str>,
+    file_path_like: Option<&str>,
+    tool_id: Option<&str>,
+    project_id: Option<&str>,
+    filter: &HistoryFilter,
+    model: Option<&str>,
+    tools: &[&str],
+    unindexed_only: bool,
+    limit: Option<i64>,
+) -> Result<Vec<HistorySession>, String> {
+    let mut sql = String::from(
+        "SELECT s.id,s.tool,s.native_id,s.title,s.cwd,s.model,s.project_id,s.started_at,s.updated_at,
+                s.favorite,s.partial,s.stale,s.message_count,s.usage_count
+         FROM history_sessions s WHERE 1 = 1",
+    );
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if unindexed_only {
+        sql.push_str(
+            " AND NOT EXISTS (SELECT 1 FROM history_sessions_fts WHERE history_sessions_fts.rowid = s.rowid)",
+        );
+    }
+    if let Some(term) = raw_search {
+        if let Some(plain) = search_pattern(Some(term)) {
+            let body = serde_json::to_string(term)
+                .ok()
+                .and_then(|json| search_pattern(Some(&json[1..json.len() - 1])))
+                .unwrap_or_else(|| plain.clone());
+            values.push(rusqlite::types::Value::Text(plain));
+            let p_plain = values.len();
+            values.push(rusqlite::types::Value::Text(body));
+            let p_body = values.len();
+            sql.push_str(&format!(
+                " AND (s.title LIKE ?{p_plain} ESCAPE '\\' OR s.native_id LIKE ?{p_plain} ESCAPE '\\' OR s.messages_json LIKE ?{p_body} ESCAPE '\\')"
+            ));
+        }
+    }
+    if let Some(fp) = file_path_like {
+        values.push(rusqlite::types::Value::Text(fp.to_owned()));
+        let p = values.len();
+        sql.push_str(&format!(
+            " AND (LOWER(REPLACE(COALESCE(s.cwd, ''), '\\', '/')) LIKE ?{p} ESCAPE '\\'
+                   OR LOWER(REPLACE(s.messages_json, '\\\\', '/')) LIKE ?{p} ESCAPE '\\')"
+        ));
+    }
+    append_common_session_filters(&mut sql, &mut values, tool_id, project_id, filter, model, tools);
+    sql.push_str(" ORDER BY s.favorite DESC, s.updated_at DESC, s.id");
+    if let Some(cap) = limit {
+        values.push(rusqlite::types::Value::Integer(cap));
+        sql.push_str(&format!(" LIMIT ?{}", values.len()));
+    }
+    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values), row_session)
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn is_original_cwd_missing(session_cwd: Option<&str>) -> bool {
@@ -2184,6 +2479,157 @@ fn attribution_label(attribution: &UsageAttribution) -> String {
     }
 }
 
+const MAX_BATCH_EXPORT_SESSIONS: usize = 1_000;
+
+fn ensure_not_in_native_session_dir(db: &Database, target: &Path) -> Result<(), String> {
+    let native_sources: Vec<String> = db.with_read_connection(|conn| {
+        let mut statement = conn
+            .prepare("SELECT DISTINCT source_path FROM history_sessions")
+            .map_err(|error| error.to_string())?;
+        let paths = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(paths)
+    })?;
+    let blocked = native_sources.iter().any(|path| {
+        let raw = Path::new(path);
+        let resolved = raw.canonicalize().unwrap_or_else(|_| PathBuf::from(path));
+        if resolved.is_dir() {
+            target.starts_with(&resolved)
+        } else {
+            resolved
+                .parent()
+                .map(|parent| parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf()))
+                .is_some_and(|parent| target.starts_with(&parent))
+        }
+    });
+    if blocked {
+        return Err("不能导出到原生会话目录".into());
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedHistory {
+    session: HistorySession,
+    messages: Vec<HistoryMessage>,
+    usage: Vec<UsageEvent>,
+    resume_reason: Option<String>,
+    totals: report::UsageTotals,
+}
+
+fn sanitize_detail_for_export(mut detail: HistoryDetail) -> ExportedHistory {
+    detail.session.title = search::sanitize_export_text(&detail.session.title);
+    detail.session.cwd = detail.session.cwd.map(|cwd| search::sanitize_export_text(&cwd));
+    detail.resume_reason = detail
+        .resume_reason
+        .map(|reason| search::sanitize_export_text(&reason));
+    for message in &mut detail.messages {
+        message.text = search::sanitize_export_text(&message.text);
+    }
+    ExportedHistory {
+        session: detail.session,
+        messages: detail.messages,
+        usage: detail.usage,
+        resume_reason: detail.resume_reason,
+        totals: detail.totals,
+    }
+}
+
+fn render_exported_markdown(exported: &ExportedHistory) -> String {
+    let mut text = format!(
+        "# {}\n\n工具：{}\n\n原生会话 ID：{}\n\n项目目录：{}\n\n",
+        exported.session.title,
+        exported.session.tool_id,
+        exported.session.native_id.as_deref().unwrap_or("未知"),
+        exported.session.cwd.as_deref().unwrap_or("未知")
+    );
+    if exported.session.partial || exported.session.stale {
+        text.push_str("> 本地记录不完整或最近读取失败，以下内容仅为已索引部分。\n\n");
+    }
+    if exported.totals.usage_records > 0 {
+        let token_note = if exported.totals.unknown_token_records == exported.totals.usage_records {
+            "未知".into()
+        } else {
+            format!(
+                "{}（另有 {} 条记录 token 未知）",
+                exported.totals.total, exported.totals.unknown_token_records
+            )
+        };
+        text.push_str(&format!("## 用量\n\nToken：{token_note}\n\n"));
+        if let Some(cost) = exported.totals.native_cost_usd {
+            text.push_str(&format!("CLI 原生费用：USD {cost}\n\n"));
+        }
+        for usage in &exported.totals.native_usage {
+            let status = match usage.billable {
+                Some(true) => "原生标记可计费",
+                Some(false) => "原生标记未计费",
+                None => "计费状态未知",
+            };
+            text.push_str(&format!(
+                "- {}：{}；原始值：{}；{}；原始值未知记录：{}\n",
+                usage.unit,
+                usage.value,
+                usage
+                    .original_value
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "未知".into()),
+                status,
+                usage.unknown_original_records
+            ));
+        }
+        if !exported.totals.native_usage.is_empty() {
+            text.push_str("\n原生单位用量不表示余额或金额。\n\n");
+        }
+    }
+    if exported
+        .usage
+        .iter()
+        .any(|event| !event.attributions.is_empty())
+    {
+        text.push_str("## 归属\n\n");
+        for event in &exported.usage {
+            for attribution in &event.attributions {
+                text.push_str(&format!("- 归属：{}\n", attribution_label(attribution)));
+            }
+        }
+        text.push('\n');
+    }
+    for message in &exported.messages {
+        text.push_str(&format!("## {}\n\n{}\n\n", message.role, message.text));
+    }
+    text
+}
+
+fn safe_export_filename(index: usize, title: &str, session_id: &str, ext: &str) -> String {
+    let mut slug: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let slug = slug.trim_matches('-');
+    let slug: String = slug.chars().take(40).collect();
+    let short_id: String = session_id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let base = if slug.is_empty() { "session" } else { slug.as_str() };
+    let id_suffix = if short_id.is_empty() { "item" } else { short_id.as_str() };
+    format!("{:03}-{}-{}.{}", index + 1, base, id_suffix, ext)
+}
+
 pub fn export(db: &Database, id: &str, format: &str, destination: &Path) -> Result<String, String> {
     if !matches!(format, "markdown" | "json") {
         return Err("请选择 Markdown 或 JSON 格式".into());
@@ -2199,82 +2645,12 @@ pub fn export(db: &Database, id: &str, format: &str, destination: &Path) -> Resu
         .canonicalize()
         .map_err(|error| format!("导出目录不可用：{error}"))?
         .join(destination.file_name().ok_or("请选择导出文件")?);
-    let native_directories: Vec<String> = db.with_connection(|conn| {
-        let mut statement = conn
-            .prepare("SELECT DISTINCT source_path FROM history_sessions")
-            .map_err(|error| error.to_string())?;
-        let paths = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        Ok(paths)
-    })?;
-    if native_directories.iter().any(|path| {
-        let source = Path::new(path)
-            .canonicalize()
-            .unwrap_or_else(|_| PathBuf::from(path));
-        source.is_dir() && target.starts_with(source)
-    }) {
-        return Err("不能导出到原生会话目录".into());
-    }
-    let detail = detail(db, id)?;
+    ensure_not_in_native_session_dir(db, &target)?;
+    let exported = sanitize_detail_for_export(detail(db, id)?);
     let contents = if format == "json" {
-        // Child bodies stay on the parent detail. Export keeps attribution only.
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ExportedHistory<'a> {
-            session: &'a HistorySession,
-            messages: &'a [HistoryMessage],
-            usage: &'a [UsageEvent],
-            resume_reason: &'a Option<String>,
-            totals: &'a report::UsageTotals,
-        }
-        serde_json::to_string_pretty(&ExportedHistory {
-            session: &detail.session,
-            messages: &detail.messages,
-            usage: &detail.usage,
-            resume_reason: &detail.resume_reason,
-            totals: &detail.totals,
-        }).map_err(|error| error.to_string())?
+        serde_json::to_string_pretty(&exported).map_err(|error| error.to_string())?
     } else {
-        let mut text = format!(
-            "# {}\n\n工具：{}\n\n原生会话 ID：{}\n\n项目目录：{}\n\n",
-            detail.session.title,
-            detail.session.tool_id,
-            detail.session.native_id.as_deref().unwrap_or("未知"),
-            detail.session.cwd.as_deref().unwrap_or("未知")
-        );
-        if detail.session.partial || detail.session.stale {
-            text.push_str("> 本地记录不完整或最近读取失败，以下内容仅为已索引部分。\n\n");
-        }
-        if detail.totals.usage_records > 0 {
-            let token_note = if detail.totals.unknown_token_records == detail.totals.usage_records { "未知".into() }
-                else { format!("{}（另有 {} 条记录 token 未知）", detail.totals.total, detail.totals.unknown_token_records) };
-            text.push_str(&format!("## 用量\n\nToken：{token_note}\n\n"));
-            if let Some(cost) = detail.totals.native_cost_usd {
-                text.push_str(&format!("CLI 原生费用：USD {cost}\n\n"));
-            }
-            for usage in &detail.totals.native_usage {
-                let status = match usage.billable { Some(true) => "原生标记可计费", Some(false) => "原生标记未计费", None => "计费状态未知" };
-                text.push_str(&format!("- {}：{}；原始值：{}；{}；原始值未知记录：{}\n", usage.unit, usage.value,
-                    usage.original_value.map(|value| value.to_string()).unwrap_or_else(|| "未知".into()), status, usage.unknown_original_records));
-            }
-            if !detail.totals.native_usage.is_empty() { text.push_str("\n原生单位用量不表示余额或金额。\n\n"); }
-        }
-        if detail.usage.iter().any(|event| !event.attributions.is_empty()) {
-            text.push_str("## 归属\n\n");
-            for event in &detail.usage {
-                for attribution in &event.attributions {
-                    text.push_str(&format!("- 归属：{}\n", attribution_label(attribution)));
-                }
-            }
-            text.push('\n');
-        }
-        for message in detail.messages {
-            text.push_str(&format!("## {}\n\n{}\n\n", message.role, message.text));
-        }
-        text
+        render_exported_markdown(&exported)
     };
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -2286,7 +2662,631 @@ pub fn export(db: &Database, id: &str, format: &str, destination: &Path) -> Resu
     Ok(destination.display().to_string())
 }
 
+/// Batch export multiple selected history sessions to either:
+/// - a new merged Markdown/JSON file (when `destination` does not exist yet), or
+/// - an existing directory as individual Markdown/JSON files (when `destination` is a directory).
+///
+/// Corrupted or missing sessions are skipped and summarized in `BatchExportResult::skipped`.
+/// Native session directories are strictly blocked, and plaintext credentials are redacted.
+pub fn export_history_sessions_batch(
+    db: &Database,
+    ids: &[String],
+    format: &str,
+    destination: &Path,
+) -> Result<BatchExportResult, String> {
+    if !matches!(format, "markdown" | "json") {
+        return Err("请选择 Markdown 或 JSON 格式".into());
+    }
+    let mut unique_ids = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            unique_ids.push(trimmed.to_owned());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Err("请至少选择一条会话记录".into());
+    }
+    if unique_ids.len() > MAX_BATCH_EXPORT_SESSIONS {
+        return Err(format!("单次批量导出最多支持 {MAX_BATCH_EXPORT_SESSIONS} 条会话"));
+    }
+
+    let is_dir_mode = match fs::symlink_metadata(destination) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("导出目标不能为符号链接".into());
+            }
+            if meta.is_dir() {
+                true
+            } else {
+                return Err("导出只能创建新文件，不能覆盖现有文件".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("导出路径不可用：{error}")),
+    };
+
+    let canonical_target = if is_dir_mode {
+        destination
+            .canonicalize()
+            .map_err(|error| format!("导出目录不可用：{error}"))?
+    } else {
+        let file_name = destination.file_name().ok_or("请选择导出文件")?;
+        let parent = destination
+            .parent()
+            .ok_or("请选择导出目录")?
+            .canonicalize()
+            .map_err(|error| format!("导出目录不可用：{error}"))?;
+        parent.join(file_name)
+    };
+    ensure_not_in_native_session_dir(db, &canonical_target)?;
+
+    let mut exported_items: Vec<ExportedHistory> = Vec::new();
+    let mut skipped: Vec<BatchExportSkippedItem> = Vec::new();
+    for id in &unique_ids {
+        match detail(db, id) {
+            Ok(item) => exported_items.push(sanitize_detail_for_export(item)),
+            Err(reason) => skipped.push(BatchExportSkippedItem {
+                session_id: id.clone(),
+                reason: search::sanitize_export_text(&reason),
+            }),
+        }
+    }
+
+    let requested_count = unique_ids.len();
+    let exported_count = exported_items.len();
+    if exported_count == 0 {
+        return Err(format!(
+            "所选 {requested_count} 条会话均损坏或不存在，未生成导出文件"
+        ));
+    }
+
+    let mut files = Vec::new();
+    if is_dir_mode {
+        let ext = if format == "json" { "json" } else { "md" };
+        for (idx, item) in exported_items.iter().enumerate() {
+            let base_name = safe_export_filename(idx, &item.session.title, &item.session.id, ext);
+            let mut candidate = canonical_target.join(&base_name);
+            let mut suffix = 1usize;
+            while candidate.exists() {
+                let stem = base_name.trim_end_matches(&format!(".{ext}"));
+                candidate = canonical_target.join(format!("{stem}-{suffix}.{ext}"));
+                suffix += 1;
+            }
+            let content = if format == "json" {
+                serde_json::to_string_pretty(item).map_err(|error| error.to_string())?
+            } else {
+                render_exported_markdown(item)
+            };
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+                .map_err(|error| format!("无法写入导出文件 {}：{error}", candidate.display()))?;
+            file.write_all(content.as_bytes())
+                .map_err(|error| format!("无法导出会话：{error}"))?;
+            files.push(candidate.display().to_string());
+        }
+    } else {
+        let content = if format == "json" {
+            #[derive(Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct BatchExportDocument<'a> {
+                exported_at: i64,
+                format: &'a str,
+                requested_count: usize,
+                exported_count: usize,
+                skipped: &'a [BatchExportSkippedItem],
+                sessions: &'a [ExportedHistory],
+            }
+            serde_json::to_string_pretty(&BatchExportDocument {
+                exported_at: now_ms(),
+                format,
+                requested_count,
+                exported_count,
+                skipped: &skipped,
+                sessions: &exported_items,
+            })
+            .map_err(|error| error.to_string())?
+        } else {
+            let mut text = format!(
+                "# 批量会话导出\n\n已导出：{exported_count} / {requested_count} 条会话\n\n"
+            );
+            if !skipped.is_empty() {
+                text.push_str("## 已跳过条目\n\n");
+                for item in &skipped {
+                    text.push_str(&format!("- `{}`：{}\n", item.session_id, item.reason));
+                }
+                text.push('\n');
+            }
+            for (idx, item) in exported_items.iter().enumerate() {
+                if idx > 0 {
+                    text.push_str("---\n\n");
+                }
+                text.push_str(&render_exported_markdown(item));
+            }
+            text
+        };
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|error| format!("导出只能创建新文件，不能覆盖现有文件：{error}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|error| format!("无法批量导出会话：{error}"))?;
+        files.push(destination.display().to_string());
+    }
+
+    Ok(BatchExportResult {
+        destination: destination.display().to_string(),
+        format: format.to_owned(),
+        requested_count,
+        exported_count,
+        skipped,
+        files,
+    })
+}
+
 #[cfg(test)]
 #[path = "../../../tests/history/history.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fts_and_export_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_raw_session(
+        db: &Database,
+        id: &str,
+        tool: &str,
+        source_path: &str,
+        title: &str,
+        cwd: Option<&str>,
+        project_id: Option<&str>,
+        updated_at: i64,
+        favorite: bool,
+        messages_json: &str,
+        sync_fts: bool,
+    ) {
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO history_sessions
+                 (id, tool, source_key, source_path, source_fingerprint, native_id, title, cwd, model,
+                  started_at, updated_at, messages_json, usage_json, children_json,
+                  message_count, usage_count, partial, stale, project_id, favorite)
+                 VALUES (?1,?2,?3,?4,'fp',?5,?6,?7,'gpt-5',?8,?8,?9,'[]','[]',1,0,0,0,?10,?11)",
+                params![
+                    id,
+                    tool,
+                    format!("{source_path}#{id}"),
+                    source_path,
+                    id,
+                    title,
+                    cwd,
+                    updated_at,
+                    messages_json,
+                    project_id,
+                    favorite as i64
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+            if sync_fts {
+                search::upsert_fts_entry(conn, id, tool, title, cwd, messages_json)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn fts_sync_tracks_insert_update_delete_and_excludes_secrets() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("fts.db")).unwrap();
+        let source = HistorySource {
+            native_title: None,
+            path: temp.path().join("rollout-1.jsonl"),
+            native_id: Some("nat-1".into()),
+            fingerprint: "fp1".into(),
+            fingerprint_error: None,
+        };
+        let mut parsed = ParsedSession::new();
+        parsed.title = "Refactor OAuth token refresh".into();
+        parsed.cwd = Some("/workspace/cliora".into());
+        parsed.updated_at = Some(1000);
+        parsed.add_message(
+            "m1".into(),
+            "user",
+            "Update src/auth/refresh.rs and keep sk-proj-supersecretkey1234567890 out".into(),
+            Some(1000),
+        );
+        parsed.add_message(
+            "m2".into(),
+            "tool",
+            "Tool: apply_patch\n*** Update File: src/auth/refresh.rs".into(),
+            Some(1001),
+        );
+        let encoded = EncodedSession::new(parsed).unwrap();
+        db.with_connection(|conn| {
+            store_encoded_session(conn, "codex", &source, &encoded, &HashMap::new())
+        })
+        .unwrap();
+
+        let id = stable_id("codex", &source.key());
+
+        // Search by title/body, tool name, and file path all hit via FTS5.
+        let by_body = list(
+            &db,
+            &HistoryFilter {
+                search: Some("oauth refresh".into()),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_body.len(), 1);
+        assert_eq!(by_body[0].id, id);
+
+        let by_tool = list(
+            &db,
+            &HistoryFilter {
+                search: Some("apply_patch".into()),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_tool.len(), 1);
+        assert_eq!(by_tool[0].id, id);
+
+        let by_path = list(
+            &db,
+            &HistoryFilter {
+                file_path: Some("src/auth/refresh.rs".into()),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_path.len(), 1);
+        assert_eq!(by_path[0].id, id);
+
+        // Secret plaintext must NEVER be present in history_sessions_fts.
+        let secret_hits: i64 = db
+            .with_read_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM history_sessions_fts WHERE history_sessions_fts MATCH 'supersecretkey1234567890'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(secret_hits, 0);
+
+        // Update session content -> FTS updates synchronously.
+        let mut parsed2 = ParsedSession::new();
+        parsed2.title = "Migrate SQLite storage".into();
+        parsed2.cwd = Some("/workspace/cliora".into());
+        parsed2.updated_at = Some(2000);
+        parsed2.add_message(
+            "m1".into(),
+            "user",
+            "Changed crates/storage/db.rs".into(),
+            Some(2000),
+        );
+        let encoded2 = EncodedSession::new(parsed2).unwrap();
+        db.with_connection(|conn| {
+            store_encoded_session(conn, "codex", &source, &encoded2, &HashMap::new())
+        })
+        .unwrap();
+
+        let old_fts_hits: i64 = db
+            .with_read_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM history_sessions_fts WHERE history_sessions_fts MATCH 'oauth'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(old_fts_hits, 0);
+
+        // Delete via settle_sources -> FTS row removed synchronously.
+        let key = source.key();
+        settle_sources(
+            &db,
+            "DELETE FROM history_sessions WHERE source_key = ?1",
+            &[key.as_str()],
+            true,
+            &|| false,
+        )
+        .unwrap();
+        let remaining_fts: i64 = db
+            .with_read_connection(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM history_sessions_fts", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(remaining_fts, 0);
+    }
+
+    #[test]
+    fn fts_bm25_relevance_and_compound_filters_and_500_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("fts500.db")).unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO projects(id, name, path) VALUES ('proj-a', 'Alpha', '/alpha')",
+                [],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        // Older session with strong title + body match.
+        insert_raw_session(
+            &db,
+            "s-relevant",
+            "codex",
+            "/tmp/s1.jsonl",
+            "FTS5 search ranking implementation",
+            Some("/alpha"),
+            Some("proj-a"),
+            1_000,
+            true,
+            &serde_json::json!([
+                {"id":"1","role":"user","text":"Implement FTS5 search ranking in src-tauri/src/history/search.rs"}
+            ])
+            .to_string(),
+            true,
+        );
+        // Newer session with weak single mention in body.
+        insert_raw_session(
+            &db,
+            "s-recent",
+            "codex",
+            "/tmp/s2.jsonl",
+            "Unrelated general maintenance",
+            Some("/alpha"),
+            Some("proj-a"),
+            9_000,
+            false,
+            &serde_json::json!([
+                {"id":"1","role":"user","text":"Quick note about search and src-tauri/src/history/search.rs plus many other unrelated topics and notes"}
+            ])
+            .to_string(),
+            true,
+        );
+        // 500 background sessions to ensure FTS5 handles 500+ scale rapidly.
+        db.with_connection(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            for i in 0..500 {
+                let id = format!("bulk-{i:04}");
+                let title = format!("Session {i} routine build");
+                let msg = serde_json::json!([
+                    {"id":"1","role":"user","text":format!("Build step {i} touching src/mod_{i}.rs")}
+                ])
+                .to_string();
+                tx.execute(
+                    "INSERT INTO history_sessions
+                     (id, tool, source_key, source_path, source_fingerprint, native_id, title, cwd, model,
+                      started_at, updated_at, messages_json, usage_json, children_json,
+                      message_count, usage_count, partial, stale, project_id, favorite)
+                     VALUES (?1,'claude_code',?2,'/tmp/bulk.jsonl','fp',?1,?3,'/bulk','claude',?4,?4,?5,'[]','[]',1,0,0,0,NULL,0)",
+                    params![id, format!("bulk#{i}"), title, 2_000 + i as i64, msg],
+                )
+                .map_err(|e| e.to_string())?;
+                search::upsert_fts_entry(&tx, &id, "claude_code", &title, Some("/bulk"), &msg)?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        // Relevance sort puts title-matched session first even though it is older.
+        let by_relevance = list(
+            &db,
+            &HistoryFilter {
+                search: Some("search".into()),
+                tool_id: Some("codex".into()),
+                project_id: Some("proj-a".into()),
+                file_path: Some("history/search.rs".into()),
+                sort_by: Some(HistorySort::Relevance),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_relevance.len(), 2);
+        assert_eq!(by_relevance[0].id, "s-relevant");
+        assert_eq!(by_relevance[1].id, "s-recent");
+
+        // Favorite compound filter narrows to only the favorited match.
+        let fav_only = list(
+            &db,
+            &HistoryFilter {
+                search: Some("search".into()),
+                tool_id: Some("codex".into()),
+                project_id: Some("proj-a".into()),
+                file_path: Some("history/search.rs".into()),
+                favorite_only: true,
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(fav_only.len(), 1);
+        assert_eq!(fav_only[0].id, "s-relevant");
+
+        // Snippet preview works for both conversation and file path/tool hits.
+        let previews = search_previews(&db, &["s-relevant".into()], "FTS5 ranking").unwrap();
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].session_id, "s-relevant");
+    }
+
+    #[test]
+    fn fts_backfill_is_incremental_cancelable_and_reports_progress() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("backfill.db")).unwrap();
+
+        // Insert 5 unindexed sessions (simulating upgrade from v46 -> v47).
+        for i in 0..5 {
+            insert_raw_session(
+                &db,
+                &format!("legacy-{i}"),
+                "codex",
+                "/tmp/legacy.jsonl",
+                &format!("Legacy session {i}"),
+                Some("/repo"),
+                None,
+                1000 + i as i64,
+                false,
+                &serde_json::json!([{"id":"1","role":"user","text":format!("Alpha keyword {i}")}]).to_string(),
+                false,
+            );
+        }
+
+        let before = fts_backfill_progress(&db).unwrap();
+        assert_eq!(before.session_total, 5);
+        assert_eq!(before.indexed_total, 0);
+        assert!(!before.complete);
+
+        // Even before backfill finishes, list() remains readable via unindexed fallback.
+        let pre_search = list(
+            &db,
+            &HistoryFilter {
+                search: Some("Alpha".into()),
+                ..HistoryFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(pre_search.len(), 5);
+
+        // Immediate cancellation leaves state clean and resumable.
+        let cancel_flag = AtomicBool::new(true);
+        let cancelled_res =
+            backfill_fts_controlled(&db, &|| cancel_flag.load(Ordering::Acquire)).unwrap();
+        assert!(cancelled_res.cancelled);
+        assert!(!cancelled_res.running);
+        assert!(!cancelled_res.complete);
+
+        // Resume to completion.
+        let done = backfill_fts_controlled(&db, &|| false).unwrap();
+        assert!(!done.cancelled);
+        assert!(!done.running);
+        assert!(done.complete);
+        assert_eq!(done.indexed_total, 5);
+        assert_eq!(done.session_total, 5);
+    }
+
+    #[test]
+    fn batch_export_skips_corrupted_blocks_native_dir_and_redacts_secrets() {
+        let temp = tempfile::tempdir().unwrap();
+        let native_dir = temp.path().join(".codex/sessions");
+        fs::create_dir_all(&native_dir).unwrap();
+        let native_file = native_dir.join("rollout-a.jsonl");
+        fs::write(&native_file, "").unwrap();
+
+        let db = Database::open(&temp.path().join("export.db")).unwrap();
+
+        insert_raw_session(
+            &db,
+            "good-1",
+            "codex",
+            &native_file.display().to_string(),
+            "Exportable session",
+            Some("/repo"),
+            None,
+            1000,
+            false,
+            &serde_json::json!([
+                {
+                    "id":"1",
+                    "role":"user",
+                    "text":"OPENAI_API_KEY=sk-proj-secret1234567890abcdef1234567890 and {{cliora-secret:22222222-2222-4222-8222-222222222222}}"
+                }
+            ])
+            .to_string(),
+            true,
+        );
+        // Corrupted messages_json row.
+        insert_raw_session(
+            &db,
+            "bad-1",
+            "codex",
+            &native_file.display().to_string(),
+            "Broken session",
+            Some("/repo"),
+            None,
+            1001,
+            false,
+            "{not valid json",
+            false,
+        );
+
+        // Exporting inside native session directory must be blocked.
+        let blocked_err = export_history_sessions_batch(
+            &db,
+            &["good-1".into()],
+            "markdown",
+            &native_dir.join("out.md"),
+        )
+        .unwrap_err();
+        assert!(blocked_err.contains("原生会话目录"));
+
+        // Merged Markdown export skips corrupted + missing entries and redacts plaintext secret.
+        let md_dest = temp.path().join("batch-export.md");
+        let md_result = export_history_sessions_batch(
+            &db,
+            &["good-1".into(), "bad-1".into(), "missing-1".into()],
+            "markdown",
+            &md_dest,
+        )
+        .unwrap();
+        assert_eq!(md_result.requested_count, 3);
+        assert_eq!(md_result.exported_count, 1);
+        assert_eq!(md_result.skipped.len(), 2);
+        let md_text = fs::read_to_string(&md_dest).unwrap();
+        assert!(md_text.contains("Exportable session"));
+        assert!(md_text.contains("bad-1"));
+        assert!(md_text.contains("missing-1"));
+        assert!(!md_text.contains("sk-proj-secret1234567890"));
+        assert!(md_text.contains("{{cliora-secret:22222222-2222-4222-8222-222222222222}}"));
+
+        // Merged JSON export also succeeds with skipped report and redacted secrets.
+        let json_dest = temp.path().join("batch-export.json");
+        let json_result = export_history_sessions_batch(
+            &db,
+            &["good-1".into(), "bad-1".into()],
+            "json",
+            &json_dest,
+        )
+        .unwrap();
+        assert_eq!(json_result.exported_count, 1);
+        assert_eq!(json_result.skipped.len(), 1);
+        let json_text = fs::read_to_string(&json_dest).unwrap();
+        assert!(!json_text.contains("sk-proj-secret1234567890"));
+        let parsed: Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(parsed["exportedCount"], 1);
+        assert_eq!(parsed["skipped"].as_array().unwrap().len(), 1);
+
+        // Directory mode creates per-session files inside the target folder and skips corrupted items.
+        let out_dir = temp.path().join("batch-dir");
+        fs::create_dir_all(&out_dir).unwrap();
+        let dir_result = export_history_sessions_batch(
+            &db,
+            &["good-1".into(), "bad-1".into()],
+            "markdown",
+            &out_dir,
+        )
+        .unwrap();
+        assert_eq!(dir_result.exported_count, 1);
+        assert_eq!(dir_result.skipped.len(), 1);
+        assert_eq!(dir_result.files.len(), 1);
+        let dir_file_text = fs::read_to_string(&dir_result.files[0]).unwrap();
+        assert!(dir_file_text.contains("Exportable session"));
+        assert!(!dir_file_text.contains("sk-proj-secret1234567890"));
+    }
+}
 

@@ -3278,6 +3278,7 @@ fn default_history_filter(
         favorite_only: false,
         tools: None,
         limit,
+        ..HistoryFilter::default()
     }
 }
 
