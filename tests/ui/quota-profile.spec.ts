@@ -217,3 +217,33 @@ test('on the tools page 5% left has the color of the other views, and 15% stays 
   const color = (id: string) => line(id).locator('strong').first().evaluate(node => getComputedStyle(node).color);
   expect(await color('p2')).not.toBe(await color('p1'));
 });
+
+test('the tools page says first which configuration is used, that it is usable and what is left', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installQuotaMock(page, { alerts: ['low'] });
+  await page.goto('/');
+  await go(page, '工具');
+  const current = page.locator('[data-tools-current]');
+  await expect(current).toHaveAttribute('data-tools-current', 'usable');
+  await expect(current).toContainText('主力订阅');
+  await expect(current).toContainText('可用');
+  await expect(current).toContainText('剩余 15%');
+  // One alert on the page, and the line above the rows is not a second one.
+  await expect(notices(page)).toHaveCount(1);
+  await expect(current.locator('[data-quota-alert]')).toHaveCount(0);
+  const boxes = await page.evaluate(() => ['[data-tools-taskbar]', '[data-tools-current]', '[data-profile-id]'].map(selector => { const box = document.querySelector(selector)!.getBoundingClientRect(); return [box.top, box.bottom]; }));
+  expect(boxes[1][0]).toBeGreaterThanOrEqual(boxes[0][1]);
+  expect(boxes[2][0]).toBeGreaterThanOrEqual(boxes[1][1]);
+  expect(boxes[1][1] - boxes[1][0]).toBeLessThanOrEqual(30);
+});
+
+for (const [state, options, words] of [
+  ['spent', { used: 100 }, '额度已用完或已到期'],
+  ['auth', { reading: 'auth' }, '需要重新登录'],
+] as const) test(`the tools page does not call a configuration usable when its quota says ${state}`, async ({ page }) => {
+  await installQuotaMock(page, options);
+  await page.goto('/');
+  await go(page, '工具');
+  await expect(page.locator('[data-tools-current]')).toHaveAttribute('data-tools-current', state);
+  await expect(page.locator('[data-tools-current]')).toContainText(words);
+});

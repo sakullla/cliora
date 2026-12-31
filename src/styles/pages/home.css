@@ -39,41 +39,15 @@
 .subtle-panel strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .subtle-panel p { margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-body); line-height: 1.55; }
 
-/* The first available step has an action. The rest explain what comes next. */
-.onboarding-card { container: onboarding / inline-size; padding: var(--space-4) var(--card-pad) var(--space-5); border-radius: var(--radius-lg); background: var(--surface-2); }
+/* The first-run guide, and the one line that follows it. */
+.onboarding-card { display: grid; gap: var(--space-3); padding: var(--space-4) var(--card-pad) var(--space-4); border-radius: var(--radius-lg); background: var(--surface-2); }
+.onboarding-card > p { margin: calc(var(--space-2) * -1) 0 0; color: var(--text-2); font-size: var(--fs-control); line-height: 1.55; }
 .onboarding-head { display: flex; align-items: center; gap: var(--space-2); }
 .onboarding-head h2 { margin: 0 auto 0 0; font-size: var(--fs-heading); font-weight: var(--fw-semibold); color: var(--text); }
-.onboarding-progress, .onboarding-check { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.onboarding-steps { display: grid; gap: var(--space-3) var(--group-gap); margin: var(--space-4) 0 0; padding: 0; list-style: none; }
-.onboarding-steps li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-content: start;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.onboarding-check {
-  display: inline-grid;
-  place-items: center;
-  align-self: start;
-  width: var(--control-h-xs);
-  height: var(--control-h-xs);
-  border-radius: var(--radius-pill);
-  background: var(--surface-3);
-  font-weight: var(--fw-semibold);
-}
-.onboarding-steps li[aria-current] .onboarding-check { background: var(--selected); color: var(--accent-ink); }
-.onboarding-steps li[data-done] .onboarding-check { color: var(--success); background: var(--live-soft); }
-.onboarding-copy { display: grid; gap: var(--space-0_5); font-size: var(--fs-caption); color: var(--text-2); line-height: 1.5; }
-.onboarding-copy strong { font-weight: var(--fw-semibold); font-size: var(--fs-body); line-height: var(--control-h-xs); color: var(--text); }
-.onboarding-steps li[data-done] strong { color: var(--text-2); }
-@container onboarding (min-width: 765px) {
-  .onboarding-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .onboarding-steps li { grid-template-columns: auto minmax(0, 1fr); }
-  .onboarding-steps li > button { grid-column: 2; justify-self: start; }
-  .onboarding-steps li > button[data-variant="ghost"] { margin-left: calc(var(--space-2) * -1); color: var(--accent-ink); }
-}
+.onboarding-ready { display: flex; align-items: center; gap: var(--space-2); min-height: var(--row-h); padding: 0 var(--space-2) 0 var(--space-3); border-radius: var(--radius); background: var(--surface-2); font-size: var(--fs-control); }
+.onboarding-ready > svg { flex: none; color: var(--success); }
+.onboarding-ready > p { flex: 1; min-width: 0; margin: 0; color: var(--text-2); }
+.onboarding-ready strong { color: var(--text); font-weight: var(--fw-medium); }
 /* The browser preview uses the same unframed rows. */
 .table-head, .tool-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(150px, 1.2fr) auto; gap: var(--space-3); align-items: center; padding: var(--space-1_5) var(--space-3) var(--space-1_5) var(--space-3_5); }
 .table-head { min-height: 30px; border-bottom: 1px solid var(--line); background: var(--surface-2); font-size: var(--fs-micro); color: var(--text-3); font-weight: var(--fw-semibold); }

@@ -175,6 +175,7 @@ test('a native file changed outside Cliora is never reported as in effect and ca
   const row = page.locator('[data-profile-id="existing"]');
   await expect(row).toHaveAttribute('data-profile-state', 'active');
   await expect(live).toHaveCount(0);
+  await expect(page.locator('[data-tools-current]')).toContainText('工作配置可用未设置额度查询');
   const comparisons = () => page.evaluate(() => (window as any).workspaceFixture.calls.filter((call: any) => call.command === 'get_registered_tool_workspace').length);
   // The backend supplies an advisory verdict; no full comparison IPC is needed.
   const checked = await comparisons();
@@ -185,6 +186,8 @@ test('a native file changed outside Cliora is never reported as in effect and ca
   await expect(live).toHaveCount(0);
   // Now the file no longer holds the applied value, while the applied record itself is untouched.
   await page.evaluate(() => { (window as any).workspaceFixture.appliedFileState = 'changed'; window.dispatchEvent(new Event('focus')); });
+  // The line above the rows stops calling it usable at the same time.
+  await expect(page.locator('[data-tools-current]')).toHaveAttribute('data-tools-current', 'external');
   await expect(row).toHaveAttribute('data-profile-state', 'external');
   await expect(row.getByText('原生文件已外部修改', { exact: true })).toBeVisible();
   await expect(row.getByText('原生文件被外部修改，需要重新应用', { exact: true })).toBeVisible();
@@ -427,7 +430,7 @@ test('palette loads saved choices once without tool probes and requires review o
   expect(writes[0].args).toMatchObject({ toolId: 'codex', profileId: 'existing', scope: 'global', allowTakeover: false });
 });
 
-test('a failed all-CLI diagnostic cannot leave the previous CLI’s fixes actionable', async ({ page }) => {
+test('a diagnostic that fails again takes the earlier fixes of that CLI away', async ({ page }) => {
   await installConfigurationWorkspace(page, 'codex');
   await page.addInitScript(() => {
     const host = window as any;
@@ -435,7 +438,7 @@ test('a failed all-CLI diagnostic cannot leave the previous CLI’s fixes action
     host.workspaceFixture.appliedFileState = 'changed';
     host.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
       if (command !== 'run_doctor') return invoke(command, args);
-      if (!args.toolId) throw { message: '不可用' };
+      if (host.doctorFails) throw { message: '不可用' };
       return {
         scopeToolId: args.toolId, summary: { total: 1, errors: 1, warnings: 0, ok: 0, info: 0 },
         items: [{ id: 'single', title: '当前 CLI 的诊断项', toolId: args.toolId, category: 'configuration',
@@ -445,11 +448,15 @@ test('a failed all-CLI diagnostic cannot leave the previous CLI’s fixes action
   });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
-  await page.getByRole('button', { name: '工具诊断' }).click();
-  const report = page.locator('[data-doctor-view]');
-  await expect(report.getByText('当前 CLI 的诊断项')).toBeVisible();
-  await report.getByText('全部已启用 CLI', { exact: true }).click();
-  await expect(report.getByText(/环境诊断运行失败/)).toBeVisible();
-  await expect(report.getByText('当前 CLI 的诊断项')).toHaveCount(0);
-  await expect(report.getByText('修复当前配置')).toHaveCount(0);
+  const open = page.locator('[data-tool-diagnostics]');
+  await expect(open).toHaveAttribute('data-issue', 'true');
+  await open.click();
+  const report = page.locator('[data-diagnostics]');
+  await expect(report.locator('[data-finding]')).toHaveCount(1);
+  await expect(report.locator('[data-fix="config"]')).toBeVisible();
+  await page.evaluate(() => { (window as any).doctorFails = true; });
+  await report.getByRole('button', { name: '重新检查' }).click();
+  await expect(report.locator('[data-doctor-failed]')).toContainText('不可用');
+  await expect(report.locator('[data-finding]')).toHaveCount(0);
+  await expect(report.locator('[data-fix]')).toHaveCount(0);
 });

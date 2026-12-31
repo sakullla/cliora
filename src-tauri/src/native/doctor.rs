@@ -178,7 +178,7 @@ fn load_installation_choices(db: &Database) -> BTreeMap<String, PathBuf> {
 fn pending_transaction_count(db: &Database) -> usize {
     db.with_read_connection(|conn| {
         conn.query_row(
-            "SELECT COUNT(*) FROM native_transactions WHERE status != 'committed'",
+            "SELECT COUNT(*) FROM native_transactions WHERE status IN ('prepared', 'applying', 'recovery_needed')",
             [],
             |row| row.get::<_, i64>(0),
         )
@@ -1213,6 +1213,29 @@ mod tests {
         let proxy = items.iter().find(|item| item.id == "env:proxy").unwrap();
         assert_eq!(proxy.severity, DoctorSeverity::Warning);
         assert!(proxy.title.contains("格式异常"));
+    }
+
+    #[test]
+    fn only_transactions_that_recovery_handles_count_as_pending() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        for (status, expected) in [
+            ("committed", 0),
+            ("rolled_back", 0),
+            ("prepared", 1),
+            ("applying", 2),
+            ("recovery_needed", 3),
+        ] {
+            db.with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO native_transactions (id, status, data) VALUES (?1, ?1, '{}')",
+                    [status],
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+            assert_eq!(pending_transaction_count(&db), expected, "{status}");
+        }
     }
 
     #[test]

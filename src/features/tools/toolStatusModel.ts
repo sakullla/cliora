@@ -1,3 +1,4 @@
+import type { RegisteredToolWorkspace } from '../../types/native';
 import { compareVersions, type LatestVersion } from './versions';
 
 /**
@@ -14,6 +15,12 @@ export type BridgeVersion = {
 };
 
 export const isBehind = (version: string, latest: LatestVersion) => !!version && latest.state === 'ready' && compareVersions(version, latest.version) < 0;
+
+/** Something about this CLI needs a person: its files, its record or what it depends on. */
+export function toolNeedsAttention({ probe, appliedFileState, nativeContextError, recoveryNeeded }: Pick<RegisteredToolWorkspace, 'probe' | 'appliedFileState' | 'nativeContextError' | 'recoveryNeeded'>) {
+  const selected = probe.installations.find(item => item.path === probe.selectedPath);
+  return selected?.status !== 'available' || appliedFileState === 'changed' || (probe.dependencies ?? []).some(item => item.status !== 'found') || !!nativeContextError || !!recoveryNeeded?.length;
+}
 
 /** The header line and the tool list read this one rule, so they cannot disagree about a CLI. */
 export function combineToolStatus({ installed, broken, version, latest, bridge }: {

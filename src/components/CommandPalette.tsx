@@ -34,7 +34,8 @@ export type CommandItem = {
   contextBoost?: number;
   /** Hidden when the query is empty so deep destinations stay searchable without crowding the default list. */
   searchOnly?: boolean;
-  run: () => void;
+  /** Gets what had the focus before the palette opened. */
+  run: (opener?: HTMLElement | null) => void;
   secondaryLabel?: string;
   onSecondary?: () => void;
 };
@@ -192,7 +193,7 @@ export function CommandPalette({
     if (!item) return;
     chosen.current = true;
     onClose();
-    item.run();
+    item.run(returnFocus.current);
   }
 
   function chooseSecondary(item: CommandItem | undefined) {

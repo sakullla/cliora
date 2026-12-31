@@ -181,10 +181,13 @@ test('search highlights the name and keeps the selected task and IME composition
   await page.keyboard.press('ArrowUp');
   await expect(search).toBeFocused();
   const choose = rows(page).getByRole('button', { name: /输入任务/ });
+  await expect(page.locator('[data-repository-id] [aria-current="location"]')).toHaveCount(0);
   await choose.click();
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue('保持这条任务');
   await expect(choose).toHaveAttribute('aria-current', 'location');
+  // Not by colour alone.
+  await expect(choose.locator('svg')).toHaveCount(1);
   await expect(box.getByRole('button', { name: '在哪里做' })).toContainText('harbor-gateway');
   await repositories.getByRole('button', { name: '清空搜索' }).click();
   await expect(search).toBeFocused();
@@ -265,23 +268,21 @@ test('the checkout, session shortcut and launch controls can all be clicked on a
   expect(await launches(page)).toEqual([]);
 });
 
-test('a new user can reach CLI selection directly from the workbench and see the next steps on Home', async ({ page }) => {
+test('a new user can still choose CLIs in the settings, and a closed guide does not come back', async ({ page }) => {
   await page.addInitScript(installHomeFixtures as (options: unknown) => void, {
     tools: [], data: { projects: [], workspaces: [], live: [], recent: [] },
   });
   await page.goto('/');
   const setup = page.locator('[data-setup-cli]');
-  await setup.getByRole('button', { name: '选择 CLI' }).click();
+  await setup.getByRole('button', { name: '在设置中选择' }).click();
   const settings = page.getByRole('dialog', { name: '设置' });
   await expect(settings.locator('#settings-managed')).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(settings).toHaveCount(0);
   await setup.getByRole('button', { name: '去首页' }).click();
   const guide = page.getByRole('region', { name: '首次使用引导' });
-  await expect(guide.getByRole('listitem')).toHaveCount(3);
-  await expect(guide.locator('[aria-current="step"]')).toContainText('管理命令行工具');
+  await expect(guide).toContainText('勾选要用的 CLI 并启用');
   await expect(guide.getByRole('button', { name: '新建配置' })).toHaveCount(0);
-  await expect(page.locator('main.content [data-variant="primary"]').filter({ visible: true })).toHaveCount(1);
   await guide.getByRole('button', { name: '关闭引导' }).click();
   await expect(guide).toHaveCount(0);
   await page.reload();
@@ -345,8 +346,8 @@ test('onboarding shares a pending scan with settings, offers retry and respects 
   await page.goto('/');
   await page.locator('[data-setup-cli]').getByRole('button', { name: '去首页' }).click();
   const guide = page.getByRole('region', { name: '首次使用引导' });
-  await expect(guide.getByText(/正在探测本机/)).toBeVisible();
-  await guide.getByRole('button', { name: '选择 CLI' }).click();
+  await expect(guide.getByText(/正在查找本机/)).toBeVisible();
+  await guide.getByRole('button', { name: '在设置中选择' }).click();
   const settings = page.getByRole('dialog', { name: '设置' });
   await expect(settings.locator('#settings-managed')).toBeVisible();
   expect(await page.evaluate(() => (window as any).scans)).toBe(1);
@@ -354,16 +355,16 @@ test('onboarding shares a pending scan with settings, offers retry and respects 
   await expect(settings.getByText(/本机 CLI 探测失败/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(guide.getByText(/本机 CLI 探测失败/)).toBeVisible();
-  await expect(guide.getByText(/未自动检测到/)).toHaveCount(0);
-  const rescan = guide.getByRole('button', { name: '重新探测' });
-  await rescan.click();
+  await expect(guide.getByText(/没有检测到/)).toHaveCount(0);
+  const rescan = guide.getByRole('button', { name: '重新检测' });
+  await guide.getByRole('button', { name: '重试' }).click();
   const first = guide.locator('[data-scan-tool="codex"]');
   await expect(first).toContainText('v1.2.3');
   await first.getByRole('checkbox').uncheck();
   await rescan.click();
   await expect(rescan).toBeEnabled();
   await expect(first.getByRole('checkbox')).not.toBeChecked();
-  await guide.getByRole('button', { name: '一键启用所选 (1)' }).click();
-  await expect(guide.getByText('已启用 1 款 CLI 工具')).toBeVisible();
+  await guide.getByRole('button', { name: '启用所选 (1)' }).click();
+  await expect(guide.getByText('已启用 1 款 CLI', { exact: false })).toBeVisible();
   expect(await page.evaluate(() => (window as any).enabled)).toEqual([['claude_code']]);
 });

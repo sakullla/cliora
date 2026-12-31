@@ -145,6 +145,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The chosen place has a check beside its tint; one taken by default has neither. */
+.choose > svg { display: inline-block; margin-right: var(--space-1); vertical-align: -2px; }
 .choose:is(:hover, :focus-visible) { color: var(--link); text-decoration: underline; text-underline-offset: .18em; }
 .choose:focus-visible { outline: var(--focus-ring); outline-offset: -1px; }
 /* A badge ends in an ellipsis before the name does. */

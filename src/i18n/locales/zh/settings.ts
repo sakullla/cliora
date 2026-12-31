@@ -869,7 +869,7 @@ export default {
   },
   onboarding: {
     label: '重新查看上手引导',
-    hint: '回看首页的首次使用三步清单',
+    hint: '回到首页，再次选择要启用的 CLI',
     action: '重新查看 →',
   },
   advanced: {

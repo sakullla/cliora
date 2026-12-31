@@ -105,7 +105,9 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
   // A vanished selection must never send the draft to a different repository or CLI.
   const placeValue = pickedPlace || recentPlace(places, targets.projects);
   const placeMissing = !places.has(placeValue);
-  useLayoutEffect(() => { onPlaceChange(placeMissing ? '' : placeValue); }, [placeMissing, placeValue, onPlaceChange]);
+  // The list below marks what was picked by hand; the default is only named here.
+  const chosenPlace = pickedPlace && !placeMissing ? placeValue : '';
+  useLayoutEffect(() => { onPlaceChange(chosenPlace); }, [chosenPlace, onPlaceChange]);
   const place = places.get(placeValue) ?? { kind: 'home' as const };
   const directory = place.kind === 'repository' ? place.path : place.kind === 'project' ? place.project.path : null;
 

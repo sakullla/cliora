@@ -869,7 +869,7 @@ export default {
   },
   onboarding: {
     label: 'View the first-run guide',
-    hint: 'Reopen the three-step getting-started list on Home',
+    hint: 'Go to Home and choose the CLIs to enable once more',
     action: 'View again →',
   },
   advanced: {

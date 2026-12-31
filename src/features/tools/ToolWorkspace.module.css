@@ -20,7 +20,11 @@
 .chromeTitle .toolPicker > button[data-select-trigger] { width: 100%; }
 .chromeTitle .toolPicker > button[data-select-trigger] > span:last-child { flex: 0 1 auto; min-width: 0; }
 .chromeTitle .toolPicker > button[data-select-trigger] > span:last-child > span { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-.manage { display: inline-flex; flex: none; }
+.manage { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
+.diagnose[data-issue] > svg { color: var(--warning); }
+/* Its name goes where the search of a long CLI list or a narrow page needs the room. */
+@container tools-main (max-width: 1000px) { .chromeHead:has(.searchSlot:not(:empty)) .diagnose > span:last-child { display: none; } }
+@container tools-main (max-width: 640px) { .diagnose > span:last-child { display: none; } }
 
 /* The version is always whole; the note beside it ends in an ellipsis. */
 .installStatus { display: flex; flex: 1 1 0; align-items: baseline; gap: var(--space-2); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
@@ -128,7 +132,6 @@ div > .feedback { margin-bottom: var(--space-3); }
 /* ---------- Installation rows ---------- */
 .installBody { display: grid; flex: 1 0 100%; order: 6; min-width: 0; margin: var(--space-2) 0 0; padding: var(--space-1_5) 0; overflow: hidden; border: 0; border-radius: var(--radius-lg); background: var(--surface-2); }
 .installBody[hidden] { display: none; }
-.installFoot { display: flex; padding: 0 var(--space-1) var(--space-0_5); }
 .installWaits { display: flex; align-items: center; gap: var(--space-1_5); margin: 0; padding: var(--space-1_5) var(--space-3); color: var(--text-2); font-size: var(--fs-caption); }
 .installWaits > svg { flex: none; color: var(--text-3); }
 .installItem { display: grid; min-width: 0; }
@@ -331,6 +334,17 @@ div > .feedback { margin-bottom: var(--space-3); }
 .liveStrip > strong { min-width: 0; overflow: hidden; color: var(--text); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .liveStrip > .liveAction[data-size] { flex: none; min-height: 24px; margin: 0 0 0 auto; padding: 0 var(--space-2_5); font-size: var(--fs-caption); }
 .liveStrip > .liveNote + .liveAction[data-size] { margin-left: 0; }
+/* It stands in the space between the tabs and the rows, so it takes hardly any height of its own. */
+.currentLine { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: calc(var(--space-4) * -1) 0 var(--space-0_75); padding: 0 var(--space-3); color: var(--text-3); font-size: var(--fs-control); line-height: 1.5; white-space: nowrap; }
+.currentLine > strong { min-width: 0; overflow: hidden; color: var(--text); font-weight: var(--fw-semibold); text-overflow: ellipsis; }
+.currentLine > span { flex: none; }
+.currentState::before { display: inline-block; width: 7px; height: 7px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--live); content: ''; }
+.currentState[data-tone="ok"] { color: var(--success); }
+.currentState[data-tone="warning"] { color: var(--warning); }
+.currentState[data-tone="warning"]::before { background: var(--warning); }
+.currentLine > .currentLeft, .liveStrip > .currentLeft { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-2); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.currentLeft[data-tone="warning"] { color: var(--warning); }
+.currentLeft[data-tone="danger"] { color: var(--danger); }
 .boardNote { display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0; padding: var(--space-2) calc(var(--row-pad-x) + var(--space-1)); color: var(--warning); font-size: var(--fs-caption); line-height: 1.5; }
 .boardNote > svg { flex: none; margin-top: 1px; }
 .speedBadge { font-variant-numeric: tabular-nums; }

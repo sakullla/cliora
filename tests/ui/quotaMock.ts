@@ -57,7 +57,7 @@ export async function installQuotaMock(page: Page, options: QuotaMockOptions = {
       launch: { state: 'available', reason: '' }, history: { state: 'available', reason: '' },
       management: { accounts: true, mcp: true, skills: true, agents: true, plugins: true, projectPlugins: true },
     }));
-    const profile = (id: string, name: string) => ({ id, tool: 'codex', name, version: 1, inheritCommon: true, files: {}, suppressed: {}, connection: null, nativeCredentials: {}, authentication: null });
+    const profile = (id: string, name: string) => ({ id, tool: 'codex', name, version: 1, revision: `r-${id}`, inheritCommon: true, files: {}, suppressed: {}, connection: null, nativeCredentials: {}, authentication: null });
     const profiles = [profile('p1', init.locale === 'en' ? 'Main plan' : '主力订阅'), profile('p2', init.locale === 'en' ? 'Backup gateway' : '备用网关')];
     const query = (id: string, profileId: string, label: string) => ({
       id, version: 1, generation: 1, credentials: [],
@@ -122,7 +122,8 @@ export async function installQuotaMock(page: Page, options: QuotaMockOptions = {
       probe: { tool, selectedPath: `/bin/${tool}`, installations: [{ path: `/bin/${tool}`, version: '1.0.0', status: 'available', source: 'path', detail: null }], nativeFiles: [],
         nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: [], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '', installCommand: null, upgradeCommand: null, nativeInstallCommand: null },
       profiles: tool === 'codex' ? profiles : [], profileModelSummaries: {}, common: null, snapshots: [], recoveryNeeded: [], customPath: null,
-      binding: tool === 'codex' && applied[key] ? { scopeKey: key, tool, profileId: applied[key], profileVersion: 1, managed: {}, appliedProfileAvailable: true } : null,
+      binding: tool === 'codex' && applied[key] ? { scopeKey: key, tool, profileId: applied[key], profileVersion: 1, managed: {}, appliedProfileAvailable: true,
+        appliedSummary: { authentication: profiles.find(item => item.id === applied[key])?.authentication ?? { kind: 'native' }, providerId: null, baseUrl: null, model: null, contextId: null, profileVersion: 1, profileRevision: profiles.find(item => item.id === applied[key])?.revision ?? '' } } : null,
     });
     const totals = { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, total: 1500, cost: 12.5, unpricedTokens: 0, requests: 4, sessions: 1, usageRecords: 4, unknownTokenRecords: 0, unknownRequestRecords: 0 };
     const notifications = { enabled: true, needsYou: true, failure: true, completed: false, sound: true, dndEnabled: false, dndStart: '22:00', dndEnd: '08:00', shortcutEnabled: false, shortcut: 'CmdOrCtrl+Shift+U',

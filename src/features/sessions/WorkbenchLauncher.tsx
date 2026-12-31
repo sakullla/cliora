@@ -8,6 +8,7 @@ import { modAria, modLabel } from '../../lib/shortcut';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
 import { HostSwitcher } from '../../components/HostSwitcher';
+import { EnableTools, type ToolSetup } from '../home/EnableTools';
 import { Icon } from '../../components/Icon';
 import { SessionEnvPicker } from '../../components/SessionEnvPicker';
 import { ToolIcon } from '../../components/ToolIcon';
@@ -124,6 +125,8 @@ export type WorkbenchLauncherProps = {
   onManageHosts?: () => void;
   onOpenHome?: () => void;
   onManageTools: () => void;
+  /** Enables the first CLIs right here; the task field then takes the focus. */
+  toolSetup: ToolSetup;
   onOpenRecords?: () => void;
 
   // Empty-state quick entries (recent projects & recent sessions)
@@ -288,6 +291,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onManageHosts,
     onOpenHome,
     onManageTools,
+    toolSetup,
     onOpenRecords,
     recentProjects = EMPTY_QUICK_PROJECTS,
     recentSessions = EMPTY_QUICK_SESSIONS,
@@ -792,13 +796,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 <Icon name="terminal" size={27} />
               </span>
               <h2>{t('sessions.launcherNoToolsTitle')}</h2>
-              <p>{t('sessions.emptyDetail')}</p>
-              <div className={styles.noToolsActions}>
-                <Button variant="primary" onClick={onManageTools}>
-                  {t('home.onboarding.goTools')}<Icon name="arrowRight" size={15} />
-                </Button>
-                {onOpenHome && <Button variant="ghost" onClick={onOpenHome}>{t('sessions.openHome')}</Button>}
-              </div>
+              <p>{t('home.onboarding.detail')}</p>
+              <EnableTools setup={toolSetup} onChooseInSettings={onManageTools}>
+                {onOpenHome && <Button size="sm" variant="ghost" onClick={onOpenHome}>{t('sessions.openHome')}</Button>}
+              </EnableTools>
             </section>
           ) : (
             <>

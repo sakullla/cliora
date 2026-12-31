@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { Icon } from '../../components/Icon';
 import { MatchedText } from '../../components/MatchedText';
 import { displayPath } from '../../lib/paths';
 import styles from './RepoRows.module.css';
@@ -24,6 +25,6 @@ export function RepoName({ name, path, query, current, onChoose }: {
       aria-label={action}
       aria-current={current ? 'location' : undefined}
       aria-description={path ? displayPath(path) : undefined}
-    >{text}</button>
+    >{current && <Icon name="check" size={14} />}{text}</button>
     : text}</strong>;
 }

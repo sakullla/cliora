@@ -36,10 +36,11 @@ const SessionWorkbench = lazy(() => import('./features/sessions/SessionWorkbench
 import type { RemoteWorkbenchIntent } from './features/sessions/workbenchLaunch';
 import type { WorkbenchHostIssue, WorkbenchRailLayout } from './features/sessions/SessionWorkbench';
 import { TwiglaneReviewResult } from './features/sessions/TwiglaneReviewResult';
+import type { ToolSetup } from './features/home/EnableTools';
 import { HomePage } from './features/home/HomePage';
 import type { TeamSeed } from './features/team/launch/launchDraft';
 import type { LauncherPrefillRequest } from './features/home/ProjectLauncher';
-import { ONBOARDING_LAUNCHED_EVENT, completeOnboarding, readOnboardingComplete, readOnboardingLaunched, reopenOnboarding } from './lib/onboarding';
+import { completeOnboarding, onboardingStart, readOnboardingComplete, reopenOnboarding } from './lib/onboarding';
 const LibraryPage = lazy(() => import('./features/library/LibraryPage').then((module) => ({ default: module.LibraryPage })));
 const RecordsPage = lazy(() => import('./features/records/RecordsPage').then((module) => ({ default: module.RecordsPage })));
 const MigrationSettings = lazy(() => import('./features/settings/MigrationSettings').then((module) => ({ default: module.MigrationSettings })));
@@ -47,6 +48,7 @@ const TerminalSettings = lazy(() => import('./features/settings/TerminalSettings
 const AgentTeamSettings = lazy(() => import('./features/settings/AgentTeamSettings').then((module) => ({ default: module.AgentTeamSettings })));
 const TerminalDisplaySettings = lazy(() => import('./features/settings/TerminalSettings').then((module) => ({ default: module.TerminalDisplaySettings })));
 const WorktreeSettings = lazy(() => import('./features/settings/WorktreeSettings').then((module) => ({ default: module.WorktreeSettings })));
+const DiagnosticsView = lazy(() => import('./features/tools/diagnostics/DiagnosticsView').then((module) => ({ default: module.DiagnosticsView })));
 const ToolWorkspacePage = lazy(() => import('./features/tools/ToolWorkspace').then((module) => ({ default: module.ToolWorkspacePage })));
 import type { ProfileTarget } from './features/sessions/effectiveProfile';
 import type { QuotaProfileSwitch } from './features/sessions/WorkbenchQuotaHint';
@@ -62,7 +64,7 @@ import { confirmAction } from './lib/confirm';
 import { altLabel, isEditableTarget, isMac, isSidebarShortcut, modAria, modLabel, terminalPaletteKeys, withMod } from './lib/shortcut';
 import { shouldOpenWorkbenchPalette } from './features/sessions/acp/m1Models';
 import { displayPath, shortPath } from './lib/paths';
-import { focusPageHeading, usePageScroll } from './lib/uiNavigation';
+import { focusPageHeading, returnFocus, usePageScroll } from './lib/uiNavigation';
 import { readSidebarWidth } from './lib/sidebarWidth';
 import { INTERFACE_DENSITY_PREFERENCES, setInterfaceDensity, useInterfaceDensity } from './lib/interfaceDensity';
 import { useToasts } from './lib/toast';
@@ -250,14 +252,13 @@ export default function App() {
   const navHidden = (id: NavId) => (railDocked && sidebarFolded) || yieldedNav.includes(id);
   // First-run checklist (R5): visibility is decided once per launch from the truly-empty
   // state; step completion then follows live data until the card is closed or finished.
-  const [onboardingComplete, setOnboardingComplete] = useState(readOnboardingComplete);
-  const [onboardingVisible, setOnboardingVisible] = useState(false);
-  const [onboardingHasConfig, setOnboardingHasConfig] = useState(false);
-  const [onboardingLaunched, setOnboardingLaunched] = useState(readOnboardingLaunched);
+  const [onboarding, setOnboarding] = useState<'setup' | 'ready' | null>(null);
+  const onboardingReopened = useRef(false);
   const onboardingEvaluated = useRef(false);
   const [visited, setVisited] = useState<Set<string>>(() => new Set(['sessions']));
   const [tool, setTool] = useState<string>('');
   const [toolOpenSequence, setToolOpenSequence] = useState(0);
+  const [diagnostics, setDiagnostics] = useState<{ from: Page; opener: HTMLElement | null; toolId: string | null; projectPath: string | null } | null>(null);
   const [toolIntent, setToolIntent] = useState<WorkspaceOpenIntent | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [writingBundle, setWritingBundle] = useState(false);
@@ -426,7 +427,7 @@ export default function App() {
     label: t(`settings.categories.${id}`), hint: t(`settings.categories.${id}Hint`),
   }));
   const [scrollIntent, setScrollIntent] = useState(0);
-  const pageScroll = usePageScroll(`${section}:${remoteIdentity}`, scrollIntent);
+  const pageScroll = usePageScroll(`${section}:${remoteIdentity}${diagnostics ? ':diagnostics' : ''}`, scrollIntent);
   const transitionPending = useRef(false);
   const transitionRef = useRef<(next: Page, host?: string) => Promise<boolean>>(async () => false);
   useEffect(() => { setVisited((old) => old.has(section) ? old : new Set([...old, section])); }, [section]);
@@ -1170,82 +1171,46 @@ export default function App() {
     }
   }
 
-  // Decide checklist visibility once per launch: SQLite onboarding_completed=false marks a
-  // fresh install (upgraded DBs default to true so existing users are never disturbed).
+  function finishOnboarding(next: 'ready' | null) {
+    completeOnboarding();
+    onboardingReopened.current = false;
+    setOnboarding(next);
+    if (nativeAvailable) void native.setOnboardingCompleted(true).catch(() => {});
+  }
+
+  // Decided once per launch: only a fresh install has onboarding_completed=false in SQLite. An upgraded
+  // database defaults to true, so nobody who finished or closed the guide sees it again.
   useEffect(() => {
     if (!nativeAvailable || !loaded || onboardingEvaluated.current) return;
     onboardingEvaluated.current = true;
-    const prefCompleted = bootstrap.preferences.onboarding_completed;
-    if (prefCompleted === false) {
-      if (onboardingComplete) {
-        reopenOnboarding();
-        setOnboardingComplete(false);
-      }
-      setOnboardingVisible(true);
-      return;
-    }
-    if (prefCompleted === true || onboardingComplete) {
-      if (prefCompleted === true && !onboardingComplete) {
-        completeOnboarding();
-        setOnboardingComplete(true);
-      }
-      return;
-    }
+    const start = onboardingStart({ saved: bootstrap.preferences.onboarding_completed, local: readOnboardingComplete(), managed: managed.length });
+    if (start === 'show') setOnboarding('setup');
+    else if (start === 'finish') finishOnboarding(null);
+    if (start !== 'check') return;
     let active = true;
     void (async () => {
-      if (managed.length > 0) return;
       try {
         const projects = await native.listProjects();
         if (!active || !Array.isArray(projects) || projects.length > 0) return;
         const items = await native.listPortableItems();
         if (!active || !Array.isArray(items)) return;
-        if (!items.some((item) => item.kind === 'profile')) setOnboardingVisible(true);
-      } catch { /* Keep the checklist hidden when the fresh state cannot be confirmed. */ }
+        if (!items.some((item) => item.kind === 'profile')) setOnboarding('setup');
+      } catch { /* Keep the guide hidden when the fresh state cannot be confirmed. */ }
     })();
     return () => { active = false; };
-  }, [loaded, onboardingComplete, managed.length, bootstrap.preferences.onboarding_completed]);
+  }, [loaded, managed.length, bootstrap.preferences.onboarding_completed]);
 
-  // While the checklist is open, re-reading the named-profile list on every return to
-  // Home keeps step 2 in sync with profiles created on the tools page.
+  // One enabled CLI is all the guide asks for, wherever it was enabled. Opened again by hand, it stays.
   useEffect(() => {
-    if (!nativeAvailable || !onboardingVisible || page !== 'home') return;
-    let active = true;
-    void native.listPortableItems()
-      .then((items) => { if (active && Array.isArray(items)) setOnboardingHasConfig(items.some((item) => item.kind === 'profile')); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [onboardingVisible, page]);
-
-  // launchCli / resumeHistorySession successes are reported by the OnboardingCard module.
-  useEffect(() => {
-    const markLaunched = () => setOnboardingLaunched(true);
-    window.addEventListener(ONBOARDING_LAUNCHED_EVENT, markLaunched);
-    return () => window.removeEventListener(ONBOARDING_LAUNCHED_EVENT, markLaunched);
-  }, []);
-
-  // All three steps done: record completion and retire the card for this session as well.
-  useEffect(() => {
-    if (!onboardingVisible) return;
-    if (managed.length > 0 && onboardingHasConfig && onboardingLaunched) {
-      completeOnboarding();
-      setOnboardingComplete(true);
-      setOnboardingVisible(false);
-      if (nativeAvailable) void native.setOnboardingCompleted(true).catch(() => {});
-    }
-  }, [onboardingVisible, managed.length, onboardingHasConfig, onboardingLaunched]);
-
-  function closeOnboarding() {
-    completeOnboarding();
-    setOnboardingComplete(true);
-    setOnboardingVisible(false);
-    if (nativeAvailable) void native.setOnboardingCompleted(true).catch(() => {});
-  }
+    if (onboarding === 'setup' && managed.length > 0 && !onboardingReopened.current) finishOnboarding(page === 'home' ? 'ready' : null);
+    else if (onboarding === 'ready' && page !== 'home') setOnboarding(null);
+  }, [onboarding, managed.length, page]);
 
   function reopenOnboardingGuide() {
     setSettingsOpen(false);
     reopenOnboarding();
-    setOnboardingComplete(false);
-    setOnboardingVisible(true);
+    onboardingReopened.current = true;
+    setOnboarding('setup');
     if (nativeAvailable) void native.setOnboardingCompleted(false).catch(() => {});
     void go('home');
   }
@@ -1267,7 +1232,37 @@ export default function App() {
     }
   }
 
-  // Checklist step entries: the managed-CLI checkboxes, profile creation, and the launch area.
+  /** Enabling from the guide or from the empty workbench. */
+  const toolSetup: ToolSetup = {
+    managed, busy,
+    onEnable: async ids => {
+      await batchEnableManagedTools(ids);
+      if (onboarding === 'setup') finishOnboarding(activePage.current === 'home' ? 'ready' : null);
+    },
+    onInstall: async id => {
+      await batchEnableManagedTools([id]);
+      openTool(id, { resource: 'config', openInstall: true });
+    },
+  };
+
+  /** Opens the diagnostics in place of the tools page and remembers where they were opened from. */
+  async function openDiagnostics(opener: HTMLElement | null, toolId: string | null = null, projectPath: string | null = null) {
+    const from = activePage.current;
+    if (diagnostics) return;
+    if (!await go('connections')) return;
+    setDiagnostics({ from, opener, toolId, projectPath });
+  }
+  async function closeDiagnostics() {
+    if (!diagnostics) return;
+    const { from, opener } = diagnostics;
+    if (!await go(from)) return;
+    setDiagnostics(null);
+    returnFocus(opener);
+  }
+  // Going anywhere else ends them, also to a CLI on the tools page itself.
+  useEffect(() => { if (page !== 'connections') setDiagnostics(null); }, [page]);
+  useEffect(() => { setDiagnostics(null); }, [toolOpenSequence, trayRepair?.sequence]);
+
   function openAppUpdate() {
     openSettings({ tab: 'general', anchor: 'app-update' });
   }
@@ -1382,6 +1377,16 @@ export default function App() {
     run: () => { openSettings({ tab: category.id }); },
   }));
   const deepSectionCommands: CommandItem[] = [
+    ...(nativeAvailable ? [{
+      id: 'tools-diagnostics',
+      group: t('common.palette.groupTools'),
+      label: t('tools.doctor.open'),
+      hint: t('tools.doctor.openHint'),
+      keywords: 'doctor diagnose diagnostics check health environment 诊断 体检 检查 环境 修复 问题',
+      icon: 'info' as const,
+      contextBoost: 3,
+      run: (opener?: HTMLElement | null) => void openDiagnostics(opener ?? null),
+    }] : []),
     ...(nativeAvailable ? [{
       id: 'settings-agent-teams',
       group: t('common.nav.settings'),
@@ -1721,7 +1726,7 @@ export default function App() {
       aria-keyshortcuts={`${modAria}+${index + 1}`}
       aria-description={sidebarFolded && counts.length ? counts.join(' · ') : undefined}
       {...named(sidebarFolded ? [itemTitle, ...counts].join('\n') : [itemTitle, ...counts].join(' · '))}
-      onClick={() => void go(item.id)}
+      onClick={() => { if (item.id === 'connections' && diagnostics) setDiagnostics(null); void go(item.id); }}
     >
       <span className="nav-glyph" aria-hidden="true"><Icon name={item.glyph} size={18} /></span>
       <span className="nav-text">{label}</span>
@@ -1854,7 +1859,7 @@ export default function App() {
       <div className="content-inner">
       {!nativeAvailable && <div className="environment-banner" role="status"><span className="banner-icon"><Icon name="info" size={16} /></span><span>{t('common.shell.previewBanner')}</span></div>}
       {loaded && (error || writeRecoveryFallback) && <div className="error-banner" role="alert"><span className="banner-icon"><Icon name="alert" size={16} /></span><div className="error-copy"><strong>{error?.message ?? t('common.remoteWrite.unknown')}</strong>{error && <span>{error.action}</span>}{writeRecoveryFallback && error && error.message !== t('common.remoteWrite.unknown') && <span>{t('common.remoteWrite.unknown')}</span>}{error?.data_directory && <code>{displayPath(error.data_directory)}</code>}</div>{writeRecoveryFallback && <IconButton size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => requestWriteRecovery(remoteTargetId)} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.open')} />}{error && <button type="button" onClick={() => setError(null)} aria-label={t('common.dismissError')}><Icon name="close" size={14} /></button>}</div>}
-      {((page !== 'sessions' && (loading || !loaded)) || (page === 'connections' && !toolsOwnHeading)) && <PageHeader compact title={title[0]} subtitle={page === 'connections' ? undefined : title[1]} />}
+      {((page !== 'sessions' && (loading || !loaded)) || (page === 'connections' && !toolsOwnHeading && !diagnostics)) && <PageHeader compact title={title[0]} subtitle={page === 'connections' ? undefined : title[1]} />}
       {loading ? <PageSkeleton /> : !loaded ? loadFailure : <>
         {page === 'home' && <HomePage
           title={title[0]}
@@ -1869,15 +1874,12 @@ export default function App() {
           onManifestConsumed={consumeIncomingManifest}
           repair={trayRepair?.page === 'home' ? trayRepair : null}
           spotlight={spotlight?.target === 'project' ? spotlight : null}
-          onboarding={onboardingVisible ? {
-            doneTools: managed.length > 0,
-            doneConfig: onboardingHasConfig,
-            doneLaunch: onboardingLaunched,
+          onboarding={onboarding ? {
+            stage: onboarding,
+            setup: toolSetup,
             onManageTools: openOnboardingToolSetup,
             onCreateConfig: openOnboardingConfigCreate,
-            onClose: closeOnboarding,
-            managed, busy,
-            onBatchEnableTools: batchEnableManagedTools,
+            onClose: () => finishOnboarding(null),
           } : null}
           onNewSession={canStartSession ? startNewSession : undefined}
           onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}
@@ -1890,12 +1892,23 @@ export default function App() {
           onWorkbenchSession={openWorkbenchSession}
           onWorkbenchFailure={openWorkbenchFailure}
         />}
-        <HostPage key={`connections:${remoteIdentity}`} active={page === 'connections'}>
-          {selectedTool ? nativeAvailable ? <Suspense fallback={<>{page === 'connections' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections'} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onOpenSkillLibrary={packageId => void openSkillLibrary(packageId)} onToolChange={rememberWorkspaceTool} onPickTool={openTool} onOpenQuotaPlace={openRecordsView} onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>} />}
+        {page === 'connections' && diagnostics && <Suspense fallback={<PageSkeleton />}><DiagnosticsView
+          key={`diagnostics:${remoteIdentity}`}
+          tools={visibleDescriptors}
+          firstToolId={diagnostics.toolId ?? selectedTool}
+          projectPath={diagnostics.projectPath}
+          remoteTargetId={remoteTargetId}
+          hostName={remoteTargets.find(target => target.id === remoteTargetId)?.name ?? remoteTargetId}
+          onBack={() => void closeDiagnostics()}
+          onOpenTool={(id, intent) => { openTool(id, intent); requestAnimationFrame(() => requestAnimationFrame(focusPageHeading)); }}
+          onManageTools={openOnboardingToolSetup}
+        /></Suspense>}
+        <HostPage key={`connections:${remoteIdentity}`} active={page === 'connections' && !diagnostics}>
+          {selectedTool ? nativeAvailable ? <Suspense fallback={<>{page === 'connections' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections' && !diagnostics} onOpenDiagnostics={(opener, id, path) => void openDiagnostics(opener, id, path)} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onOpenSkillLibrary={packageId => void openSkillLibrary(packageId)} onToolChange={rememberWorkspaceTool} onPickTool={openTool} onOpenQuotaPlace={openRecordsView} onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<><Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>{nativeAvailable && <Button variant="ghost" size="sm" className="empty-state-action" data-tool-diagnostics="" onClick={event => void openDiagnostics(event.currentTarget)}>{t('tools.doctor.open')}</Button>}</>} />}
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} className="records-shell" active={page === 'library'}><Suspense fallback={<>{page === 'library' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={(toolId, profileId) => { if (toolId && visible.some((item) => item.id === toolId)) openTool(toolId, profileId ? { resource: 'config', scope: 'global', focusProfileId: profileId } : { resource: 'config' }); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} teamPrefill={teamPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenQuotaPlace={openRecordsView} onSwitchProfile={switchWorkbenchProfile} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} teamPrefill={teamPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} toolSetup={toolSetup} onOpenRecords={openRecordsPage} onOpenQuotaPlace={openRecordsView} onSwitchProfile={switchWorkbenchProfile} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>

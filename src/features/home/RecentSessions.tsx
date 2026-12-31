@@ -168,7 +168,7 @@ export function RecentSessions({ tools, settings, active, remoteTargetId = 'loca
           return <li key={`live:${item.id}`} className={styles.card} data-live-session={item.id} data-activity={item.state}>
             <button type="button" className={styles.open} title={`${item.title}\n${description}`} aria-description={description} aria-label={t('home.recent.openLiveAria', { title: item.title })} onClick={() => onOpenLive?.(item.id)}>
               <ToolIcon toolId={item.toolId} size={24} />
-              <span className={styles.copy}><strong>{item.title}</strong><span className={styles.meta}><span>{place}</span>{item.state !== 'idle' && <span data-state={item.state}>{item.label}</span>}</span></span>
+              <span className={styles.copy}><strong>{item.title}</strong><span className={styles.meta}><span>{place}</span><span data-state={item.state}>{item.label}</span></span></span>
             </button>
           </li>;
         })}

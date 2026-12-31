@@ -1,5 +1,4 @@
 import { useProfileChecks } from './useProfileChecks';
-import { ToolHealth, toolNeedsAttention } from './ToolHealth';
 import { useRemoteReads, RemoteReadStatus, RemoteReadVisibility } from '../../lib/remoteReads';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +31,9 @@ import { useQuotaMatters, useQuotaPlace, useQuotaPreferences } from './useQuotaA
 import { useQuotaFeed } from './useQuotaFeed';
 import { InstallPanel } from './InstallPanel';
 import { placeProfiles, type ProfilePlacement } from './profilePlacement';
-import { usageLevel } from './usageDisplay';
+import { quotaSummary, usageLevel } from './usageDisplay';
+import { toolNeedsAttention } from './toolStatusModel';
+import { effectiveProfile, profileQueries as effectiveQueries } from '../sessions/effectiveProfile';
 import { useRowAnchor } from './useRowAnchor';
 import { usePublishCliUpdate } from './cliUpdate';
 import { ToolList, toolPickerOptions } from './ToolList';
@@ -112,7 +113,7 @@ function navigateRadios(event: ReactKeyboardEvent<HTMLElement>) {
   radios[next]?.focus();
 }
 
-export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', initialTool, openSequence = 0, openIntent = null, active = true, repair, onDirtyChange, discardSignal = 0, onWorkbenchSession, onWorkbenchFailure, onOpenMcpLibrary, onOpenSkillLibrary, onToolChange, onPickTool, onOpenQuotaPlace, onManageTools }: { active?: boolean; managedTools: AdapterDescriptor[]; remoteTargetId?: string; initialTool?: string; openSequence?: number; openIntent?: WorkspaceOpenIntent | null; repair?: TrayRepairTarget | null; onDirtyChange?: (dirty: boolean) => void; discardSignal?: number; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenMcpLibrary?: (definitionId: string) => void; onOpenSkillLibrary?: (packageId?: string) => void; onToolChange?: (toolId: string) => void; onPickTool?: (toolId: string, intent?: WorkspaceOpenIntent | null) => void; onOpenQuotaPlace?: (place: QuotaPlace, focus?: { queryId?: string | null; toolId?: string | null }) => void; onManageTools?: () => void }) {
+export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', initialTool, openSequence = 0, openIntent = null, active = true, repair, onDirtyChange, discardSignal = 0, onWorkbenchSession, onWorkbenchFailure, onOpenMcpLibrary, onOpenSkillLibrary, onToolChange, onPickTool, onOpenQuotaPlace, onOpenDiagnostics, onManageTools }: { active?: boolean; managedTools: AdapterDescriptor[]; remoteTargetId?: string; initialTool?: string; openSequence?: number; openIntent?: WorkspaceOpenIntent | null; repair?: TrayRepairTarget | null; onDirtyChange?: (dirty: boolean) => void; discardSignal?: number; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenMcpLibrary?: (definitionId: string) => void; onOpenSkillLibrary?: (packageId?: string) => void; onToolChange?: (toolId: string) => void; onPickTool?: (toolId: string, intent?: WorkspaceOpenIntent | null) => void; onOpenQuotaPlace?: (place: QuotaPlace, focus?: { queryId?: string | null; toolId?: string | null }) => void; onOpenDiagnostics?: (opener: HTMLElement, toolId: string, projectPath: string | null) => void; onManageTools?: () => void }) {
   const { t } = useTranslation();
   const [tool, setTool] = useState(repair?.toolId ?? initialTool ?? managedTools[0]?.id ?? '');
   const descriptor = managedTools.find(item => item.id === tool) ?? managedTools[0];
@@ -1147,10 +1148,27 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   // again. One that is needed only later goes below everything, so neither moves a row.
   const stripAbove = !!placement.current?.strip;
   const stripBelow = !stripAbove && liveState !== 'applied';
+  // The first question of this page: which configuration is used, can it work, how much is left. The strip
+  // above answers it when something is off; without one a quiet line does. It keeps its place for the visit.
+  const own = workspace && { binding: workspace.binding, profiles: workspace.profiles };
+  const effective = isRemote || !own ? null : effectiveProfile({ toolId, directory: scope === 'project' ? projectPath : null, projects, choices: null, own: scope === 'project' ? own : null, global: scope === 'global' ? own : null });
+  const left = effective && quotaSummary(effectiveQueries(effective, toolId, quota.queries.filter(query => query.config.enabled)), quota.cache, Date.now(), lowPct);
+  const leftText = left?.lead ? <span className={styles.currentLeft} data-tone={left.tone} data-current-left="" title={[left.value, left.note].filter(Boolean).join(' · ')}>{left.value}</span> : null;
+  const unusable = workspace?.probe.installations.find(item => item.path === workspace.probe.selectedPath)?.status !== 'available' ? 'missing'
+    : live.profile?.authentication?.kind === 'rebind_required' ? 'rebind'
+      : left?.lead?.state === 'auth' ? 'auth'
+        : left?.lead?.tightest && ['over', 'spent', 'expired'].includes(usageLevel(left.lead.tightest, Date.now(), lowPct)) ? 'spent' : null;
+  const currentLine = workspace && workspace.profiles.length > 0 && !stripAbove && live.profile && <p className={styles.currentLine} data-tools-current={liveState === 'applied' ? unusable ?? 'usable' : liveState}>
+    <span>{t('tools.current.label')}</span>
+    <strong title={live.profile.name}>{live.profile.name}</strong>
+    <span className={styles.currentState} data-tone={liveState === 'applied' && !unusable ? 'ok' : 'warning'} title={liveState === 'applied' && !unusable ? t('tools.current.usableHint') : undefined}>{liveState !== 'applied' ? liveText.label : t(`tools.current.${unusable ?? 'usable'}`)}</span>
+    {leftText ?? <span>{t('tools.current.noQuota')}</span>}
+  </p>;
   const liveStrip = <div className={styles.liveStrip} data-tools-live data-live-state={liveState} data-live-tone={liveTone} data-live-profile={live.profile?.id ?? ''} title={liveText.title}>
     <span className={styles.liveDot} aria-hidden="true" />
     <span className={styles.liveLabel}>{liveText.label}</span>
     {liveText.value && <strong title={liveText.value}>{liveText.value}</strong>}
+    {leftText}
     {liveText.note && <span className={styles.liveNote} title={liveText.note}>{liveText.note}</span>}
     {/* The strip names the problem, so it also carries the one fix: apply the same configuration again. */}
     {(liveState === 'invalid' || liveState === 'external' || liveState === 'unconfirmed') && !isRemote && live.profile && workspace?.probe.nativeWrites.state === 'supported' && <Button size="sm" className={styles.liveAction} aria-disabled={busy || !!applying || !!applyBlocks || undefined} title={applyBlocks || undefined} aria-describedby={applyBlocks ? 'tools-apply-blocked' : undefined} onClick={() => requestApply(live.profile!)}>{applying === live.profile.id ? t('tools.workspace.applying') : t('tools.workspace.liveReapply')}</Button>}
@@ -1205,20 +1223,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const manage = onManageTools && <IconButton size="sm" icon={<Icon name="sliders" size={15} />} aria-label={t('tools.list.manage')} title={t('tools.list.manage')} onClick={onManageTools} />;
   // Picking routes through the app's open sequence, so the unsaved-changes prompt stays the single confirmation.
   const pick = (id: string) => { if (id !== toolId) onPickTool?.(id, null); };
-  const diagnostics = workspace?.probe.tool === toolId ? (dialog: { open: boolean; onClose: () => void; openInstall: () => void }) => <ToolHealth key={context} {...dialog} tool={descriptor} workspace={workspace}
-    remote={isRemote} source={[liveText.label, liveText.value].filter(Boolean).join(' · ')} projectPath={scope === 'project' ? projectPath : undefined} loading={loading}
-    retry={() => void reload(toolId, scope, projectPath, true)} openConfig={() => void switchResource('config')}
-    openAccounts={supported.accounts ? () => void switchResource('accounts') : undefined}
-    openMcp={supported.mcp ? () => void switchResource('mcp') : undefined}
-    onSelectTool={(id, options) => {
-      if (id !== toolId) {
-        onPickTool?.(id, { resource: options?.resource ?? 'config', openInstall: options?.openInstall });
-      } else {
-        if (options?.resource) void switchResource(options.resource);
-        if (options?.openInstall) setInstallOpenRequest({ tool: id, token: ++installOpenToken.current });
-      }
-    }} /> : undefined;
-  const installRows = workspace && <InstallPanel diagnostics={diagnostics} diagnosticsFor={context} diagnosticsFirst={toolNeedsAttention(workspace)} openRequest={installOpenRequest} toolName={descriptor.name} collapsed={resource !== 'config'} progress={progress} running={!!maintenance?.running} broken={!!workspace.nativeContextError || workspace.recoveryNeeded.length > 0} onStatus={status => { if (!workspace.probe.tool || workspace.probe.tool === toolId) list.report(toolId, status); }} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy || !!applying || installing} busyReason={installing ? t(updatingHere ? 'tools.workspace.updateBlocksInstallSelf' : 'tools.workspace.updateBlocksInstall', { headline }) : ''} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} />;
+  const attention = workspace?.probe.tool === toolId && toolNeedsAttention(workspace);
+  const diagnose = onOpenDiagnostics && nativeAvailable && <Button size="sm" variant="ghost" className={styles.diagnose} icon={<Icon name={attention ? 'alert' : 'info'} size={15} />} data-tool-diagnostics="" data-issue={attention || undefined}
+    aria-label={t(attention ? 'tools.doctor.openAttention' : 'tools.doctor.open')} title={t(attention ? 'tools.doctor.openAttention' : 'tools.doctor.openHint')} onClick={event => onOpenDiagnostics(event.currentTarget, toolId, scope === 'project' && projectPath ? projectPath : null)}><span>{t('tools.doctor.open')}</span></Button>;
+  const installRows = workspace && <InstallPanel openRequest={installOpenRequest} toolName={descriptor.name} collapsed={resource !== 'config'} progress={progress} running={!!maintenance?.running} broken={!!workspace.nativeContextError || workspace.recoveryNeeded.length > 0} onStatus={status => { if (!workspace.probe.tool || workspace.probe.tool === toolId) list.report(toolId, status); }} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy || !!applying || installing} busyReason={installing ? t(updatingHere ? 'tools.workspace.updateBlocksInstallSelf' : 'tools.workspace.updateBlocksInstall', { headline }) : ''} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} />;
   return <RemoteReadVisibility.Provider value={active}><section ref={page} className={styles.workspace} aria-label={t('common.nav.connections')} data-host-target={remoteTargetId} data-tools-page data-list={listShown || undefined}>
     <RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void reload(toolId, scope, projectPath, true)} />
     <div className={styles.chrome} data-workspace-chrome>
@@ -1230,7 +1238,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
           ? <FilterSelect className={styles.toolPicker} variant="title" label={t('tools.workspace.switchTool', { name: descriptor.name })} searchLabel={t('tools.workspace.searchTool')} value={toolId} triggerDetail={false} options={toolPickerOptions(managedTools, list.statuses, list.missing, t)} onChange={pick} />
           : <>{!listShown && <ToolIcon toolId={toolId} size={20} />}<strong>{descriptor.name}</strong></>}</h2>
         {installRows || (progress && <div className={styles.installProgress}>{progress}</div>)}
-        {manage && <span className={styles.manage}>{manage}</span>}
+        {(diagnose || manage) && <span className={styles.manage}>{diagnose}{manage}</span>}
       </div>
       {listShown && <ToolList tools={managedTools} statuses={list.statuses} missing={list.missing} value={toolId} onPick={pick} searchSlot={searchSlot} />}
     </div>
@@ -1275,7 +1283,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         : loading && nativeAvailable
         ? <StatePanel state="loading" twoLine rows={4} title={t(isRemote ? 'tools.workspace.loadingRemote' : 'tools.workspace.loading')} />
         : <EmptyState state={nativeAvailable ? 'error' : 'empty'} icon={nativeAvailable ? undefined : 'monitor'} title={nativeAvailable ? t('tools.workspace.loadFailed') : t('tools.workspace.needDesktop')} detail={nativeAvailable ? t('tools.workspace.loadFailedHint') : t('tools.workspace.previewHint')} action={nativeAvailable ? <Button variant="primary" onClick={() => void reload(toolId, scope, projectPath)}>{t('tools.workspace.retryLoad')}</Button> : undefined} />)
-      : <div ref={configBoard} className={styles.profileList} data-tools-board aria-label={t('tools.workspace.listAria')} onPointerEnter={() => { touched.current = true; }} onFocusCapture={() => { touched.current = true; }}>
+      : <>{currentLine}<div ref={configBoard} className={styles.profileList} data-tools-board aria-label={t('tools.workspace.listAria')} onPointerEnter={() => { touched.current = true; }} onFocusCapture={() => { touched.current = true; }}>
         <div className={styles.boardBody}>
         {/* A configuration in effect is already marked on its own row; the strip speaks only when something is off. */}
         {stripAbove && (workspace.profiles.length > 0 || liveState !== 'unapplied') && liveStrip}
@@ -1302,7 +1310,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         {stripBelow && liveStrip}
         {!placement.current?.locked && writesNote}
         </div>
-      </div>}
+      </div></>}
       {!isRemote && workspace && (
         <div className={styles.boardFoot}>
           {!noticeInRow && notice}

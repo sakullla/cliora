@@ -42,6 +42,7 @@ import { confirmAction } from '../../lib/confirm';
 import { altLabel, isEditableTarget, modLabel } from '../../lib/shortcut';
 import type { FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
+import type { ToolSetup } from '../home/EnableTools';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
 import { ToastPlacement } from '../../components/Toast';
@@ -737,7 +738,7 @@ const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 const NO_TEAM_STARTS: TeamStarts = { busy: new Set(), errors: {} };
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenQuotaPlace, onSwitchProfile, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, toolSetup, onOpenRecords, onOpenQuotaPlace, onSwitchProfile, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -796,6 +797,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   onFailure: (failure: WorkbenchFailure | null) => void;
   onOpenHome: () => void;
   onManageTools: () => void;
+  toolSetup: ToolSetup;
   onOpenRecords?: () => void;
   onOpenQuotaPlace?: ComponentProps<typeof WorkbenchQuotaHint>['onOpenPlace'];
   onSwitchProfile?: ComponentProps<typeof WorkbenchQuotaHint>['onSwitchProfile'];
@@ -10062,6 +10064,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
           onManageHosts={() => setHostManagerOpen(true)}
           onOpenHome={onOpenHome}
           onManageTools={onManageTools}
+          toolSetup={toolSetup}
           onOpenRecords={onOpenRecords}
           recentProjects={launcherRecentProjects}
           recentSessions={launcherRecentHistory}

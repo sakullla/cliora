@@ -23,7 +23,6 @@ import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../ty
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
 import type { GitHubSkillDiscovery, SelectedSkill, SkillImportOutcome, McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpProbeResult, McpProbeTarget, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, PublicSkillSearchResult, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, SkillUpdateCheck, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
 import type { BatchExportResult, FtsBackfillProgress, HistoryDetail, HistoryFilter, HistoryPrice, HistorySearchPreview, HistorySession, RemoteHistorySnapshot, ScanStatus, UsageReport } from '../types/history';
-import { markOnboardingLaunched } from './onboarding';
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, QuotaAlert, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
 import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt, SshConfigImportPreview, SshConfigImportResult, SshConfigImportSelection } from '../types/remote';
@@ -497,7 +496,6 @@ async function remoteTargetIdForProject(projectId: string): Promise<string> {
 // Share only overlapping reads. Settled workspace data is always read again so
 // external configuration edits and account bindings remain visible.
 const installationScans = new Map<boolean, Promise<InstalledToolScanItem[]>>();
-const doctorReads = new Map<string, Promise<DoctorReport>>();
 
 function sharedRead<K, V>(reads: Map<K, Promise<V>>, key: K, start: () => Promise<V>) {
   const existing = reads.get(key);
@@ -755,7 +753,6 @@ export const native = {
     // An explicitly empty selection opts out of auto-attach for this resume.
     if (environment) payload.environment = environment;
     const result = await command<LaunchResult>('resume_history_session', payload);
-    markOnboardingLaunched();
     return result;
   },
   recreateHistoryDirectory: (id: string) =>
@@ -952,7 +949,6 @@ export const native = {
         ? await command<LaunchResult>('launch_workspace_cli', { workspaceId: request.workspaceId, repositoryId: request.repositoryId, request })
         : await command<LaunchResult>('launch_cli', { request });
     }
-    markOnboardingLaunched();
     return result;
   },
   listWorkbenchSessions: () => command<WorkbenchSession[]>('list_workbench_sessions'),
@@ -989,7 +985,6 @@ export const native = {
     // An explicitly empty selection opts out of auto-attach for this resume.
     if (environment) payload.environment = environment;
     const result = await remoteCommand<LaunchResult>('resume_remote_history_session', payload, 'write');
-    markOnboardingLaunched();
     return result;
   },
   listRemoteNativeHistorySnapshot: (targetId: string, refresh = false, options?: RemoteOperationOptions<RemoteHistorySnapshot>) => remoteCommand<RemoteHistorySnapshot>('list_remote_native_history_snapshot', { targetId, refresh }, 'read', options),
@@ -1193,10 +1188,9 @@ export const native = {
     command<BatchConnectionCheckResult[]>('batch_check_registered_connections', { toolId, profileIds, batchId }),
   cancelBatchConnectionCheck: (batchId: string) =>
     command<void>('cancel_batch_connection_check', { batchId }),
-  /** Read-only cross-CLI or single-CLI environment Doctor diagnostics (R5). */
+  /** Read-only diagnostics of one CLI, or of the computer without one. Never shared: a new round must not get an answer asked for by the last one. */
   runDoctor: (toolId: string | null = null, projectPath: string | null = null) =>
-    sharedRead(doctorReads, JSON.stringify([toolId, projectPath]), () =>
-      command<DoctorReport>('run_doctor', { toolId, projectPath })),
+    command<DoctorReport>('run_doctor', { toolId, projectPath }),
   /** Fast non-intrusive installed CLI & capability scan for onboarding and settings (R5). */
   scanInstalledToolsFast: (probeVersions = true) =>
     sharedRead(installationScans, probeVersions, () =>

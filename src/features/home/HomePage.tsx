@@ -34,8 +34,8 @@ export interface HomePageProps {
   onManifestConsumed: LauncherProps['onManifestConsumed'];
   repair: LauncherProps['repair'];
   spotlight: LauncherProps['spotlight'];
-  /** The first-run checklist; null once it is finished or closed. */
-  onboarding: Omit<ComponentProps<typeof OnboardingCard>, 'onGoLaunch'> | null;
+  /** The first-run guide; null once it is finished or closed. */
+  onboarding: Omit<ComponentProps<typeof OnboardingCard>, 'onGoLaunch' | 'onEnabled'> | null;
   /** Absent while no managed CLI can start a session. */
   onNewSession?: () => void;
   onManageTools: () => void;
@@ -90,6 +90,15 @@ export function HomePage({
     else document.querySelector('[data-home-section="tools"]')?.scrollIntoView({ block: 'nearest' });
   }
 
+  // Enabled from the guide: the next thing to do is the first task. The composer only arrives with the CLI.
+  const [enabledHere, setEnabledHere] = useState(false);
+  useEffect(() => {
+    if (!enabledHere || !previewTools.length) return;
+    setEnabledHere(false);
+    // Not cancelled: clearing the flag runs this effect again.
+    requestAnimationFrame(revealLaunchArea);
+  }, [enabledHere, previewTools.length]);
+
   return <div className="home">
     <div className="home-start">
       <div className="home-task">
@@ -100,7 +109,7 @@ export function HomePage({
             {onNewSession && <Button variant="ghost" size="sm" icon={<Icon name="plus" size={14} />} title={`${t('home.hero.newSessionTitle')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession}>{t('home.hero.newSession')}<kbd aria-hidden="true">{altLabel} N</kbd></Button>}
           </div>
         </header>
-        {onboarding && <OnboardingCard {...onboarding} onGoLaunch={revealLaunchArea} />}
+        {onboarding && <OnboardingCard {...onboarding} onGoLaunch={revealLaunchArea} onEnabled={() => setEnabledHere(true)} />}
         {canStart && <HomeComposer key={remoteIdentity} ref={composer} onPlaceChange={setTaskPlace} tools={tools} targets={targets} settings={launchPreferences.settings}
           remoteTargetId={remoteTargetId} remoteIdentity={remoteIdentity}
           installs={installs.host === remoteIdentity ? installs.tools : {}}

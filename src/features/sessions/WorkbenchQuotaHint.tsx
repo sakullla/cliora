@@ -6,7 +6,7 @@ import type { AdapterDescriptor, ProfileChoice } from '../../types/native';
 import { usageMetricLabel } from '../../adapters/providers';
 import { useCliUpdate } from '../tools/cliUpdate';
 import { describeQuotaMatter, QuotaNotice, quotaPlaceOf, type QuotaPlace } from '../tools/QuotaNotice';
-import { quotaLeft, quotaState, quotaStateNote, quotaTightest, quotaTone, usageResetShort } from '../tools/usageDisplay';
+import { quotaLeft, quotaStateNote, quotaSummary, quotaTone, usageResetShort } from '../tools/usageDisplay';
 import { useMinute, useQuotaMatters, useQuotaPlace, useQuotaPreferences } from '../tools/useQuotaAlerts';
 import { useQuotaFeed } from '../tools/useQuotaFeed';
 import { profileQueries, type ProfileTarget } from './effectiveProfile';
@@ -86,23 +86,14 @@ export function WorkbenchQuotaHint({ activeToolId, directory = null, remote = fa
   const shown = known && toolId ? profileQueries(known, toolId, enabled) : [];
   const toolName = tool?.name ?? toolId ?? '';
 
-  const readings = shown.map(query => {
-    const entry = cache.find(item => item.queryId === query.id && item.generation === query.generation);
-    const metrics = entry?.success?.result.metrics ?? [];
-    return { query, entry, metrics, state: quotaState(query, entry, now), tightest: quotaTightest(metrics, now, lowPct) };
-  });
   // The one that ends the work first speaks for the configuration.
-  const tightest = quotaTightest(readings.flatMap(item => item.tightest ?? []), now, lowPct);
-  const lead = readings.find(item => item.tightest && item.tightest === tightest) ?? readings[0];
-  const note = lead ? quotaStateNote(lead.state, lead.entry, now) : known ? t('sessions.quotaNoQuery') : '';
-  const value = lead?.tightest ? quotaLeft(lead.tightest, now) : note;
+  const { readings, lead, tone, ...reading } = quotaSummary(shown, cache, now, lowPct);
+  const note = lead ? reading.note : known ? t('sessions.quotaNoQuery') : '';
+  const value = lead ? reading.value : note;
   const queryName = (query: typeof shown[number]) => query.config.label?.trim() || query.config.site || toolName;
   const name = !current ? t('sessions.quotaChecking')
     : !known ? t('sessions.quotaUnknown')
       : profile?.profileName ?? (known.profileId ? t('sessions.quotaNoConfig') : lead ? queryName(lead.query) : choices.length ? t('sessions.quotaNoApplied') : toolName);
-  const troubled = !!lead && lead.state !== 'ok' && lead.state !== 'none' && lead.state !== 'reading' && lead.state !== 'unknown';
-  const quotaTint = lead?.tightest ? quotaTone(lead.tightest, now, lowPct) : 'ok';
-  const tone = !lead?.tightest && !troubled ? 'none' : quotaTint === 'ok' && troubled ? 'warning' : quotaTint;
   const summary = !!toolId && (shown.length > 0 || choices.length > 0 || !!known?.profileId
     || current?.state === 'unknown' && enabled.some(({ config }) => config.program.kind === 'official' && config.program.tool === toolId));
 

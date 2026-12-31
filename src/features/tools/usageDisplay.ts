@@ -211,3 +211,19 @@ export function quotaMatterText(matter: QuotaMatter, reading: QuotaMatterReading
     detail: [matter.depletion ? i18n.t('tools.quotaAlert.depletion') : '', window ? usageReset({ window }, now) : i18n.t('tools.quotaAlert.noReset')].filter(Boolean).join(' · '),
   };
 }
+
+/** What is left of a configuration: the quota that ends its work first, and why a reading is missing or old. */
+export function quotaSummary(queries: readonly UsageQuery[], cache: readonly UsageCache[], now: number, lowPct: number) {
+  const readings = queries.map(query => {
+    const entry = cache.find(item => item.queryId === query.id && item.generation === query.generation);
+    const metrics = entry?.success?.result.metrics ?? [];
+    return { query, entry, metrics, state: quotaState(query, entry, now), tightest: quotaTightest(metrics, now, lowPct) };
+  });
+  const tightest = quotaTightest(readings.flatMap(item => item.tightest ?? []), now, lowPct);
+  const lead = readings.find(item => item.tightest && item.tightest === tightest) ?? readings.at(0);
+  const note = lead ? quotaStateNote(lead.state, lead.entry, now) : '';
+  const troubled = !!lead && !['ok', 'none', 'reading', 'unknown'].includes(lead.state);
+  const tint: QuotaTone = lead?.tightest ? quotaTone(lead.tightest, now, lowPct) : 'ok';
+  const tone: QuotaTone | 'none' = !lead?.tightest && !troubled ? 'none' : tint === 'ok' && troubled ? 'warning' : tint;
+  return { readings, lead, note, value: lead?.tightest ? quotaLeft(lead.tightest, now) : note, tone };
+}
