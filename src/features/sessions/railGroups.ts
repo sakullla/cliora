@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import type { WorkbenchSession } from '../../types/launch';
 import type { TeamListItem, TeamMemberSummary } from '../../types/team';
 import type { CompareGroup } from './compare/compareGroupModel';
+import { compareGroupListed } from './compare/compareWorkspaceModel.ts';
 import type { TaskBucket, TaskState } from './sessionTaskState';
 import { remoteSessionMayExist } from './sessionState.ts';
 
@@ -146,6 +147,10 @@ export function groupRailSessions(
     collapsedTeams?: ReadonlySet<string>;
     compareGroups?: readonly CompareGroup[];
     collapsedCompareGroups?: ReadonlySet<string>;
+    /** Also lists unfinished comparisons that have no session left, folded into one line by default. */
+    closedComparisons?: { collapsed: boolean; openId: string | null };
+    /** Every session of the host, when `sessions` is already searched. */
+    sessionIds?: readonly string[];
     narrow: boolean;
     search: string;
     filter?: RailStatusFilter;
@@ -194,6 +199,23 @@ export function groupRailSessions(
     const visibleItems = collapsed ? items.filter(staysVisible) : items;
     return [{ group, items, visibleItems, collapsed }];
   });
+
+  // Nothing is read for these: their worktrees are looked at when one is opened. Whether a session
+  // is left is asked of the whole list, for a filter only hides it.
+  const closed = options.closedComparisons;
+  const heldComparisons = new Set((options.sessionIds ?? sessions.map((item) => item.session.id)).map((id) => candidates.get(id)));
+  const closedGroups = closed ? (options.compareGroups ?? []).filter((group) => !heldComparisons.has(group.id) && compareGroupListed(group)) : [];
+  const query = options.search.trim().toLowerCase();
+  const closedFound = !hasSearch ? closedGroups : activeFilter === 'all' ? closedGroups.filter((group) => group.title.toLowerCase().includes(query)) : [];
+  const closedFoldable = !hasSearch && closedGroups.length > 1;
+  const closedCollapsed = closedFoldable && !!closed?.collapsed;
+  const closedComparisons = {
+    total: closedGroups.length,
+    foldable: closedFoldable,
+    collapsed: closedCollapsed,
+    // The one in front always stands in the list.
+    visible: closedGroups.filter((group) => group.id === closed?.openId || (!closedCollapsed && closedFound.includes(group))),
+  };
 
   const teamGroups: RailTeamGroup[] = (options.teams ?? []).flatMap((team) => {
     const all: RailTeamEntry[] = (team.members ?? []).map((member) => ({
@@ -281,6 +303,7 @@ export function groupRailSessions(
     renderedRows,
     teamGroups,
     renderedCompareGroups,
+    closedComparisons,
     visibleSessions,
     projectGroups,
     endedSessions,

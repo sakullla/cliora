@@ -18,6 +18,12 @@ export function isSecretName(name: string): boolean {
   return SECRET_NAME.test(name.replace(/\p{Cf}/gu, ''));
 }
 
+/** An option of a command whose next word is the secret itself. */
+function isSecretOption(name: string): boolean {
+  const option = name.replace(/\p{Cf}/gu, '');
+  return /^--?[\w-]+$/.test(option) && !PLACE.test(option) && isSecretName(option);
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** Replaces the values under a secret's name inside a parsed input. */
@@ -29,7 +35,12 @@ export function hideSecretValues(value: unknown, name = ''): { value: unknown; c
       count += 1;
       return MASK;
     }
-    if (Array.isArray(entry)) return entry.map((item) => hide(item, ''));
+    // In a list of words the value stands behind its option.
+    if (Array.isArray(entry)) return entry.map((item, index) => {
+      const before: unknown = entry[index - 1];
+      const value = typeof item === 'string' || typeof item === 'number';
+      return hide(item, value && typeof before === 'string' && isSecretOption(before) ? before : '');
+    });
     if (!isRecord(entry)) return entry;
     const pairs = Object.entries(entry);
     const named = pairs.find(([field, item]) => NAME_KEY.test(field) && typeof item === 'string' && isSecretName(item));
@@ -103,7 +114,7 @@ function hideNamedValues(text: string, damaged: boolean): { text: string; count:
       if (separator === ':' && (before === '/' || (before === '{' && /^cliora-secret$/i.test(name)))) continue;
     }
     const option = separator === ',' || separator === ' ' || separator === '\t';
-    if (option && !(/^--?[\w-]+$/.test(name) && (separator !== ',' || quote) && !PLACE.test(name))) continue;
+    if (option && !(isSecretOption(name) && (separator !== ',' || quote))) continue;
     // A stray quote or escape inside a name must not hide what the name is.
     const around = damaged && separator === ':' ? /[^,{[:=\r\n]*$/.exec(text.slice(Math.max(done, end - 200), end))![0].replace(/[\s"'`\\]+$/, '') : '';
     if (!isSecretName(name) && !isSecretName(around) && !(listed && quote && VALUE_KEY.test(name))) continue;

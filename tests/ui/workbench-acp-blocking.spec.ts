@@ -295,6 +295,28 @@ test('out-of-workspace file access card approves access and stage menu revokes a
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.revokes.length)).toBe(1);
 });
 
+test('a command that may be cut says so on the card and in the record, without other choices', async ({ page }) => {
+  const access = (id: string, decision: string, length: number) => ({
+    kind: 'access' as const, id: 'access:' + id, requestId: id, accessKind: 'command' as const, path: 'D:/shared', detail: 'x'.repeat(length),
+    decision, diff: null, userPath: null, turnId: 'turn-1', subagent: null,
+  });
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', state: 'waiting_permission', pending: ['now'],
+    timeline: [access('long', 'allowed_once', 2000), access('short', 'allowed_once', 1999), access('now', 'pending', 2000)] as never,
+  })] });
+  await openWorkbench(page);
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock.locator('[data-acp-access-incomplete]')).toHaveText('只收到部分内容，后面可能还有');
+  await expect(dock.locator('[data-shortcut]')).toHaveCount(3);
+  const notes = await page.locator('[data-card="access-record"]').evaluateAll((items) => items.map((item) => [item.getAttribute('data-item-id'), !!item.querySelector('[data-acp-access-incomplete]')]));
+  expect(notes).toEqual([['access:long', true], ['access:short', false]]);
+  // While the login has the dock, the card stands in the conversation itself.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { seq: 9, state: 'auth_required' }));
+  const card = page.locator('[data-card="access"]:not([data-docked])');
+  await expect(card.locator('[data-acp-access-incomplete]')).toBeVisible();
+  await expect(card.locator('button')).toHaveCount(3);
+});
+
 test('agent elicitation form validates required fields and submits structured answers', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [

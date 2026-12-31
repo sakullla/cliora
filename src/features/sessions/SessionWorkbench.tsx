@@ -108,7 +108,8 @@ import {
   type WorkbenchGridState,
   type WorkbenchGridTopology,
 } from './grid/workbenchGridModel';
-import { CompareSummaryDrawer } from './compare/CompareSummaryDrawer';
+import { CompareWorkspace } from './compare/CompareWorkspace';
+import { compareGroupListed, newCompareViewMemory, type CompareViewMemory } from './compare/compareWorkspaceModel';
 import { StageHeader, type StageFrame } from './StageHeader';
 import { resolveStageView, SESSIONS_VIEW, steppedSession, type StageView } from './stageView';
 import { createDefaultCompareCandidates } from './compare/CompareLauncherPanel';
@@ -368,6 +369,12 @@ function writeStoredArchivedSessions(keys: ReadonlySet<string>) {
     else localStorage.setItem(ARCHIVED_SESSIONS_KEY, JSON.stringify([...keys]));
   } catch { /* Storage is optional; degrade to in-memory silently. */ }
 }
+/** Comparisons without a session: one line until the user opens it. */
+const CLOSED_COMPARES_KEY = 'cliora:workbench-closed-compares-collapsed';
+function readStoredClosedCompares(): boolean {
+  try { return localStorage.getItem(CLOSED_COMPARES_KEY) !== 'false'; } catch { return true; }
+}
+
 function readStoredArchivedCollapsed(): boolean {
   try { return localStorage.getItem(ARCHIVED_COLLAPSED_KEY) !== 'false'; }
   catch { return true; }
@@ -651,6 +658,8 @@ function reviewResultKey(review: TwiglaneReviewState): string {
 const EMPTY_OPEN_NATIVE_IDS: ReadonlySet<string> = new Set();
 
 type RailHandlers = {
+  onOpenCompare: (groupId: string) => void;
+  onFocusCompare: (groupId: string) => void;
   onOpenTeam: (teamId: string, memberId?: string) => void;
   onStartMember: (teamId: string, memberId: string) => void;
   onSelect: (id: string, focusTerminal?: boolean) => void;
@@ -997,6 +1006,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const [railWidth, setRailWidth] = useState<number>(readSidebarWidth);
   const [focusMode, setFocusMode] = useState(false);
   const [endedCollapsed, setEndedCollapsed] = useState<boolean>(readStoredEndedCollapsed);
+  const [closedComparesCollapsed, setClosedComparesCollapsed] = useState<boolean>(readStoredClosedCompares);
   const [archivedCollapsed, setArchivedCollapsed] = useState<boolean>(readStoredArchivedCollapsed);
   const [archivedIds, setArchivedIds] = useState<Set<string>>(readStoredArchivedSessions);
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(readStoredCollapsedProjects);
@@ -1109,6 +1119,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const { teams, setTeams, reloadTeams } = useTeamList(active, agentTeamsEnabled);
   const stageView = resolveStageView(stageViewState, { teams: agentTeamsEnabled, compareGroupIds: compareGroups.map((item) => item.id) });
   const sessionsShown = stageView.kind === 'sessions';
+  const comparedGroup = stageView.kind === 'compare' ? compareGroups.find((item) => item.id === stageView.groupId) : undefined;
   const sessionsShownRef = useRef(sessionsShown);
   sessionsShownRef.current = sessionsShown;
   /** The draft of a new team and a creation under way, until the app closes. */
@@ -1153,6 +1164,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
         : { directory: activeTargetId === 'local' ? dialogDirectory ?? availableProjects[0]?.path : null }));
     setTeamDraftOpen(true);
     setStageView({ kind: 'team-new' });
+  }
+  /** What was chosen and typed on each comparison's page. */
+  const compareViews = useRef(new Map<string, CompareViewMemory>());
+  function compareViewOf(groupId: string): CompareViewMemory {
+    let memory = compareViews.current.get(groupId);
+    if (!memory) compareViews.current.set(groupId, memory = newCompareViewMemory());
+    return memory;
   }
   function openCompare(groupId: string) {
     setNarrowRailOpen(false);
@@ -2966,6 +2984,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       return migrated.keys;
     });
   }, [projects, remoteProjects]);
+
+  const toggleClosedCompares = useCallback(() => {
+    setClosedComparesCollapsed((current) => {
+      try { localStorage.setItem(CLOSED_COMPARES_KEY, String(!current)); } catch { /* Storage is optional. */ }
+      return !current;
+    });
+  }, []);
 
   const toggleArchivedCollapsed = useCallback(() => {
     setArchivedCollapsed((current) => {
@@ -5958,13 +5983,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   }
 
   /** Stage-level Twiglane launch wrapper: never rejects unhandled; surfaces visible Companion Terminal recovery action. */
-  async function startStageReview(session: WorkbenchSession) {
+  async function startStageReview(session: WorkbenchSession): Promise<boolean> {
     setStageReviewFallback(null);
     try {
       await startReview(session, true);
+      return true;
     } catch (error) {
       const message = error instanceof Error && error.message ? errorMessage(error) : t('sessions.reviewFailed');
       setStageReviewFallback({ sessionId: session.id, message });
+      return false;
     }
   }
 
@@ -8596,31 +8623,30 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     });
   }, []);
 
-  const focusCompareGroupInGrid = useCallback((groupOrId: CompareGroup | string) => {
-    const group = typeof groupOrId === 'string'
-      ? compareGroups.find((item) => item.id === groupOrId)
-      : groupOrId;
-    if (!group) return;
-    const ids = group.candidates.map((item) => item.sessionId).filter((id): id is string => Boolean(id));
+  function focusCompareGroupInGrid(groupId: string) {
+    const group = compareGroups.find((item) => item.id === groupId);
+    const ids = (group?.candidates ?? []).flatMap((item) => item.sessionId && scopedSessions.some((session) => session.id === item.sessionId) ? [item.sessionId] : []);
     if (!ids.length) return;
-    setNewDialogOpen(false);
     showSession(ids[0]);
-    if (ids.length >= 2) {
-      setGridLayout(openSessionsInGrid(ids, compareGridTopology(ids.length)));
-    }
-  }, [compareGroups]);
+    if (ids.length >= 2) setGridLayout(openSessionsInGrid(ids, compareGridTopology(ids.length)));
+  }
 
-  const handleAdoptCompareCandidate = useCallback((handoff: CompareAdoptHandoff) => {
+  /** The comparison stays in front for the steps that follow; behind it the adopted session is selected. */
+  function adoptCompareCandidate(handoff: CompareAdoptHandoff) {
     setCompareGroups((prev) => markCompareCandidateAdopted(prev, handoff.groupId, handoff.candidate.id));
-    setSelectedId(handoff.sessionId);
-    setGridLayout({ topology: '1', panes: [], ratio: 0.5 });
-    setNotice(t('sessions.compareAdoptedNotice', { name: handoff.candidate.label }));
+    if (scopedSessions.some((item) => item.id === handoff.sessionId)) {
+      setSelectedId(handoff.sessionId);
+      setGridLayout({ topology: '1', panes: [], ratio: 0.5 });
+    }
     onAdoptCompareCandidate?.(handoff);
-    requestAnimationFrame(() => {
-      const handle = acpHandles.current.get(handoff.sessionId);
-      handle?.openChanges({ preferDiff: true });
-    });
-  }, [onAdoptCompareCandidate, t]);
+  }
+
+  /** Forgets the comparison only: its sessions and worktrees stay. */
+  function removeCompareGroup(groupId: string) {
+    setCompareGroups((prev) => prev.filter((item) => item.id !== groupId));
+    compareViews.current.delete(groupId);
+    leaveStageView();
+  }
 
   const handleCompareCandidatesCleaned = useCallback((groupId: string, candidateIds: ReadonlySet<string>) => {
     setCompareGroups((prev) => markCompareCandidatesCleaned(prev, groupId, candidateIds));
@@ -8646,7 +8672,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const railDocked = !!railHost;
   // Members that are not started are listed there too, so a team keeps the list without any session.
   const teamsListed = teams.some((team) => !isTeamTerminal(team.status));
-  const showRail = !focusMode && (teamsListed || !(showEmpty && !listError));
+  const comparesListed = activeTargetId === 'local' && compareGroups.some(compareGroupListed);
+  const showRail = !focusMode && (teamsListed || comparesListed || !(showEmpty && !listError));
   const liveScopedCount = useMemo(() => scopedSessions.filter((item) => item.running).length, [scopedSessions]);
   useEffect(() => {
     onLiveCountChange?.(liveScopedCount);
@@ -8974,6 +9001,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
    * ref and the props forward to them.
    */
   const railHandlers = useRef<RailHandlers>({
+    onOpenCompare: () => {},
+    onFocusCompare: () => {},
     onSelect: () => {},
     onOpenTeam: () => {},
     onStartMember: () => {},
@@ -8991,6 +9020,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     onCancelRename: () => {},
   });
   railHandlers.current = {
+    onOpenCompare: openCompare,
+    onFocusCompare: focusCompareGroupInGrid,
     onSelect: selectSession,
     onOpenTeam: openTeam,
     onStartMember: startListedMember,
@@ -9008,6 +9039,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     onCancelRename: () => setRenamingSessionId(null),
   };
   const railSelect = useCallback((id: string, focusTerminal?: boolean) => railHandlers.current.onSelect(id, focusTerminal), []);
+  const railOpenCompare = useCallback((groupId: string) => railHandlers.current.onOpenCompare(groupId), []);
+  const railFocusCompare = useCallback((groupId: string) => railHandlers.current.onFocusCompare(groupId), []);
   const railOpenTeam = useCallback((teamId: string, memberId?: string) => railHandlers.current.onOpenTeam(teamId, memberId), []);
   const railStartMember = useCallback((teamId: string, memberId: string) => railHandlers.current.onStartMember(teamId, memberId), []);
   const railNewSession = useCallback(() => railHandlers.current.onNewSession(), []);
@@ -9047,6 +9080,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     collapsedTeams,
     compareGroups,
     collapsedCompareGroups,
+    // They run on this computer. While the sessions are read nobody knows which are empty.
+    closedComparisons: activeTargetId === 'local' && !loading ? { collapsed: closedComparesCollapsed, openId: comparedGroup?.id ?? null } : undefined,
+    sessionIds: scopedSessions.map((item) => item.id),
     endedCollapsed,
     archivedCollapsed,
     collapsedProjects,
@@ -9054,7 +9090,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     search: railSearch,
     filter: railStatusFilter,
     selectedId,
-  }), [railSessions, railTeams, collapsedTeams, compareGroups, collapsedCompareGroups, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
+  }), [railSessions, railTeams, collapsedTeams, compareGroups, collapsedCompareGroups, closedComparesCollapsed, comparedGroup?.id, scopedSessions, activeTargetId, loading, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
   const railGroupsRef = useRef(railGroups);
   railGroupsRef.current = railGroups;
   switchableSessionIdsRef.current = railGroups.renderedIds;
@@ -9102,7 +9138,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       />
     </div>
   );
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} teams={railTeams} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onToggleTeam={toggleTeamCollapsed} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={openCompare} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} teams={railTeams} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onToggleTeam={toggleTeamCollapsed} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onToggleClosedComparisons={toggleClosedCompares} openCompareId={stageView.kind === 'compare' ? stageView.groupId : null} onOpenCompareSummary={railOpenCompare} onFocusCompareGroup={railFocusCompare} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   const narrowSwitcher = !railDocked && showRail && (
@@ -10209,40 +10245,46 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
           onChangeLaunchEnv={(next) => { launchEnvRef.current = next; setLaunchEnv(next); setSkippedEnvKeys([]); }}
           skippedProtectedKeys={skippedEnvKeys}
         />}
-        <CompareSummaryDrawer
-          open={stageView.kind === 'compare'}
+        {comparedGroup && <CompareWorkspace
+          key={comparedGroup.id}
           frame={stageFrame}
-          group={stageView.kind === 'compare' ? compareGroups.find((item) => item.id === stageView.groupId) ?? null : null}
+          group={comparedGroup}
+          memory={compareViewOf(comparedGroup.id)}
           sessionsById={new Map(scopedSessions.map((item) => [item.id, item]))}
           readSnapshot={readAcpSnapshot}
           subscribeSnapshot={acpStore.subscribe}
-          onFetchChanges={(sessionId) => acp.worktreeChanges(sessionId).catch(() => null)}
-          onCompareFileDiff={(leftDir, rightDir, path) => native.workspaceCompareFileDiff(leftDir, rightDir, path)}
-          onInspectWorktreeCleanup={path => native.inspectWorktreeCleanup(path, null)}
-          onCloseCandidate={async id => {
-            if (acpStore.has(id)) await acp.close(id);
-            else await native.closeWorkbenchSession(id);
-            setReload(value => value + 1);
+          onFetchChanges={async ({ sessionId, worktreePath }) => {
+            const own = sessionId && acpStore.has(sessionId) ? await acp.worktreeChanges(sessionId).catch(() => null) : null;
+            // A terminal and a closed conversation are read by their directory.
+            return own?.available || !worktreePath ? own : native.workspaceGitChanges(worktreePath).catch(() => own);
           }}
-          onCleanupWorktree={(path, confirm) => native.cleanupWorktree(path, confirm)}
+          onCompareFileDiff={(leftDir, rightDir, path) => native.workspaceCompareFileDiff(leftDir, rightDir, path)}
+          cleanup={{
+            inspect: (path) => native.inspectWorktreeCleanup(path, null),
+            remove: (path, confirm, expected) => native.cleanupWorktree(path, confirm, expected),
+            closeSession: async (id) => {
+              if (acpStore.has(id)) await acp.close(id);
+              else await native.closeWorkbenchSession(id);
+              setReload((value) => value + 1);
+            },
+            onCleaned: handleCompareCandidatesCleaned,
+          }}
+          onOpenSession={(sessionId) => selectSession(sessionId, !acpStore.has(sessionId))}
           onInspectDiff={(sessionId) => {
             showSession(sessionId);
             requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
           }}
           onFocusGrid={focusCompareGroupInGrid}
-          onAdoptCandidate={handleAdoptCompareCandidate}
-          onBroadcastFollowup={(candidateIds, message) => {
-            const activeGroup = stageView.kind === 'compare' ? compareGroups.find((item) => item.id === stageView.groupId) : undefined;
-            if (!activeGroup) return Promise.reject(new Error(t('sessions.compareBroadcastSessionEnded')));
-            return broadcastCompareFollowup(activeGroup, candidateIds, message);
+          onAdopt={adoptCompareCandidate}
+          onFollowup={broadcastCompareFollowup}
+          onReview={(session) => {
+            // A refused review explains itself beside the session.
+            showSession(session.id);
+            return startStageReview(session);
           }}
-          onReviewAdoptedTwiglane={(sessionId) => {
-            const targetSession = scopedSessions.find((item) => item.id === sessionId);
-            if (targetSession) void startStageReview(targetSession);
-          }}
-          onCandidatesCleaned={handleCompareCandidatesCleaned}
+          onRemove={removeCompareGroup}
           onClose={leaveStageView}
-        />
+        />}
         {agentTeamsEnabled && <>
           {teamDraftOpen && <TeamLaunchDialog
             memory={teamLaunch}

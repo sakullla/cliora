@@ -278,6 +278,24 @@ test('a command in a form of its own is shown, and the title does not stand for 
   assert.doesNotMatch(everything(preview({ command: { program: 'x', env: { DB_PASSWORD: 'canary' } } })), /canary/);
 });
 
+test('the word behind an option that names a secret is hidden in any list', () => {
+  for (const input of [
+    { command: { program: 'x', args: ['--password', 'canary'] } }, { command: [['x', '--token', 'canary']] },
+    { arguments: { options: ['--password', 'canary'] } }, { note: [{ deep: ['--api-key', 'canary', 'keep'] }] },
+    { command: { args: ['--password', 12345678] } }, { command: { args: ['--token', '--password', 'canary'] } },
+  ]) {
+    const shown = request({ rawInput: JSON.stringify(input) });
+    assert.doesNotMatch(JSON.stringify(shown.preview), /canary|12345678/, JSON.stringify(input));
+    assert.ok(shown.preview.masked > 0);
+    assert.equal(inlineActions(shown).approve, false);
+  }
+  for (const args of [['--max-tokens', '5'], ['--password-file', 'path'], ['--password-stdin', 'demo'], ['password', 'demo'], ['--verbose', 'demo'], ['--password', '{{cliora-secret:11111111-1111-4111-8111-111111111111}}']]) {
+    const shown = preview({ command: { program: 'x', args } });
+    assert.equal(shown.masked, 0, args.join(' '));
+    assert.ok(everything(shown).includes(args[1]), args.join(' '));
+  }
+});
+
 test('content that is not shown here is named', () => {
   const shown = preview({ command: 'x' }, { content: [
     { type: 'image', mimeType: 'image/png', mediaId: null }, { type: 'audio', mimeType: 'audio/wav', mediaId: 'm' },

@@ -25,6 +25,30 @@ test('the rail, tab rotation and batch selection share one order through compari
   assert.equal(result.projectGroups[0].count, 2);
 });
 
+test('unfinished comparisons without a session are one line after the sessions until opened, found or in front', () => {
+  const candidate = (id, extra = {}) => ({ id, sessionId: 'gone-' + id, worktreePath: '/w/' + id, ...extra });
+  const open = { id: 'open', title: 'Rate limit', adoptedCandidateId: null, candidates: [candidate('a'), candidate('b')] };
+  const adopted = { ...open, id: 'adopted', title: 'Login', adoptedCandidateId: 'a', candidates: [candidate('c'), candidate('d')] };
+  const done = { ...open, id: 'done', adoptedCandidateId: 'a', candidates: [candidate('a'), candidate('b', { cleanedUp: true }), { id: 'c', sessionId: null, worktreePath: null }] };
+  const list = (closedComparisons, extra = {}) => {
+    const result = groupRailSessions([row('x')], { ...options, compareGroups: [open, adopted, done], closedComparisons, ...extra });
+    assert.deepEqual(result.renderedCompareGroups, []);
+    return [result.closedComparisons.total, result.closedComparisons.collapsed, result.closedComparisons.visible.map((group) => group.id)];
+  };
+  const folded = { collapsed: true, openId: null };
+  assert.deepEqual(list(folded), [2, true, []]);
+  assert.deepEqual(list({ ...folded, openId: 'adopted' }), [2, true, ['adopted']]);
+  assert.deepEqual(list({ collapsed: false, openId: null }), [2, false, ['open', 'adopted']]);
+  assert.deepEqual(list(folded, { search: 'RATE' }), [2, false, ['open']]);
+  assert.deepEqual(list(folded, { search: 'none' }), [2, false, []]);
+  assert.deepEqual(list({ ...folded, openId: 'open' }, { filter: 'attention' }), [2, false, ['open']]);
+  // One needs no line of its own, and another host lists none.
+  assert.deepEqual(list(folded, { compareGroups: [open, done] }), [1, false, ['open']]);
+  assert.deepEqual(list(undefined), [0, false, []]);
+  // A search that hides the sessions of a comparison does not close them.
+  assert.deepEqual(list(folded, { search: 'rate', sessionIds: ['x', 'gone-a'], compareGroups: [open] }), [0, false, []]);
+});
+
 test('a folded comparison keeps the selected row and all requests, search expands it temporarily', () => {
   const rows = [row('b'), ended('c1'), row('c2'), row('c3', { task: 'needsYou' })];
   const folded = { ...options, selectedId: 'c2', compareGroups: [comparison('x', 'c1', 'c2', 'c3')], collapsedCompareGroups: new Set(['x']) };

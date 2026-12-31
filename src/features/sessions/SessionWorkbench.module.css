@@ -689,9 +689,11 @@
   opacity: 0;
   transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
+.groupNewBtn[aria-current],
 .groupLabel:hover .groupNewBtn,
 .groupNewBtn:focus-visible { opacity: 1; }
 @media (hover: none) { .groupNewBtn { opacity: 1; } }
+.groupNewBtn[aria-current] { background: var(--selected); color: var(--text); }
 .groupNewBtn:hover:not(:disabled) { background: var(--wb-row-hover); color: var(--text); box-shadow: none; }
 .groupNeeds { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_75); color: var(--warning); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .groupToggle > .groupNeeds > :global(svg) { flex: none; transform: none; }

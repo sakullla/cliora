@@ -105,7 +105,11 @@ export type SessionRailProps = {
   onStartMember?: (teamId: string, memberId: string) => void;
   /** Multi-agent parallel Worktree compare groups rendered as collapsible groups (R13). */
   compareGroups?: readonly CompareGroup[];
+  /** The comparison in front. */
+  openCompareId?: string | null;
   onToggleCompareGroup?: (groupId: string) => void;
+  /** Folds the comparisons without sessions into one line, or opens it. */
+  onToggleClosedComparisons?: () => void;
   onOpenCompareSummary?: (groupId: string) => void;
   onFocusCompareGroup?: (groupId: string) => void;
   /** Opens the direct-chat launcher prefilled for a specific project/directory group. */
@@ -147,7 +151,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, footerSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, teams, openTeamId = null, teamStarts, onOpenTeam, onToggleTeam, onStartMember, compareGroups = [], onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, footerSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, teams, openTeamId = null, teamStarts, onOpenTeam, onToggleTeam, onStartMember, compareGroups = [], openCompareId = null, onToggleCompareGroup, onToggleClosedComparisons, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -224,6 +228,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     renderedRows,
     teamGroups,
     renderedCompareGroups,
+    closedComparisons,
     visibleSessions,
     projectGroups,
     endedSessions,
@@ -799,7 +804,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
               : <><span className={compact ? styles.srOnly : undefined}>{group.title}</span>{!compact && <em>{items.length}</em>}</>}
             {!compact && !narrow && (
               <span className={styles.compareActions}>
-                {onFocusCompareGroup && (
+                {onFocusCompareGroup && items.length > 1 && (
                   <button
                     type="button"
                     className={styles.groupNewBtn}
@@ -816,8 +821,9 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
                     type="button"
                     className={styles.groupNewBtn}
                     data-compare-group-summary={group.id}
-                    aria-label={t('sessions.compareSummaryTitle')}
-                    title={t('sessions.compareSummaryTitle')}
+                    aria-current={openCompareId === group.id || undefined}
+                    aria-label={t('sessions.compareOpen')}
+                    title={t('sessions.compareOpen')}
                     onClick={() => onOpenCompareSummary(group.id)}
                   >
                     <Icon name="gitCompare" size={12} />
@@ -896,7 +902,30 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
         </div>
         {archivedVisible.map((item) => renderSession(item, 'archived'))}
       </div>}
-      {total > 0 && visibleSessions.length === 0 && <div className={styles.railNoMatch}>
+      {closedComparisons.total > 0 && (closedComparisons.foldable || closedComparisons.visible.length > 0) && <div className={styles.sessionGroup} role="presentation" data-group="closed-comparisons" data-group-kind="closed-compare">
+        {closedComparisons.foldable && !compact && <div className={styles.groupLabel} role="presentation">
+          <button type="button" className={styles.groupToggle} data-group-toggle="closed-comparisons" aria-expanded={!closedComparisons.collapsed} onClick={onToggleClosedComparisons}
+            title={t(closedComparisons.collapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: t('sessions.compareClosedGroup') })}>
+            <Icon name="chevronDown" size={11} /><span className={styles.groupLabelText}>{t('sessions.compareClosedGroup')}</span><em>{closedComparisons.total}</em>
+          </button>
+        </div>}
+        {/* Folded to icons there is one for all of them, which opens the list where they have names. */}
+        {compact && closedComparisons.foldable && <div className={styles.teamRow} role="presentation">
+          <button type="button" className={styles.teamOpen} data-group-toggle="closed-comparisons" data-tip={`${t('sessions.compareClosedGroup')} ${closedComparisons.total}`} aria-label={`${t('sessions.compareClosedGroup')} ${closedComparisons.total}`}
+            onClick={() => { if (closedComparisons.collapsed) onToggleClosedComparisons?.(); onToggleSlim?.(); }}>
+            <span className={styles.teamIcon}><Icon name="gitCompare" size={18} /></span>
+          </button>
+        </div>}
+        {closedComparisons.visible.filter((group) => !compact || !closedComparisons.foldable || group.id === openCompareId).map((group) => <div key={group.id} className={styles.teamRow} role="presentation" data-compare-group-id={group.id} data-current={openCompareId === group.id || undefined}>
+          <button type="button" className={styles.teamOpen} data-compare-group-summary={group.id} aria-current={openCompareId === group.id || undefined}
+            title={compact ? undefined : group.title} data-tip={compact ? `${t('sessions.compareSummaryTitle')} · ${group.title}` : undefined}
+            aria-label={compact ? `${t('sessions.compareSummaryTitle')} · ${group.title}` : undefined} onClick={() => onOpenCompareSummary?.(group.id)}>
+            <span className={styles.teamIcon}><Icon name="gitCompare" size={compact ? 18 : 15} /></span>
+            {!compact && <><strong><MatchedText text={group.title} query={search} /></strong><span className={styles.teamState}>{t('sessions.compareNoSessions')}</span></>}
+          </button>
+        </div>)}
+      </div>}
+      {total > 0 && visibleSessions.length === 0 && !closedComparisons.visible.length && <div className={styles.railNoMatch}>
         <Icon name="search" size={20} />
         <p role="status">{t('sessions.noFilterMatch')}</p>
         {(search || statusFilter !== 'all') && (

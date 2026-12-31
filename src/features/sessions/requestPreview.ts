@@ -60,10 +60,13 @@ export const HOST_LIMITS = {
 /** The host counts characters, not UTF-16 units. */
 const reaches = (text: string | null | undefined, limit: number) => !!text && text.length >= limit && Array.from(text).length >= limit;
 
+/** The host may have cut the command of an access, and does not say so. */
+export const accessDetailCut = (detail: string | null | undefined) => reaches(detail, HOST_LIMITS.accessDetail);
+
 function reachesLimit(source: RequestSource): boolean {
-  const { title, subject, description, path, accessDetail, elicitationMessage, mimeType, contentId, toolEntries } = HOST_LIMITS;
+  const { title, subject, description, path, elicitationMessage, mimeType, contentId, toolEntries } = HOST_LIMITS;
   // The paths of an access arrive whole, and its title is such a path.
-  if (source.kind === 'access') return reaches(source.access?.detail, accessDetail);
+  if (source.kind === 'access') return accessDetailCut(source.access?.detail);
   if (source.kind === 'elicitation') return reaches(source.title, elicitationMessage);
   const { locations = [], content = [] } = source;
   return reaches(source.title, title) || reaches(source.subject, subject) || reaches(source.description, description)

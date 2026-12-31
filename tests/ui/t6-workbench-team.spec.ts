@@ -478,7 +478,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(page.locator('[data-compare-group-id="grp-1"]')).toBeVisible();
     await expect(page.locator('[data-compare-group-id="grp-1"]')).toContainText('方案 Alpha');
 
-    // 2) Open Compare Summary Drawer -> broadcast follow-up to both checked candidates.
+    // 2) Open the comparison -> broadcast follow-up to both checked candidates.
     await page.locator('[data-compare-group-summary="grp-1"]').click();
     const broadcast = page.locator('[data-compare-broadcast]');
     await expect(broadcast).toBeVisible();

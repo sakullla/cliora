@@ -311,13 +311,13 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     const compareGroupEl = page.locator('[data-group-kind="compare"]').first();
     await expect(compareGroupEl).toBeVisible();
 
-    // Open Compare Summary Drawer and verify per-candidate stats, adopt candidate #2, and safe cleanup!
+    // Open the comparison and verify per-candidate stats, adopt candidate #2, and safe cleanup!
     await compareGroupEl.locator('[data-compare-group-summary]').click();
-    const summaryDrawer = page.locator('[data-compare-summary-drawer]');
+    const summaryDrawer = page.locator('[data-compare-workspace]');
     await expect(summaryDrawer).toBeVisible();
-    await expect(summaryDrawer.locator('[data-compare-summary-card]')).toHaveCount(3);
+    await expect(summaryDrawer.locator('[data-compare-column]')).toHaveCount(3);
 
-    const cards = summaryDrawer.locator('[data-compare-summary-card]');
+    const cards = summaryDrawer.locator('[data-compare-column]');
     const activity = [
       toolItem('cmd-1', { title: 'git status', toolKind: 'execute', status: 'completed', content: [{ type: 'text', text: 'clean', truncated: false }] }),
       toolItem('cmd-2', { title: 'npm test', toolKind: 'execute', status: 'failed', content: [{ type: 'text', text: 'Exit code: 2', truncated: false }] }),
@@ -372,7 +372,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await summaryDrawer.locator('[data-compare-cleanup-row]').first().locator('input').first().uncheck();
     await page.evaluate(() => { (window as any).__inspectionMode = 'confirm'; });
     await cleanup.click();
-    await expect(summaryDrawer.locator('[data-compare-cleanup-error]')).toContainText('Content changed after inspection');
+    await expect(summaryDrawer.locator('[data-compare-cleanup-item-error]')).toContainText('Content changed after inspection');
     await expect(summaryDrawer.locator('[data-compare-cleanup-row]')).toHaveCount(2);
     await expect(summaryDrawer.locator('[data-compare-cleanup-done]')).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__closedCandidates)).toEqual([]);

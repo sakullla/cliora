@@ -201,6 +201,12 @@ export function computeCandidateMetrics(
   };
 }
 
+/** Deleting `path` would delete `kept` too. Case is ignored: it can only block more. */
+function coversPath(path: string, kept: string): boolean {
+  const [outer, inner] = [path, kept].map((value) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
+  return inner === outer || inner.startsWith(outer + '/');
+}
+
 /**
  * Plans safe cleanup for rejected candidates in a Compare Group.
  * NEVER includes the adopted candidate or any candidate without a worktree path.
@@ -212,6 +218,7 @@ export function planRejectedWorktreeCleanup(
   selectedCandidateIds?: ReadonlySet<string>,
 ): RejectedCleanupPlanItem[] {
   const items: RejectedCleanupPlanItem[] = [];
+  const adoptedPath = group.candidates.find((item) => item.id === adoptedCandidateId)?.worktreePath;
   for (const candidate of group.candidates) {
     if (candidate.id === adoptedCandidateId) continue;
     if (candidate.cleanedUp) continue;
@@ -222,7 +229,9 @@ export function planRejectedWorktreeCleanup(
     let requiresForceConfirm = false;
     let blockedReason: string | null = null;
 
-    if (!inspection || inspection.worktreePath !== candidate.worktreePath
+    if (adoptedPath && coversPath(candidate.worktreePath, adoptedPath)) {
+      blockedReason = 'adopted_worktree';
+    } else if (!inspection || inspection.worktreePath !== candidate.worktreePath
       || !Array.isArray(inspection.otherRunningSessions) || !Array.isArray(inspection.dirtyFiles)
       || !Array.isArray(inspection.unmergedCommits) || typeof inspection.cleanAndMerged !== 'boolean') {
       blockedReason = 'inspection_unavailable';
