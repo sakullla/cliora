@@ -37,6 +37,7 @@ import type { RemoteWorkbenchIntent } from './features/sessions/workbenchLaunch'
 import type { WorkbenchHostIssue, WorkbenchRailLayout } from './features/sessions/SessionWorkbench';
 import { TwiglaneReviewResult } from './features/sessions/TwiglaneReviewResult';
 import { HomePage } from './features/home/HomePage';
+import type { TeamSeed } from './features/team/launch/launchDraft';
 import type { LauncherPrefillRequest } from './features/home/ProjectLauncher';
 import { ONBOARDING_LAUNCHED_EVENT, completeOnboarding, readOnboardingComplete, readOnboardingLaunched, reopenOnboarding } from './lib/onboarding';
 const LibraryPage = lazy(() => import('./features/library/LibraryPage').then((module) => ({ default: module.LibraryPage })));
@@ -353,6 +354,12 @@ export default function App() {
     void transitionRef.current('sessions', prefill.targetId ?? 'local').then((allowed) => {
       if (!allowed) return;
       setLauncherPrefill((prev) => ({ ...prefill, token: (prev?.token ?? 0) + 1 }));
+    });
+  }, []);
+  const [teamPrefill, setTeamPrefill] = useState<(TeamSeed & { token: number }) | null>(null);
+  const openTeamPrefill = useCallback((seed: TeamSeed) => {
+    void transitionRef.current('sessions', 'local').then((allowed) => {
+      if (allowed) setTeamPrefill((prev) => ({ ...seed, token: (prev?.token ?? 0) + 1 }));
     });
   }, []);
   const [incomingManifest, setIncomingManifest] = useState<WorkspaceManifestPreview | null>(null);
@@ -1924,6 +1931,7 @@ export default function App() {
           onOpenSessionRecord={(session) => { setRecordsTabIntent({ tab: 'sessions', sessionId: session.id, token: Date.now() }); void go('records'); }}
           onOpenRecords={openRecordsPage}
           onOpenLauncherPrefill={openLauncherPrefill}
+          onCreateTeam={bootstrap.preferences.agent_teams_enabled ? openTeamPrefill : undefined}
           onWorkbenchSession={openWorkbenchSession}
           onWorkbenchFailure={openWorkbenchFailure}
         />}
@@ -1932,7 +1940,7 @@ export default function App() {
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} className="records-shell" active={page === 'library'}><Suspense fallback={<>{page === 'library' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={(toolId) => { if (toolId) openTool(toolId); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenUsage={openRecordsUsage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} teamPrefill={teamPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenUsage={openRecordsUsage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>

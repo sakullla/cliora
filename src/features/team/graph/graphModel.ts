@@ -113,6 +113,9 @@ export function readingOrder(nodes: readonly PlacedNode[]): PlacedNode[] {
   return [...nodes].sort((a, b) => a.x - b.x || a.y - b.y);
 }
 
+/** How the reader left the graph, so that it can open the same way again. */
+export type GraphPlace = { opened: ReadonlySet<string>; zoom: 'start' | 'fit' | number; left: number; top: number };
+
 export type MoveKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End';
 
 /**

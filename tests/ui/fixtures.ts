@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import type { AcpSideQuestionResult } from '../../src/types/acp';
 import type { BatchExportResult, FtsBackfillProgress } from '../../src/types/history';
 import type { TrayRepairTarget } from '../../src/types/launch';
@@ -1560,4 +1560,12 @@ export async function emitSyntheticTrayRepair(
       window.dispatchEvent(new CustomEvent('cliora:tray-repair', { detail: payload }));
     }
   }, target);
+}
+
+/** Unfolds the optional steps of the form of a new team. */
+export async function openOptional(form: Page | Locator) {
+  for (const name of ['tasks', 'settings']) {
+    const part = form.locator(`[data-team-optional="${name}"]`);
+    if (!await part.evaluate((node) => (node as HTMLDetailsElement).open)) await part.locator('summary').click();
+  }
 }

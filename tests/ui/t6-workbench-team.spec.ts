@@ -11,6 +11,7 @@ import {
   emitSyntheticQuotaAlert,
   emitSyntheticTrayRepair,
   installDesktopFeatureStubs,
+  openOptional,
 } from './fixtures';
 
 test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates, Quota & Host RTT', () => {
@@ -26,10 +27,11 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(page.locator('[data-rail-team]')).toHaveCount(0);
 
     // Open Create Agent Team from Stage More -> Create & Branch submenu.
-    await openPaneMenuItem(page, '创建自主 Agent Team');
+    await openPaneMenuItem(page, '新建团队');
 
     const dialog = page.locator('[data-team-launch-dialog]');
     await expect(dialog).toBeVisible();
+    await openOptional(dialog);
     await dialog.locator('[data-team-name-input]').fill('Auth Refactor Squad');
     await dialog.locator('[data-team-goal-input]').fill('Refactor auth with verification gate');
 
@@ -575,11 +577,14 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(page.locator(`[data-branch-lineage-menu="${activeSid}"]`)).toHaveCount(0);
 
     // 3) Create Agent Team with member model, rolePrompt, Reviewer verification gate, and deferred launch (autoLaunch unchecked).
-    await openPaneMenuItem(page, '创建自主 Agent Team');
+    await openPaneMenuItem(page, '新建团队');
     const dialog = page.locator('[data-team-launch-dialog]');
     await expect(dialog).toBeVisible();
+    await openOptional(dialog);
     await dialog.locator('[data-team-name-input]').fill('Review Gate Squad');
     await dialog.locator('[data-team-member-model="0"]').fill('gpt-5.4');
+    await dialog.locator('[data-team-member-more="0"]').click();
+    await dialog.locator('[data-team-member-more="1"]').click();
     await dialog.locator('[data-team-member-role-prompt="0"]').fill('Lead architect');
 
     // Switch member #2 to Terminal mode so we also verify Inspect Diff is gated for terminal members.
@@ -604,7 +609,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     // Members: one that is not started says so in quiet words and offers the start.
     await mc.getByRole('radio', { name: '成员' }).click();
     const memberCards = mc.locator('[data-team-member-card]');
-    await expect(memberCards).toHaveCount(2);
+    await expect(memberCards).toHaveCount(3);
     await expect(memberCards.first().locator('[data-team-member-model-badge]')).toContainText('gpt-5.4');
     await expect(memberCards.first().locator('[data-team-member-status="not_started"]')).toHaveAttribute('data-tone', 'quiet');
 

@@ -11,7 +11,7 @@ import styles from './StagePage.module.css';
  * A view of the main area beside the sessions. The way back and Escape return to them; in a text field
  * Escape does nothing, so a draft is not left by accident. `hidden` keeps the content and its drafts.
  */
-export function StagePage({ frame, view, title, note, hint, wide = false, hidden = false, backDisabled = false, onBack, actions, footer, children }: {
+export function StagePage({ frame, view, title, note, hint, wide = false, narrow = false, hidden = false, backDisabled = false, onBack, actions, footer, children }: {
   frame: StageFrame;
   view: Exclude<StageView['kind'], 'sessions'>;
   title: string;
@@ -20,6 +20,8 @@ export function StagePage({ frame, view, title, note, hint, wide = false, hidden
   hint?: string;
   /** The content lays out the whole page itself, up to its edges. */
   wide?: boolean;
+  /** One column of text and fields, with the footer as wide as it. */
+  narrow?: boolean;
   hidden?: boolean;
   /** While a write is under way that has to be seen through. */
   backDisabled?: boolean;
@@ -69,10 +71,10 @@ export function StagePage({ frame, view, title, note, hint, wide = false, hidden
       </>}
       tail={<>{actions}{frame.inbox}</>}
     />}
-    <div className={styles.body} data-stage-body="" data-wide={wide || undefined}>
+    <div className={styles.body} data-stage-body="" data-wide={wide || undefined} data-narrow={narrow || undefined}>
       {hint && <p className={styles.hint}>{hint}</p>}
       {children}
     </div>
-    {footer && <footer className={styles.footer}>{footer}</footer>}
+    {footer && <footer className={styles.footer} data-narrow={narrow || undefined}>{footer}</footer>}
   </section>;
 }

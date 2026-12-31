@@ -260,6 +260,8 @@ export type WorkbenchLauncherProps = {
   onChangeCompareCandidates?: (next: CompareCandidateSpec[]) => void;
   onLaunchCompare?: () => void;
   compareLaunching?: boolean;
+  /** Hands the task over to the form of a new team. Absent while teams are off or on another host. */
+  onCreateTeam?: () => void;
 
   // Session environment variable selection (R4)
   launchEnv?: LaunchEnvironmentSelection;
@@ -354,6 +356,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onChangeCompareCandidates,
     onLaunchCompare,
     compareLaunching = false,
+    onCreateTeam,
     launchEnv,
     onChangeLaunchEnv,
     skippedProtectedKeys = [],
@@ -1365,7 +1368,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 </div>
 
                 {/* Lightweight Advanced options modal trigger */}
-                {(advancedSections.length > 0 || (!draftOnly && !endpointId && !activeRemoteTarget && onToggleCompareMode)) && (
+                {(advancedSections.length > 0 || (!draftOnly && !endpointId && !activeRemoteTarget && (onToggleCompareMode || onCreateTeam))) && (
                   <div className={styles.optionsGroup} data-options-group="tuning" aria-label={t('sessions.launcherGroupTuning')}>
                   {/* Restrained visible entry to toggle Multi-Agent Compare mode without memorizing Cmd+K (R4) */}
                   {!draftOnly && !endpointId && !comparing && !activeRemoteTarget && onToggleCompareMode && (
@@ -1380,6 +1383,13 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     >
                       <Icon name="migration" size={13} />
                       <span>{t('sessions.compareModeToggle')}</span>
+                    </button>
+                  )}
+
+                  {!draftOnly && !endpointId && !comparing && !activeRemoteTarget && onCreateTeam && (
+                    <button type="button" className={styles.advancedTrigger} data-launcher-team="" disabled={compareLaunching || launching} title={t('sessions.teamEntryHint')} onClick={onCreateTeam}>
+                      <Icon name="user" size={13} />
+                      <span>{t('sessions.teamEntry')}</span>
                     </button>
                   )}
 

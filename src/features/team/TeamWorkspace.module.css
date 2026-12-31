@@ -23,6 +23,15 @@
 /* The list: needs you, in progress, up next, one line for what is done. */
 .list { flex: 1 1 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; }
 .listBody { display: flex; flex-direction: column; gap: var(--space-2); max-width: 1120px; margin: 0 auto; padding: var(--space-3) var(--space-4) var(--space-6); }
+.toolbar > .layout { flex: none; }
+.needs:empty { display: none; }
+/* The graph takes the height that is left; what needs the user stays above it. */
+.list[data-layout='graph'] > .listBody { box-sizing: border-box; max-width: none; height: 100%; min-height: 420px; padding-bottom: 0; }
+.list[data-layout='graph'] > .listBody > * { flex: none; }
+.list[data-layout='graph'] > .listBody > .needs { flex: 0 1 auto; min-height: 0; max-height: 40%; overflow: hidden auto; overscroll-behavior: contain; }
+.list[data-layout='graph'] > .listBody > .graph { display: flex; flex: 1 1 240px; flex-direction: column; min-height: 220px; margin-inline: calc(-1 * var(--space-4)); border-top: 1px solid var(--line-subtle); }
+.graph > section { flex: 1; }
+.graph > .error { margin: var(--space-3) var(--space-4); }
 .toolbar,
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .search { flex: 1 1 200px; min-width: 160px; }

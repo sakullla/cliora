@@ -14,6 +14,7 @@ import { InteractionPicker } from '../sessions/InteractionPicker';
 import { TaskInput } from '../sessions/TaskInput';
 import { readLastLaunchTool, readProjectChoice, type LauncherPrefillRequest } from '../sessions/projectLaunchChoice';
 import { repositoryPlaces } from '../workspaces/WorkspaceBrowser';
+import type { TeamSeed } from '../team/launch/launchDraft';
 import { homeMemory } from './homeMemory';
 import { canCompose, composerPlaces, recentPlace, type ComposeTarget, type LaunchTargets } from './launchTargets';
 import type { ToolInstalls } from './ManagedTools';
@@ -28,7 +29,7 @@ export type HomeComposerHandle = { focus: () => void; choose: (target: ComposeTa
  * Type a task, see where and with what it runs, start. The workbench launcher does the launching: this only
  * says what it should start with, so checks, attachments, errors and retries exist once.
  */
-export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, remoteIdentity, installs, onInstall, onLaunch, onPlaceChange }: {
+export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, remoteIdentity, installs, onInstall, onLaunch, onCreateTeam, onPlaceChange }: {
   ref?: Ref<HomeComposerHandle>;
   tools: AdapterDescriptor[];
   targets: LaunchTargets;
@@ -41,6 +42,8 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
   onInstall: (toolId: string) => void;
   onPlaceChange: (place: string) => void;
   onLaunch: (request: LauncherPrefillRequest) => void;
+  /** Absent while teams are off. */
+  onCreateTeam?: (seed: TeamSeed) => void;
 }) {
   const { t } = useTranslation();
   const draft = homeMemory.drafts.get(remoteTargetId);
@@ -234,6 +237,13 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
     started.current = true;
     onLaunch(request(submit, compare));
   }
+  /** The form of a new team takes the task over. A team makes its own worktrees, so it only needs the folder. */
+  function createTeam() {
+    const checkout = branchValue && !branchValue.startsWith(NEW_WORKTREE) ? branchValue : directory;
+    const projectId = place.kind === 'project' ? place.project.id : place.kind === 'repository' ? place.projectId : null;
+    started.current = true;
+    onCreateTeam?.({ goal: text, directory: checkout, projectId: checkout === directory ? projectId : null, toolId });
+  }
   function onKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
@@ -293,6 +303,10 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
         >
           <span>{t('home.composer.compare')}</span>
         </Button>
+      )}
+      {!remote && onCreateTeam && (
+        <Button size="sm" variant="ghost" className={styles.more} data-home-team="" icon={<Icon name="user" size={14} />} disabled={!!problem || readingPrompt}
+          aria-label={t('sessions.teamEntry')} title={t('sessions.teamEntryHint')} onClick={createTeam}><span>{t('sessions.teamEntry')}</span></Button>
       )}
       <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="more" size={16} strokeWidth={3} />} disabled={disabled} aria-label={t('home.composer.more')} title={t('home.composer.moreHint')} onClick={() => start(false)}><span>{t('home.composer.more')}</span></Button>
       <span className={styles.end}>

@@ -44,6 +44,8 @@
 
 .body[data-wide] { gap: 0; padding: 0; overflow: hidden; }
 .body[data-wide] > * { max-width: none; }
+.body[data-narrow] > * { max-width: 860px; }
+.footer[data-narrow] { max-width: calc(860px + 2 * var(--space-4)); }
 
 .hint {
   flex: none;

@@ -148,6 +148,25 @@ test('a name that fits nobody or several is a question until the user answers it
   assert.equal(recipient('nobody named', { mention }).to, BROADCAST);
 });
 
+test('the exact name of a member before a dot or slash is that member or a question, never everyone', () => {
+  const read = (body, extra) => { const { to, issue } = recipient(body, extra); return issue?.kind ?? to; };
+  for (const [body, expected] of [
+    ['@Worker.请看一下', 'w'], ['@worker.请看一下', 'w'], ['@Worker/请看一下', 'w'], ['@后端.请看一下', 'b'], ['@Worker... ok', 'w'],
+    ['@Worker.Please check', 'unsure'], ['@Worker.please check', 'unsure'], ['@Worker/please check', 'unsure'], ['@Worker.2 is wrong', 'unsure'],
+    ['npm run build failed, @Worker.Please check', 'unsure'], ['"@Worker.Please check"', 'unsure'],
+    // Named clearly beside it.
+    ['@Worker see @Worker.Please', 'w'], ['@Worker.Please ask @后端', 'many'], ['@Worker.Please ask @Nobody', 'unknown'],
+    // Files, addresses and packages.
+    ['@Worker.ts is broken', BROADCAST], ['@worker.config.ts', BROADCAST], ['@Worker/index.ts', BROADCAST], ['@Worker/src/app', BROADCAST], ['see @worker/pkg.', BROADCAST],
+    ['npm install -D @Worker/pkg', BROADCAST], ["from '@Worker/pkg'", BROADCAST], ['a@Worker.Please', BROADCAST], ['src/@Worker/please', BROADCAST],
+  ]) assert.deepEqual([body, read(body)], [body, expected]);
+  assert.deepEqual(recipient('@Worker.Please check', { to: 'b' }).issue.choices, ['w', 'b', BROADCAST]);
+  // The answer was for the unclear text and not for the name written clearly afterwards.
+  const mention = { to: BROADCAST, key: recipient('@Worker.Please').key };
+  assert.equal(recipient('@Worker.Please check', { mention }).to, BROADCAST);
+  assert.equal(recipient('@Worker please check', { mention }).to, 'w');
+});
+
 test('the list follows the name at the caret, and a choice between equal names is kept', () => {
   assert.deepEqual(mentionAt('hi @Wo', 6), { start: 3, query: 'Wo' });
   assert.deepEqual(mentionAt('请@后', 3), { start: 1, query: '后' });

@@ -31,28 +31,29 @@ export const TASK_STATUS_ORDER: readonly TaskStatus[] = [
   'cancelled',
 ];
 
-export type TeamRolePresetId = 'planner' | 'worker' | 'reviewer' | 'custom';
+export type TeamRolePresetId = 'planner' | 'worker' | 'reviewer' | 'researcher' | 'frontend' | 'backend' | 'custom';
+export type TeamRoleId = Exclude<TeamRolePresetId, 'custom'>;
+export const TEAM_ROLES: readonly TeamRoleId[] = ['planner', 'worker', 'reviewer', 'researcher', 'frontend', 'backend'];
 
-export const TEAM_ROLE_PRESETS: ReadonlyArray<{
-  id: Exclude<TeamRolePresetId, 'custom'>;
-  role: string;
-  rolePrompt: string;
-}> = [
-  {
-    id: 'planner',
-    role: 'Planner / Lead',
-    rolePrompt: 'Decompose goals into a DAG with ownedPaths and acceptance criteria, coordinate teammates, and verify results.',
-  },
-  {
-    id: 'worker',
-    role: 'Worker',
-    rolePrompt: 'Claim ready tasks, respect ownedPaths leases, run verification checks, and report concise summaries.',
-  },
-  {
-    id: 'reviewer',
-    role: 'Reviewer',
-    rolePrompt: 'Independently review completed changes against acceptance criteria, identify regressions, and approve or request fixes via verification gates.',
-  },
+/** Role names and instructions in the language of the interface. A saved team keeps the text it was made with. */
+export type RoleText = (role: TeamRoleId) => { name: string; prompt: string };
+
+/** The names of the built-in roles in every language, and those that teams were saved with before. */
+const ROLE_NAMES: Readonly<Record<string, TeamRoleId>> = {
+  'planner / lead': 'planner', planner: 'planner', lead: 'planner', planning: 'planner', 规划: 'planner',
+  worker: 'worker', implementation: 'worker', 实现: 'worker',
+  reviewer: 'reviewer', review: 'reviewer', 复核: 'reviewer',
+  research: 'researcher', 调研: 'researcher',
+  frontend: 'frontend', 前端: 'frontend',
+  backend: 'backend', 后端: 'backend',
+};
+
+export type TeamComboId = 'review' | 'research' | 'split';
+/** The first member leads. */
+export const TEAM_COMBOS: ReadonlyArray<{ id: TeamComboId; roles: readonly TeamRoleId[] }> = [
+  { id: 'review', roles: ['planner', 'worker', 'reviewer'] },
+  { id: 'research', roles: ['planner', 'researcher', 'researcher'] },
+  { id: 'split', roles: ['planner', 'frontend', 'backend'] },
 ];
 
 let draftMemberSeq = 1;
@@ -67,11 +68,7 @@ export function createDraftMemberId(): string {
 
 /** Infers the matching built-in role preset for a member role label. */
 export function inferRolePresetId(role?: string | null): TeamRolePresetId {
-  const normalized = (role ?? '').trim().toLowerCase();
-  if (normalized === 'planner / lead' || normalized === 'planner' || normalized === 'lead') return 'planner';
-  if (normalized === 'worker') return 'worker';
-  if (normalized === 'reviewer') return 'reviewer';
-  return 'custom';
+  return ROLE_NAMES[(role ?? '').trim().toLowerCase()] ?? 'custom';
 }
 
 export type TeamDraftValidationIssue =
@@ -286,37 +283,48 @@ export function computeCoordinationOverhead(detail: Pick<TeamDetail, 'team' | 'm
   };
 }
 
-/** Builds an initial cross-CLI Lead + Worker member pair strictly from enabled adapter descriptors (no hardcoded CLI IDs). */
-export function buildDefaultTeamMembers(
-  tools: readonly Pick<AdapterDescriptor, 'id' | 'name' | 'launchForm' | 'acp' | 'launch'>[],
-  preferredToolId?: string | null,
-): CreateTeamMemberInput[] {
+type TeamTool = Pick<AdapterDescriptor, 'id' | 'name' | 'launchForm' | 'acp' | 'launch'>;
+
+/**
+ * The CLIs a suggestion takes, the preferred one first. A member in a conversation receives its tasks
+ * and messages; one in a terminal has to fetch them, so terminals are only taken when nothing else is there.
+ */
+export function suggestedTools<T extends TeamTool>(tools: readonly T[], preferredToolId?: string | null): T[] {
   const launchable = tools.filter(isTeamTool);
-  if (!launchable.length) return [];
-  const leadTool = launchable.find((tool) => tool.id === preferredToolId) ?? launchable[0];
-  const workerTool = launchable.find((tool) => tool.id !== leadTool.id) ?? leadTool;
-  return [
-    {
-      name: 'Lead',
-      role: 'Planner / Lead',
-      rolePrompt: 'Decompose goals into a DAG with ownedPaths and acceptance criteria, coordinate teammates, and verify results.',
-      isLead: true,
-      toolId: leadTool.id,
-      launchMode: leadTool.acp?.state === 'supported' ? 'acp' : 'terminal',
-      permissionProfile: leadTool.acp?.state === 'supported' ? 'workspace_safe' : 'manual',
-      sharedDirectory: true,
-    },
-    {
-      name: `${workerTool.name} Worker`,
-      role: 'Worker',
-      rolePrompt: 'Claim ready tasks, respect ownedPaths leases, run verification checks, and report concise summaries.',
-      isLead: false,
-      toolId: workerTool.id,
-      launchMode: workerTool.acp?.state === 'supported' ? 'acp' : 'terminal',
-      permissionProfile: workerTool.acp?.state === 'supported' ? 'workspace_safe' : 'manual',
-      sharedDirectory: false,
-    },
-  ];
+  const conversations = launchable.filter((tool) => tool.acp?.state === 'supported');
+  const pool = conversations.length ? conversations : launchable;
+  return [...pool.filter((tool) => tool.id === preferredToolId), ...pool.filter((tool) => tool.id !== preferredToolId)];
+}
+
+/** How a new member of this CLI starts: the way it can be reached, with the profile that asks. */
+export function memberStart(tool: Pick<AdapterDescriptor, 'acp'> | null | undefined): Required<Pick<CreateTeamMemberInput, 'launchMode' | 'permissionProfile'>> {
+  return tool?.acp?.state === 'supported'
+    ? { launchMode: 'acp', permissionProfile: 'workspace_safe' }
+    : { launchMode: 'terminal', permissionProfile: 'manual' };
+}
+
+/** Fills a combination with different CLIs as far as there are any, from what each of them can do (no CLI ids). */
+export function suggestTeamMembers(combo: TeamComboId, tools: readonly TeamTool[], { preferredToolId, ids, text, worktrees = true }: {
+  preferredToolId?: string | null;
+  ids?: readonly string[];
+  text: RoleText;
+  /** False where no worktree can be made. */
+  worktrees?: boolean;
+}): CreateTeamMemberInput[] {
+  const pool = suggestedTools(tools, preferredToolId);
+  if (!pool.length) return [];
+  const { roles } = TEAM_COMBOS.find((item) => item.id === combo) ?? TEAM_COMBOS[0];
+  return roles.map((role, index) => {
+    const tool = pool[index % pool.length];
+    const { name, prompt } = text(role);
+    const same = roles.filter((item) => item === role).length > 1;
+    const writes = role === 'worker' || role === 'frontend' || role === 'backend';
+    return {
+      id: ids?.[index], name: same ? `${name} ${roles.slice(0, index + 1).filter((item) => item === role).length}` : name,
+      role: name, rolePrompt: prompt, isLead: index === 0, toolId: tool.id, model: '',
+      ...memberStart(tool), sharedDirectory: !writes || !worktrees,
+    };
+  });
 }
 
 export function isTeamTool(tool: Pick<AdapterDescriptor, 'launchForm' | 'launch'>): boolean {

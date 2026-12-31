@@ -5,7 +5,7 @@ import { Button, IconButton } from '../../../components/ui';
 import { DENSITY_METRICS, useInterfaceDensity } from '../../../lib/interfaceDensity';
 import type { TaskStatus, TeamGraph, TeamMemberRecord } from '../../../types/team';
 import { layoutGraph, type GraphMetrics } from './graphLayout';
-import { foldEdges, foldFinished, moveFrom, readingOrder, relatedTasks, type MoveKey, type TaskFold } from './graphModel';
+import { foldEdges, foldFinished, moveFrom, readingOrder, relatedTasks, type GraphPlace, type MoveKey, type TaskFold } from './graphModel';
 import styles from './TeamTaskGraph.module.css';
 
 const NODE_WIDTH = 208;
@@ -28,6 +28,8 @@ type Props = {
   members: readonly Pick<TeamMemberRecord, 'id' | 'name'>[];
   selectedId: string | null;
   onSelect: (id: string | null, source: GraphSelectSource) => void;
+  /** Holds what was unfolded, zoomed and scrolled while the graph is not on screen. It is written to. */
+  kept?: { place: GraphPlace | null };
   ref?: Ref<TeamTaskGraphHandle>;
 };
 
@@ -85,13 +87,13 @@ const GraphNode = memo(function GraphNode({ id, x, y, height, title, owner, stat
  * The tasks of a team and what waits for what, from left to right. It draws the data it is given and
  * reports a choice; reading the graph and showing the detail belong to the page around it.
  */
-export function TeamTaskGraph({ graph, members, selectedId, onSelect, ref }: Props) {
+export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref }: Props) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
   const { density } = useInterfaceDensity();
   const height = DENSITY_METRICS[density].rowTwoLine;
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
-  const [zoom, setZoom] = useState<'start' | 'fit' | number>('start');
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => kept?.place?.opened ?? new Set());
+  const [zoom, setZoom] = useState<GraphPlace['zoom']>(() => kept?.place?.zoom ?? 'start');
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [activeId, setActiveId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -99,6 +101,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, ref }: Pro
   const viewport = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const scroll = useRef({ left: 0, top: 0 });
+  const toRestore = useRef(kept?.place ?? null);
   const zoomAt = useRef<{ x: number; y: number } | null>(null);
   const focused = useRef<string | null>(null);
   const focusNext = useRef<readonly string[] | null>(null);
@@ -182,11 +185,16 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, ref }: Pro
   const offsetY = Math.max(0, (size.height - layout.height * scale) / 2);
   const tabId = activeId && places.has(activeId) ? activeId : selectedId && places.has(selectedId) ? selectedId : order[0]?.id;
 
+  const scrolled = ({ scrollLeft: left, scrollTop: top }: HTMLElement) => {
+    scroll.current = { left, top };
+    if (kept?.place && !toRestore.current) Object.assign(kept.place, scroll.current);
+  };
+
   const scrollTo = (left: number, top: number, smooth = false) => {
     const node = viewport.current;
     if (!node) return;
     node.scrollTo({ left, top, behavior: smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
-    scroll.current = { left: node.scrollLeft, top: node.scrollTop };
+    scrolled(node);
   };
 
   const reveal = (id: string, smooth: boolean) => {
@@ -234,13 +242,36 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, ref }: Pro
     if (point) {
       scrollTo((left + point.x - last.offsetX) / last.scale * scale + offsetX - point.x, (top + point.y - last.offsetY) / last.scale * scale + offsetY - point.y);
     } else if (last.places !== places || last.scale !== scale) {
-      const id = [focused.current, selectedId, activeId].find((item) => item && last.places.has(item) && places.has(item));
+      // Of these the one in sight, or else the task nearest to the middle: what is out of sight may move.
+      const middle = { x: (left + size.width / 2 - last.offsetX) / last.scale, y: (top + size.height / 2 - last.offsetY) / last.scale };
+      const distance = (item: string) => {
+        const was = last.places.get(item)!;
+        return { x: Math.abs(was.x + NODE_WIDTH / 2 - middle.x), y: Math.abs(was.y + height / 2 - middle.y) };
+      };
+      const stays = (item: string | null): item is string => !!item && last.places.has(item) && places.has(item);
+      let id: string | undefined = [focused.current, selectedId, activeId].filter(stays).find((item) => {
+        const { x, y } = distance(item);
+        return x <= size.width / 2 / last.scale + NODE_WIDTH / 2 && y <= size.height / 2 / last.scale + height / 2;
+      });
+      if (!id) {
+        let nearest = Infinity;
+        for (const item of last.places.keys()) {
+          if (!stays(item)) continue;
+          const { x, y } = distance(item);
+          if (x + y < nearest) [nearest, id] = [x + y, item];
+        }
+      }
       if (id) {
         const [was, is] = [last.places.get(id)!, places.get(id)!];
         scrollTo(is.x * scale + offsetX - (was.x * last.scale + last.offsetX - left), is.y * scale + offsetY - (was.y * last.scale + last.offsetY - top));
       }
     }
   }, [places, scale, offsetX, offsetY]);
+
+  useEffect(() => { if (kept) kept.place = { opened, zoom, ...scroll.current }; }, [kept, opened, zoom]);
+  useLayoutEffect(() => {
+    if (size.width && toRestore.current) scrollTo(toRestore.current.left, toRestore.current.top);
+  }, [size.width]);
 
   // The focus follows its task into a fold and out of it, instead of being lost with the button.
   useLayoutEffect(() => {
@@ -258,7 +289,10 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, ref }: Pro
   }, [view]);
 
   useEffect(() => {
-    if (selectedId && size.width) reveal(selectedId, true);
+    if (!size.width) return;
+    const restored = toRestore.current;
+    toRestore.current = null;
+    if (selectedId && !restored) reveal(selectedId, true);
   }, [selectedId, size.width, size.height]);
 
   const zoomTo = (next: number, at?: { x: number; y: number }) => {
@@ -366,7 +400,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, ref }: Pro
         ref={viewport}
         className={styles.viewport}
         data-dragging={dragging || undefined}
-        onScroll={(event) => { scroll.current = { left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop }; }}
+        onScroll={(event) => scrolled(event.currentTarget)}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerEnd}

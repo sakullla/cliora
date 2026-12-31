@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type UIEvent } from 'react';
 import { agentTeam, nativeAvailable } from '../../../lib/native';
-import type { TeamActivityCursor, TeamActivityItem, TeamBoard, TeamBoardQuery, TeamOverview, TeamTaskView, TeamUpdate } from '../../../types/team';
+import type { TeamActivityCursor, TeamActivityItem, TeamBoard, TeamBoardQuery, TeamGraph, TeamOverview, TeamTaskView, TeamUpdate } from '../../../types/team';
 import { mergeTeamUsage, mergeTokenUsage } from '../teamModel';
 import { useTeamEvents, useTeamRead } from '../useTeamData';
 import { activityKey, readOverviewPages, type TeamViewMemory } from './workspaceModel';
@@ -9,6 +9,8 @@ type Reads = {
   taskPages: number;
   taskId: string | null;
   list: { kind: string; query: TeamBoardQuery } | null;
+  /** The graph is on screen. */
+  graph: boolean;
   /** Null while the feed is not on screen. */
   feed: { memberId: string | null; pages: number } | null;
 };
@@ -20,7 +22,7 @@ type Feed = { memberId: string | null; items: TeamActivityItem[]; more: boolean 
  * arrive after the read and before the listener. The page is keyed by team, so one instance never
  * sees two of them.
  */
-export function useTeamWorkspace(teamId: string, { taskPages, taskId, list, feed }: Reads) {
+export function useTeamWorkspace(teamId: string, { taskPages, taskId, list, graph: graphShown, feed }: Reads) {
   const [overview, setOverview] = useState<TeamOverview | null>(null);
   const [listed, setListed] = useState<{ kind: string; board: TeamBoard } | null>(null);
   const [task, setTask] = useState<TeamTaskView | null>(null);
@@ -48,6 +50,12 @@ export function useTeamWorkspace(teamId: string, { taskPages, taskId, list, feed
   const readTask = useMemo(() => (taskId ? () => agentTeam.getTask(teamId, taskId) : null), [teamId, taskId]);
   const taskRead = useTeamRead(eventsReady ? readTask : null, setTask);
 
+  const [graph, setGraph] = useState<TeamGraph | null>(null);
+  const readGraph = useMemo(() => (graphShown ? () => agentTeam.getGraph(teamId) : null), [teamId, graphShown]);
+  // Most updates change nothing here. The same graph is then not laid out and drawn again.
+  const acceptGraph = useCallback((next: TeamGraph) => setGraph((old) => (old && JSON.stringify(old) === JSON.stringify(next) ? old : next)), []);
+  const graphRead = useTeamRead(eventsReady ? readGraph : null, acceptGraph);
+
   const feedShown = !!feed;
   const feedMember = feed?.memberId ?? null;
   const feedPages = feed?.pages ?? 0;
@@ -64,7 +72,7 @@ export function useTeamWorkspace(teamId: string, { taskPages, taskId, list, feed
   } : null), [teamId, feedShown, feedMember, feedPages]);
   const feedRead = useTeamRead(eventsReady ? readFeed : null, setActivity);
 
-  const refreshers = [overviewRead.refresh, listRead.refresh, taskRead.refresh, feedRead.refresh];
+  const refreshers = [overviewRead.refresh, listRead.refresh, taskRead.refresh, graphRead.refresh, feedRead.refresh];
   // Each of them is stable.
   const refresh = useCallback(() => refreshers.forEach((run) => run()), refreshers);
 
@@ -93,10 +101,12 @@ export function useTeamWorkspace(teamId: string, { taskPages, taskId, list, feed
     board: list && listed?.kind === list.kind ? listed.board : null,
     task: taskId && task?.task.id === taskId ? task : null,
     activity: feedShown && activity?.memberId === feedMember ? activity : null,
+    graph: graphShown ? graph : null,
     loading: overviewRead.loading || (nativeAvailable && !eventsReady),
     listLoading: listRead.loading,
     feedLoading: feedRead.loading,
     failure: overviewRead.failure ?? listRead.failure,
+    graphFailure: graphRead.failure,
     taskFailure: taskRead.failure,
     feedFailure: feedRead.failure,
     refresh,

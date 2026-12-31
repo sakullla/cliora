@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
 import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot } from './acpMock';
-import { installDesktopFeatureStubs } from './fixtures';
+import { installDesktopFeatureStubs, openOptional } from './fixtures';
 import { installPlatformFixture, installWorkbenchMock, readScroll } from './workbenchMock';
 import type { TeamDetail, TeamStatus } from '../../src/types/team';
 
@@ -372,19 +372,25 @@ test('the form of a new team keeps its draft while a session is looked at', asyn
   await installAcpMock(page, { conversations: [talk('a1', '甲')] });
   await installDesktopFeatureStubs(page, { agentTeamsEnabled: true });
   await openWorkbench(page);
-  await openPaneMenuItem(page, '创建自主 Agent Team');
+  await openPaneMenuItem(page, '新建团队');
   const form = page.locator('[data-stage-page="team-new"]');
+  await openOptional(form);
   const name = form.locator('[data-team-name-input]');
   await name.fill('Draft team');
   await name.press('Escape');
   await expect(form).toBeVisible();
   await form.locator('[data-stage-back]').click();
   await expect(form).toBeHidden();
-  await openPaneMenuItem(page, '创建自主 Agent Team');
+  await openPaneMenuItem(page, '新建团队');
   await expect(name).toHaveValue('Draft team');
-  await form.getByRole('button', { name: '取消' }).click();
-  await expect(form).toHaveCount(0);
-  await openPaneMenuItem(page, '创建自主 Agent Team');
+  // Only clearing it, after a question, gives the draft up.
+  const confirm = page.locator('.confirmation-dialog');
+  await form.locator('[data-team-draft-clear]').click();
+  await confirm.getByRole('button', { name: '取消' }).click();
+  await expect(name).toHaveValue('Draft team');
+  await form.locator('[data-team-draft-clear]').click();
+  await confirm.getByRole('button', { name: '清空' }).click();
+  await openOptional(form);
   await expect(name).toHaveValue('');
 });
 

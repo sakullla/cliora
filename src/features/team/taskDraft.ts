@@ -1,4 +1,5 @@
 import type { CreateTeamMemberInput, CreateTeamTaskInput, TeamTaskRecord, VerificationGate } from '../../types/team';
+import { inferRolePresetId } from './teamModel.ts';
 
 export type EditableTask = {
   clientKey: string;
@@ -79,7 +80,7 @@ export function formatCommand(gate: Extract<VerificationGate, { kind: 'command' 
 export function chooseReviewer(members: readonly CreateTeamMemberInput[], assigned: string, current = '') {
   const options = members.filter((m) => m.id && m.id !== assigned);
   return (options.find((m) => m.id === current)
-    ?? options.find((m) => m.role?.trim().toLowerCase() === 'reviewer')
+    ?? options.find((m) => inferRolePresetId(m.role) === 'reviewer')
     ?? options.find((m) => m.isLead) ?? options[0])?.id ?? '';
 }
 

@@ -2,7 +2,8 @@ import type { TeamViewState } from './workspaceModel';
 
 /** Someone a message can name. The whole team is one too, under its name in every language. */
 export type MentionTarget = { id: string; name: string };
-type Mention = { text: string; ids: string[] };
+/** `unsure`: a member has this name, but it could also be the start of a file or package name. */
+type Mention = { text: string; ids: string[]; unsure?: boolean };
 type Mail = TeamViewState['mail'];
 
 // A letter of a script that puts spaces between words. After any other one, as in “@后端看一下”, a name can end anywhere.
@@ -16,6 +17,27 @@ const WORD = /^[\p{L}\p{M}\p{N}_-]+/u;
 /** `@scope/package` and `@file.ext` name nobody. */
 function plainText(name: string, after: string) {
   return /^\.[\p{L}\p{N}]/u.test(after) || (SPACED_END.test(name) && /^[/\\](?![@＠\s]|$)/.test(after));
+}
+
+const FILE_END = /\.(?:[cm]?[jt]sx?|json|md|css|scss|less|html?|ya?ml|toml|xml|svg|png|txt|lock|vue|svelte|rs|py|java|kt|swift|rb|php|sql|com|cn|org|net|io|dev)$/i;
+/** A quote as in an import, or a command that installs packages. */
+const PACKAGE_BEFORE = /(?:["']|\b(?:npm|pnpm|yarn|npx|bun)(?:\s+(?:i|install|add|exec|dlx|x|remove|uninstall|update|-\S+|@\S+\/\S+))*\s+)$/;
+
+/**
+ * The same for the exact name of a member, where a wrong guess would send the message to everyone.
+ * Only what is clearly a file or a package names nobody; words of a sentence name the member, and
+ * whatever could be either is asked about.
+ */
+function afterMember(typed: string, name: string, after: string, before: string): 'name' | 'plain' | 'unsure' {
+  if (!plainText(typed, after)) return 'name';
+  const [word] = /^[./\\][\p{L}\p{M}\p{N}_./\\~-]*/u.exec(after)!;
+  const path = word.replace(/[.]+$/, '');
+  // “@Worker.请看” goes on in a script without spaces: a sentence.
+  if (path.length > 1 && !SPACED_START.test(path.slice(1))) return 'name';
+  if (FILE_END.test(path) || /^[/\\].*[/\\]/.test(path) || (path[0] === '/' && PACKAGE_BEFORE.test(before))) return 'plain';
+  // Packages are lower case. A member called just that could be meant all the same.
+  if (typed !== name && typed === typed.toLowerCase() && /^\/[a-z0-9~][a-z0-9._~-]*$/.test(path)) return 'plain';
+  return 'unsure';
 }
 
 function startsAt(text: string, at: number) {
@@ -36,8 +58,11 @@ export function findMentions(text: string, targets: readonly MentionTarget[]): M
       const name = raw.trim();
       const after = rest.slice(name.length);
       if (!name || name.length < mention.text.length || rest.slice(0, name.length).toLowerCase() !== name.toLowerCase()) continue;
-      if (SPACED_START.test(after) || (SPACED_END.test(name) && after.startsWith('-')) || plainText(name, after)) continue;
+      if (SPACED_START.test(after) || (SPACED_END.test(name) && after.startsWith('-'))) continue;
+      const reading = afterMember(rest.slice(0, name.length), name, after, text.slice(0, at));
+      if (reading === 'plain') continue;
       if (name.length > mention.text.length) mention = { text: name, ids: [] };
+      if (reading === 'unsure') mention.unsure = true;
       if (!mention.ids.includes(id)) mention.ids.push(id);
     }
     if (!mention.ids.length) {
@@ -53,14 +78,14 @@ export function findMentions(text: string, targets: readonly MentionTarget[]): M
   return found;
 }
 
-const mentionKeys = (found: readonly Mention[]) => [...new Set(found.map(({ text, ids }) => ids.join() || '?' + text.toLowerCase()))];
+const mentionKeys = (found: readonly Mention[]) => [...new Set(found.map(({ text, ids, unsure }) => ids.join() + (unsure ? '~' : '') || '?' + text.toLowerCase()))];
 
 export type MailRecipient = {
   /** Null: the text does not say it clearly, and the user has to. */
   to: string | null;
   /** The names in the text that a choice of the user was made for. */
   key: string;
-  issue: { kind: 'unknown' | 'many' | 'same'; name: string; choices: string[] } | null;
+  issue: { kind: 'unknown' | 'many' | 'same' | 'unsure'; name: string; choices: string[] } | null;
 };
 
 /**
@@ -77,11 +102,13 @@ export function mailRecipient(mail: Pick<Mail, 'to' | 'body' | 'mention'>, targe
   if (mail.mention?.key === key && known(mail.mention.to)) return { to: mail.mention.to, key, issue: null };
   const named = [...new Set(found.flatMap(({ ids }) => ids))];
   const unknown = found.find(({ ids }) => !ids.length);
-  if (!unknown && named.length === 1) return { to: named[0], key, issue: null };
+  // Once named clearly, the same name beside a file name is no question any more.
+  const clear = found.some(({ ids, unsure }) => ids.length === 1 && !unsure);
+  if (!unknown && named.length === 1 && clear) return { to: named[0], key, issue: null };
   return {
     to: null, key,
     issue: {
-      kind: unknown ? 'unknown' : keys.length > 1 ? 'many' : 'same', name: (unknown ?? found[0]).text,
+      kind: unknown ? 'unknown' : named.length === 1 ? 'unsure' : keys.length > 1 ? 'many' : 'same', name: (unknown ?? found[0]).text,
       choices: [...new Set([...named, base, everyone])],
     },
   };

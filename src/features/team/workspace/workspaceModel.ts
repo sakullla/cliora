@@ -1,6 +1,7 @@
 import type {
   MailboxKind, TaskReference, TaskStatus, TeamActivityItem, TeamBoardQuery, TeamOverview, TeamRecord, TeamTaskRow,
 } from '../../../types/team';
+import type { GraphPlace } from '../graph/graphModel';
 import type { TaskEditorState } from '../TeamTaskEditor';
 
 export type TeamPanel = 'activity' | 'members' | 'usage';
@@ -53,7 +54,21 @@ export type TeamAction = {
  * page that is in front then has to hear of it: change `state` and `action` through `changeTeamView`.
  * `scroll` changes with every wheel turn and is not announced.
  */
-export type TeamViewMemory = { state: TeamViewState; action: TeamAction; scroll: Record<string, number>; listeners: Set<() => void> };
+export type TeamViewMemory = { state: TeamViewState; action: TeamAction; scroll: Record<string, number>; graph: { place: GraphPlace | null }; listeners: Set<() => void> };
+
+export type TaskLayout = 'list' | 'graph';
+const LAYOUT_KEY = 'cliora:team-task-layout';
+let taskLayout: TaskLayout | null = null;
+
+/** List or graph: one choice for every team, also after a restart. */
+export function readTaskLayout(): TaskLayout {
+  try { taskLayout ??= localStorage.getItem(LAYOUT_KEY) === 'graph' ? 'graph' : 'list'; } catch { /* Then it holds for this window. */ }
+  return taskLayout ?? 'list';
+}
+export function rememberTaskLayout(layout: TaskLayout) {
+  taskLayout = layout;
+  try { localStorage.setItem(LAYOUT_KEY, layout); } catch { /* As above. */ }
+}
 
 export function changeTeamView(memory: TeamViewMemory, state: Partial<TeamViewState>, action?: Partial<TeamAction>) {
   memory.state = { ...memory.state, ...state };
@@ -83,6 +98,7 @@ export function newTeamViewMemory(): TeamViewMemory {
     },
     action: { busy: '', error: '', failed: '', settled: 0 },
     scroll: {},
+    graph: { place: null },
     listeners: new Set(),
   };
 }

@@ -44,6 +44,8 @@ export interface HomePageProps {
   onOpenSessionRecord: (session: HistorySession) => void;
   onOpenRecords: () => void;
   onOpenLauncherPrefill: LauncherProps['onOpenLauncherPrefill'];
+  /** Absent while teams are off. */
+  onCreateTeam?: ComponentProps<typeof HomeComposer>['onCreateTeam'];
   onWorkbenchSession: LauncherProps['onWorkbenchSession'];
   onWorkbenchFailure: LauncherProps['onWorkbenchFailure'];
 }
@@ -59,7 +61,7 @@ export function HomePage({
   title, tools, previewTools, remoteTargetId, remoteIdentity, remoteSshEnabled,
   projectQuery, onProjectQueryChange, incomingManifest, onManifestConsumed, repair, spotlight, onboarding,
   onNewSession, onManageTools, onOpenTool, onResumeSession, onOpenSessionRecord, onOpenRecords,
-  onOpenLauncherPrefill, onWorkbenchSession, onWorkbenchFailure,
+  onOpenLauncherPrefill, onCreateTeam, onWorkbenchSession, onWorkbenchFailure,
 }: HomePageProps) {
   const { t } = useTranslation();
   const launchPreferences = useLaunchSettings();
@@ -102,7 +104,7 @@ export function HomePage({
         {canStart && <HomeComposer key={remoteIdentity} ref={composer} onPlaceChange={setTaskPlace} tools={tools} targets={targets} settings={launchPreferences.settings}
           remoteTargetId={remoteTargetId} remoteIdentity={remoteIdentity}
           installs={installs.host === remoteIdentity ? installs.tools : {}}
-          onInstall={(toolId) => onOpenTool(toolId, { resource: 'config' })} onLaunch={(request) => onOpenLauncherPrefill?.(request)} />}
+          onInstall={(toolId) => onOpenTool(toolId, { resource: 'config' })} onLaunch={(request) => onOpenLauncherPrefill?.(request)} onCreateTeam={onCreateTeam} />}
       </div>
       {nativeAvailable && <RecentSessions key={remoteIdentity} settings={launchPreferences.settings}
         tools={tools} active remoteTargetId={remoteTargetId} onResume={onResumeSession} onOpenSession={onOpenSessionRecord} onOpenLive={onWorkbenchSession} onOpenRecords={onOpenRecords}

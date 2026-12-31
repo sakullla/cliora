@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui';
 import type { TeamLimits, TeamOverview, TeamMemberRecord, TeamRecord } from '../../types/team';
-import { limitDraft, parseLimits, TeamLimitFields } from './TeamLimitFields';
+import { limitDraft, parseLimits } from './limitDraft';
+import { TeamLimitFields } from './TeamLimitFields';
 import {
   computeCoordinationOverhead, formatPromptBytes, formatReportedUsd, invalidTeamLimit, wakeLimitReached,
 } from './teamModel';

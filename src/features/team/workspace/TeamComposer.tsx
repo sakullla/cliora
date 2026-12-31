@@ -29,6 +29,7 @@ export function TeamComposer({ teamId, members, hasTasks, mail, busy, sending, e
   const { t, i18n } = useTranslation();
   const listId = useId();
   const input = useRef<HTMLTextAreaElement>(null);
+  /** Where the last typed character ended. Null once the caret was moved: only typing opens the list. */
   const [caret, setCaret] = useState<number | null>(null);
   const [composing, setComposing] = useState(false);
   /** The @ whose list was closed, for as long as this text stands there: after a choice, the whole name. */
@@ -60,7 +61,7 @@ export function TeamComposer({ teamId, members, hasTasks, mail, busy, sending, e
   const open = choices.length > 0;
   const current = Math.min(active, choices.length - 1);
   useEffect(() => { setActive(0); }, [mention?.start, mention?.query]);
-  useEffect(() => { if (mention === null && !composing) setDismissed(null); }, [mention === null, composing]);
+  useEffect(() => { if (dismissed && !mail.body.startsWith(dismissed.text, dismissed.start)) setDismissed(null); }, [mail.body, dismissed]);
   useEffect(() => {
     if (open) document.getElementById(`${listId}-${current}`)?.scrollIntoView({ block: 'nearest' });
   }, [open, current, listId]);
@@ -74,7 +75,7 @@ export function TeamComposer({ teamId, members, hasTasks, mail, busy, sending, e
     if (!mention || caret === null) return;
     const next = insertMention(mail.body, caret, mention.start, choices[index], targets);
     if (next.body !== mail.body) nextCaret.current = next.caret;
-    setCaret(next.caret);
+    setCaret(null);
     setDismissed({ start: mention.start, text: '@' + choices[index].name.trim() });
     setAsking(false);
     onChange({ body: next.body, mention: next.mention });
@@ -130,7 +131,7 @@ export function TeamComposer({ teamId, members, hasTasks, mail, busy, sending, e
       aria-autocomplete="list" aria-haspopup="listbox" aria-controls={open ? listId : undefined} aria-activedescendant={open ? `${listId}-${current}` : undefined}
       value={mail.body}
       onChange={(event) => { setCaret(event.currentTarget.selectionStart); setAsking(false); onChange({ body: event.currentTarget.value }); }}
-      onSelect={(event) => { const { selectionStart, selectionEnd } = event.currentTarget; setCaret(selectionStart === selectionEnd ? selectionStart : null); }}
+      onSelect={(event) => { const { selectionStart, selectionEnd } = event.currentTarget; if (selectionStart !== caret || selectionEnd !== caret) setCaret(null); }}
       onBlur={() => { setCaret(null); setComposing(false); }}
       onCompositionStart={() => setComposing(true)}
       onCompositionEnd={(event) => { setComposing(false); setCaret(event.currentTarget.selectionStart); }}

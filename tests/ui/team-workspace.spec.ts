@@ -522,3 +522,176 @@ for (const kind of ['new', 'existing'] as const) test(`the save of ${kind === 'n
   await expect(page.locator('[data-team-group="next"] [data-team-task]').filter({ hasText: 'Saved once' })).toHaveCount(1);
   expect(await wire.writes()).toHaveLength(2);
 });
+
+test('the list of members opens while typing only, and a name before a dot is asked about', async ({ page }) => {
+  await open(page, team([], [null, null, null]));
+  await rail(page).locator('[data-rail-team]').click();
+  const wire = await holdWrites(page, 'team_send_message');
+  const list = side(page).locator('[data-team-mentions]');
+  await words(page).pressSequentially('第一行');
+  await words(page).press('Shift+Enter');
+  await words(page).pressSequentially('@后');
+  await expect(list).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(words(page)).toHaveValue('第一行\n@后端 ');
+  const caret = () => words(page).evaluate((node) => (node as HTMLTextAreaElement).selectionStart);
+  // Out of the name and into it again: the arrows still move the caret, and Enter breaks the line.
+  await page.keyboard.press('Home');
+  for (const key of ['ArrowRight', 'ArrowRight']) await page.keyboard.press(key);
+  await expect(list).toHaveCount(0);
+  expect(await caret()).toBe(6);
+  await page.keyboard.press('ArrowUp');
+  expect(await caret()).toBeLessThan(4);
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toHaveCount(0);
+  await page.keyboard.press('Shift+Enter');
+  expect((await words(page).inputValue()).split('\n')).toHaveLength(3);
+  await words(page).fill('');
+  await words(page).pressSequentially('@后');
+  await expect(list).toBeVisible();
+
+  await words(page).fill('@后端.Please check');
+  await sendButton(page).click();
+  await expect(side(page).locator('[data-team-mail-who="unsure"]')).toContainText('「@后端」可能是成员，也可能是文件或包名');
+  expect(await wire.writes()).toEqual([]);
+  await side(page).getByRole('button', { name: '发给「后端」' }).click();
+  await expect(words(page)).toHaveValue('');
+  await words(page).fill('@后端.请看一下');
+  await sendButton(page).click();
+  await expect.poll(async () => (await wire.writes() as Sent[]).map((item) => item.toMemberId)).toEqual(['m1', 'm1']);
+});
+
+const graphNode = (page: Page, id: string) => page.locator(`[data-graph-node="${id}"]`);
+const reads = (page: Page, command: string) => page.evaluate((name) => (window as unknown as StubWindow).__featureStubState.teamCalls.filter((item) => item === name).length, command);
+const chain = () => [
+  task('a', 'completed'), task('b', 'in_progress', { dependsOn: ['a'], claimedByMemberId: 'm1', startedAt: 5, goal: 'Goal of b' }),
+  task('c', 'failed', { dependsOn: ['a'], assignedMemberId: 'm0' }), task('d', 'blocked', { dependsOn: ['b', 'c'] }),
+];
+
+test('the graph is read only while it is shown, opens the same details, and is remembered', async ({ page }) => {
+  await open(page, team(chain(), ['s-lead', null]), [talk('solo', '单独的会话'), talk('s-lead', '规划会话')]);
+  await rail(page).locator('[data-rail-team]').click();
+  await expect(group(page, 'running')).toBeVisible();
+  expect(await reads(page, 'team_get_graph')).toBe(0);
+  await page.getByRole('radio', { name: '关系图' }).click();
+  await expect(page.locator('[data-graph-node]')).toHaveCount(4);
+  // What needs the user stays above it.
+  await expect(group(page, 'attention').locator('[data-team-task="c"]')).toBeVisible();
+  await expect(page.locator('[data-team-search], [data-team-group="running"]')).toHaveCount(0);
+  await graphNode(page, 'b').click();
+  await expect(side(page).locator('[data-team-task-detail="b"]')).toContainText('Goal of b');
+  await expect(graphNode(page, 'd')).toHaveAttribute('data-relation', 'after');
+
+  // With the keyboard: into the details, along a link in them, and back to the task that is open.
+  await graphNode(page, 'b').focus();
+  await page.keyboard.press('Escape');
+  await expect(side(page).locator('[data-team-task-detail]')).toHaveCount(0);
+  await page.keyboard.press('ArrowRight');
+  await expect(graphNode(page, 'd')).toBeFocused();
+  await page.keyboard.press('Enter');
+  const back = side(page).locator('[data-team-side-back]');
+  await expect(back).toBeFocused();
+  await expect(side(page).locator('[data-team-task-detail="d"]')).toBeVisible();
+  await back.press('Enter');
+  await expect(graphNode(page, 'd')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await side(page).locator('[data-team-dep="c"]').press('Enter');
+  await expect(side(page).locator('[data-team-task-detail="c"]')).toBeVisible();
+  await expect(back).toBeFocused();
+  await back.press('Enter');
+  await expect(graphNode(page, 'c')).toBeFocused();
+
+  // Kept over a look at a session; the list does not read the graph.
+  await rail(page).locator('[data-session-id="s-lead"]').click();
+  await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
+  await expect(graphNode(page, 'b')).toBeVisible();
+  await page.getByRole('radio', { name: '列表' }).click();
+  await expect(group(page, 'running')).toBeVisible();
+  const before = await reads(page, 'team_get_graph');
+  await page.evaluate(() => (window as unknown as StubWindow).__emitFeatureEvent('cliora:team-updated', { teamId: 'T' }));
+  const overviews = await reads(page, 'team_get_overview');
+  await expect.poll(() => reads(page, 'team_get_overview')).toBeGreaterThan(overviews - 1);
+  expect(await reads(page, 'team_get_graph')).toBe(before);
+});
+
+const many = (count: number) => Array.from({ length: count }, (_, n) => task('t' + String(n).padStart(3, '0'), n % 5 ? 'pending' : 'in_progress', {
+  createdAt: n, claimedByMemberId: n % 5 ? null : 'm1', dependsOn: [1 + (n * 7) % 11, 3 + (n * 13) % 17].filter((step, at, all) => n % 9 && n >= step && all.indexOf(step) === at).map((step) => 't' + String(n - step).padStart(3, '0')),
+}));
+
+test('an update redraws the graph in place, and it opens again where it was left', async ({ page }) => {
+  await open(page, team(many(80), ['s-lead', null]), [talk('solo', '单独的会话'), talk('s-lead', '规划会话')]);
+  await rail(page).locator('[data-rail-team]').click();
+  await page.getByRole('radio', { name: '关系图' }).click();
+  const view = page.locator('[data-team-graph] > div').last();
+  await page.getByRole('button', { name: '放大' }).click();
+  await view.evaluate((node) => node.scrollTo(500, 260));
+  const middle = () => view.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
+    const near = [...node.querySelectorAll('[data-graph-node]')].map((item) => ({ id: item.getAttribute('data-graph-node')!, box: item.getBoundingClientRect() }))
+      .sort((a, b) => Math.abs(a.box.x + a.box.width / 2 - x) + Math.abs(a.box.y + a.box.height / 2 - y) - Math.abs(b.box.x + b.box.width / 2 - x) - Math.abs(b.box.y + b.box.height / 2 - y))[0];
+    return near.id;
+  });
+  const id = await middle();
+  const place = async () => { const box = (await graphNode(page, id).boundingBox())!; return [Math.round(box.x), Math.round(box.y)]; };
+  const old = await place();
+  // A new first step and a new state: nothing was chosen, and what is looked at does not move.
+  await page.evaluate(() => {
+    const win = window as unknown as StubWindow;
+    const { tasks } = win.__featureStubState.teams.get('T')!;
+    for (const [n, item] of tasks.entries()) if (!item.dependsOn.length && n < 40) item.dependsOn = ['new'];
+    tasks.push({ ...tasks[0], id: 'new', title: 'New first step', status: 'ready', dependsOn: [] });
+    tasks[5].status = 'verifying';
+    win.__emitFeatureEvent('cliora:team-updated', { teamId: 'T' });
+  });
+  await expect(graphNode(page, 'new')).toHaveCount(1);
+  await expect(graphNode(page, 't005')).toContainText('验证中');
+  const now = await place();
+  expect(Math.abs(now[0] - old[0]) + Math.abs(now[1] - old[1])).toBeLessThanOrEqual(2);
+
+  await rail(page).locator('[data-session-id="s-lead"]').click();
+  await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
+  await expect(graphNode(page, id)).toBeVisible();
+  await expect.poll(place).toEqual(now);
+});
+
+test('at 720px the details lie over the graph and give the focus back to the task', async ({ page }) => {
+  await open(page, team(chain()), undefined, { width: 720, height: 760 });
+  await openPaneMenuItem(page, '团队工作区');
+  await page.getByRole('radio', { name: '关系图' }).click();
+  await graphNode(page, 'd').focus();
+  await page.keyboard.press('Enter');
+  const panel = page.locator('[data-side-panel]');
+  await expect(panel.locator('[data-team-task-detail="d"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(graphNode(page, 'd')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await panel.locator('[data-team-dep="b"]').click();
+  await expect(panel.locator('[data-team-task-detail="b"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(graphNode(page, 'b')).toBeFocused();
+});
+
+test('200 tasks are read and drawn within 300 ms of the choice', async ({ page }) => {
+  await open(page, team(many(200)));
+  await rail(page).locator('[data-rail-team]').click();
+  await expect(group(page, 'next')).toBeVisible();
+  const times = await page.evaluate(async () => {
+    const radio = (name: string) => [...document.querySelectorAll<HTMLElement>('[data-team-tasks-panel] [role="radio"]')].find((item) => item.textContent === name)!;
+    const painted = () => new Promise<void>((resolve) => { requestAnimationFrame(() => { setTimeout(resolve); }); });
+    const list: number[] = [];
+    for (let round = 0; round < 5; round++) {
+      const start = performance.now();
+      radio('关系图').click();
+      while (document.querySelectorAll('[data-graph-node]').length < 200) await painted();
+      await painted();
+      list.push(Math.round(performance.now() - start));
+      radio('列表').click();
+      await painted();
+    }
+    return list;
+  });
+  console.log(`graph of 200 tasks, from the click over the read to the paint: ${times.join(', ')} ms`);
+  expect(Math.min(...times)).toBeLessThan(300);
+});

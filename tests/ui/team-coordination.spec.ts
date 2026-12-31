@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot, toolItem } from './acpMock';
-import { installDesktopFeatureStubs } from './fixtures';
+import { installDesktopFeatureStubs, openOptional } from './fixtures';
 import type { TeamDetail, TeamTaskRecord } from '../../src/types/team';
 
 type TeamTestWindow = Window & {
@@ -137,7 +137,7 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
           await page.setViewportSize({ width, height });
           // The page measures itself and moves its side over the list or beside it.
           if (view !== 'launch') await expect(page.locator('[data-team-workspace]')).toHaveAttribute('data-split', String(width >= 1360));
-          if (!['list', 'launch'].includes(view) && !await side(page).isVisible()) await page.locator('[data-team-open-panel]').click();
+          if (!['list', 'graph', 'launch'].includes(view) && !await side(page).isVisible()) await page.locator('[data-team-open-panel]').click();
           await prepare?.();
           const errors = await dialog.evaluate(async (root) => {
             await document.fonts.ready;
@@ -155,12 +155,13 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
             for (const el of root.querySelectorAll<HTMLElement>('button, input, textarea, [role="radio"]')) {
               const rect = el.getBoundingClientRect();
               if (!rect.width || !rect.height) continue;
+              if (el.closest('[data-team-graph] > div + div')) continue;
               if (rect.left < box.left - 1 || rect.right > box.right + 1) out.push(el.outerHTML.slice(0, 90));
               // A label that breaks after every character.
               if (el.matches('button') && !el.matches('[data-team-dep]') && rect.width < 24 && rect.height > 48) out.push('vertical ' + el.outerHTML.slice(0, 90));
             }
             // The parts of one line never lie over each other.
-            for (const line of root.querySelectorAll<HTMLElement>('[data-team-task], [data-team-member-card] > div, [data-team-composer] > div, [data-team-composer] label, [data-stage-page] > header, [data-stage-page] > header > div')) {
+            for (const line of root.querySelectorAll<HTMLElement>('[data-team-task], [data-team-member-card] > div, [data-team-composer] > div, [data-team-composer] label, [data-team-member-draft] > div, [data-stage-page] > footer, [data-stage-page] > header, [data-stage-page] > header > div')) {
               const parts = [...line.children].map((el) => el.getBoundingClientRect()).filter((rect) => rect.width && rect.height);
               parts.forEach((a, i) => parts.slice(i + 1).forEach((b) => {
                 if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) out.push('overlap in ' + line.outerHTML.slice(0, 120));
@@ -183,6 +184,10 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
       await page.locator('[data-team-filters]').click();
       await page.locator('[data-team-finished="completed"]').click();
       await scan('list');
+      await page.locator('[data-team-layout="graph"]').click();
+      await expect(page.locator('[data-graph-node]').first()).toBeVisible();
+      await scan('graph');
+      await page.locator('[data-team-layout="list"]').click();
       await panel('activity');
       await side(page).locator('[data-team-mail-options]').click();
       await side(page).locator('[data-team-message-toggle]').first().click();
@@ -212,6 +217,9 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
       await side(page).locator('[data-team-side-back]').click();
       await page.getByRole('button', { name: language === 'en' ? 'Team actions' : '团队操作' }).click();
       await page.locator('[data-team-open-create]').click();
+      await openOptional(page);
+      for (const index of [0, 1]) await page.locator(`[data-team-member-more="${index}"]`).click();
+      await page.locator('[data-team-goal-input]').fill('Rename the button ' + long);
       await page.locator('[data-team-add-task]').click();
       await expect(page.locator('[data-team-task-draft]')).toBeVisible();
       await scan('launch');
@@ -444,8 +452,9 @@ test('usage bursts update the open board without loading any snapshots and limit
 
 test('team creation keeps dependency keys, quoted argv and distinct acceptance lines when tasks change', async ({ page }) => {
   await prepare(page, [], 720);
-  await openPaneMenuItem(page, '创建自主 Agent Team');
+  await openPaneMenuItem(page, '新建团队');
   const form = page.locator('[data-team-launch-dialog]');
+  await openOptional(form);
   await form.locator('[data-team-name-input]').fill('Gate team');
   await form.locator('[data-team-goal-input]').fill('Verify command quoting');
   await form.locator('[data-team-workspace-input]').fill('/workspace/project');
@@ -570,8 +579,9 @@ test('a path conflict names the task that holds the files, and who has to wait',
 
 test('team launch validates scope, bounds parallel starts and keeps successful sessions after one failure', async ({ page }) => {
   await prepare(page, []);
-  await openPaneMenuItem(page, '创建自主 Agent Team');
+  await openPaneMenuItem(page, '新建团队');
   const form = page.locator('[data-team-launch-dialog]');
+  await openOptional(form);
   await form.locator('[data-team-name-input]').fill('Local only');
   await form.locator('[data-team-workspace-input]').clear();
   const submit = page.locator('[data-team-create-submit]');
@@ -613,10 +623,10 @@ test('team launch validates scope, bounds parallel starts and keeps successful s
     return { ...win.__teamStartStats, detail: [...win.__featureStubState.teams.values()][0] };
   });
   expect(setup.peak).toBe(2);
-  expect(new Set(setup.attempted).size).toBe(4);
-  expect(setup.detail.members.find((member) => member.isLead)?.id).toBe(setup.attempted[3]);
+  expect(new Set(setup.attempted).size).toBe(5);
+  expect(setup.detail.members.find((member) => member.isLead)?.id).toBe(setup.attempted[4]);
   expect(setup.detail.team.projectId).toBeNull();
-  expect(setup.detail.members.filter((member) => member.sessionId)).toHaveLength(3);
+  expect(setup.detail.members.filter((member) => member.sessionId)).toHaveLength(4);
   // The list and the page name the same member, and either can try again.
   const failed = page.locator('[data-rail-member][data-failed]');
   await expect(failed).toHaveCount(1);

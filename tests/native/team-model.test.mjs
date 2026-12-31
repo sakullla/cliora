@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { translationResources } from '../../src/i18n/catalog.ts';
 import {
-  buildDefaultTeamMembers,
   computeCoordinationOverhead,
   createDraftMemberId,
   detectTaskCycle,
   filterAndSortTeamTasks,
   taskIssue,
   inferRolePresetId,
+  suggestTeamMembers,
+  TEAM_ROLES,
   isTeamActive,
   splitMultilineList,
   utf8ByteLength,
@@ -118,22 +120,7 @@ test('filterAndSortTeamTasks prioritizes waiting_human > verifying > in_progress
   assert.deepEqual(filtered.map((t) => t.id), ['2']);
 });
 
-test('computeCoordinationOverhead and buildDefaultTeamMembers work without hardcoded CLI IDs', () => {
-  const members = buildDefaultTeamMembers(
-    [
-      { id: 'alpha-cli', name: 'Alpha', launchForm: 'terminal', acp: { state: 'supported' } },
-      { id: 'beta-cli', name: 'Beta', launchForm: 'terminal', acp: { state: 'unsupported' } },
-    ],
-    'alpha-cli',
-  );
-  assert.equal(members.length, 2);
-  assert.equal(members[0].toolId, 'alpha-cli');
-  assert.equal(members[0].isLead, true);
-  assert.equal(members[0].launchMode, 'acp');
-  assert.equal(members[1].toolId, 'beta-cli');
-  assert.equal(members[1].isLead, false);
-  assert.equal(members[1].launchMode, 'terminal');
-
+test('computeCoordinationOverhead and splitMultilineList read totals and lists', () => {
   const summary = computeCoordinationOverhead({
     team: { status: 'active', costBudgetUsd: 2.0, estimatedCostUsd: 2.5 },
     members: [],
@@ -162,6 +149,40 @@ test('computeCoordinationOverhead and buildDefaultTeamMembers work without hardc
   assert.equal(isTeamActive({ status: 'disbanded' }), false);
   assert.deepEqual(splitMultilineList('src/a.ts, src/b.ts\nsrc/c.ts'), ['src/a.ts', 'src/b.ts', 'src/c.ts']);
   assert.equal(utf8ByteLength('你好'), 6);
+});
+
+const text = (language) => (role) => {
+  const words = translationResources[language].translation.sessions;
+  return { name: words[`teamRole_${role}`], prompt: words[`teamRolePrompt_${role}`] };
+};
+const cli = (id, acp, extra = {}) => ({ id, name: id.toUpperCase(), launchForm: 'terminal', acp: { state: acp }, ...extra });
+
+test('a combination is filled by what the CLIs can do, never with more permission than asking', () => {
+  const tools = [cli('t', 'unsupported'), cli('a', 'supported'), cli('desk', 'supported', { launchForm: 'desktop' }), cli('b', 'supported'), cli('c', 'supported'), cli('old', 'supported', { launch: { state: 'unsupported' } })];
+  const suggest = (combo, list, extra) => suggestTeamMembers(combo, list, { text: text('zh'), ...extra });
+  const review = suggest('review', tools, { preferredToolId: 'b', ids: ['1', '2', '3'] });
+  assert.deepEqual(review.map(({ id, name, role, toolId, isLead, sharedDirectory }) => [id, name, role, toolId, isLead, sharedDirectory]), [
+    ['1', '规划', '规划', 'b', true, true], ['2', '实现', '实现', 'a', false, false], ['3', '复核', '复核', 'c', false, true],
+  ]);
+  assert.deepEqual(suggest('research', tools).map(({ name, sharedDirectory }) => [name, sharedDirectory]), [['规划', true], ['调研 1', true], ['调研 2', true]]);
+  assert.deepEqual(suggest('split', tools).map(({ name, sharedDirectory }) => [name, sharedDirectory]), [['规划', true], ['前端', false], ['后端', false]]);
+  // A terminal has to fetch its tasks, so it is only used where no CLI can hold a conversation.
+  assert.deepEqual(suggest('review', [cli('t', 'unsupported'), cli('a', 'supported')], { preferredToolId: 't' }).map((item) => item.toolId), ['a', 'a', 'a']);
+  const terminal = suggest('review', [cli('t', 'unsupported')], { worktrees: false });
+  assert.deepEqual(terminal.map((item) => [item.toolId, item.launchMode, item.permissionProfile, item.sharedDirectory]), Array(3).fill(['t', 'terminal', 'manual', true]));
+  assert.ok(review.every((item) => item.launchMode === 'acp' && item.permissionProfile === 'workspace_safe'));
+  assert.deepEqual(suggest('review', []), []);
+});
+
+test('the roles are named in the language of the interface and recognized in every one', async () => {
+  const { chooseReviewer } = await import('../../src/features/team/taskDraft.ts');
+  for (const language of ['zh', 'en']) for (const role of TEAM_ROLES) {
+    const { name, prompt } = text(language)(role);
+    assert.equal(inferRolePresetId(name), role);
+    assert.ok(prompt.length > 20 && utf8ByteLength(prompt) <= 4096 && utf8ByteLength(name) <= 64);
+  }
+  const members = suggestTeamMembers('review', [cli('a', 'supported')], { ids: ['p', 'w', 'r'], text: text('zh') });
+  assert.equal(chooseReviewer(members, 'w'), 'r');
 });
 
 test('createDraftMemberId, inferRolePresetId, and Reviewer verification gate validation work accurately', () => {

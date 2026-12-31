@@ -12,6 +12,7 @@ import { useLaunchSettings } from '../home/useLaunchSettings';
 import { acp, agentTeam, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT, workbenchMeta } from '../../lib/native';
 import type { TeamDetail, TeamListItem, TeamMemberRecord, TeamRecord } from '../../types/team';
 import type { WorkbenchEdit, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../../types/workbenchMeta';
+import { newLaunchMemory, seedLaunch, type TeamSeed } from '../team/launch/launchDraft';
 import { TeamLaunchDialog } from '../team/TeamLaunchDialog';
 import { isTeamActive, isTeamTerminal } from '../team/teamModel';
 import { useTeamList } from '../team/useTeamData';
@@ -727,10 +728,12 @@ const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 const NO_TEAM_STARTS: TeamStarts = { busy: new Set(), errors: {} };
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenUsage, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenUsage, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
+  /** The home page asked for a team; a new token is a new request. */
+  teamPrefill?: (TeamSeed & { token: number }) | null;
   /** The native window frame; set, the session title bar is also the window's title bar. */
   windowChrome?: WindowChrome | null;
   /** Receives the title-bar slot where the app places the window's caption buttons. */
@@ -1108,7 +1111,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const sessionsShown = stageView.kind === 'sessions';
   const sessionsShownRef = useRef(sessionsShown);
   sessionsShownRef.current = sessionsShown;
-  /** The form stays mounted behind other views, so looking something up does not lose the draft. */
+  /** The draft of a new team and a creation under way, until the app closes. */
+  const [teamLaunch] = useState(newLaunchMemory);
+  /** The form stays mounted behind other views, so looking something up does not lose its place. */
   const [teamDraftOpen, setTeamDraftOpen] = useState(false);
   /** The team seen last, for the entries that do not name one. */
   const [lastTeamId, setLastTeamId] = useState<string | null>(null);
@@ -1116,6 +1121,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   useEffect(() => {
     if (stageView !== stageViewState) setStageView(stageView);
   }, [stageView, stageViewState]);
+  const agentTeamsRef = useRef(agentTeamsEnabled);
+  agentTeamsRef.current = agentTeamsEnabled;
   useEffect(() => {
     if (agentTeamsEnabled) return;
     setTeamDraftOpen(false);
@@ -1136,8 +1143,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     }
     setStageView({ kind: 'team', teamId });
   }
-  function openTeamForm() {
+  /** Without a seed the team works where the user is: the session, the open launcher, or the team in front. */
+  function openTeamForm(seed?: TeamSeed) {
     setNarrowRailOpen(false);
+    const local = selected && !selected.projectId?.startsWith('remote:') ? selected : null;
+    const shownTeam = stageView.kind === 'team' ? teams.find((team) => team.id === (stageView.teamId ?? teams[0]?.id)) : undefined;
+    seedLaunch(teamLaunch, seed ?? (shownTeam ? { directory: shownTeam.workspaceDir, projectId: shownTeam.projectId }
+      : local ? { directory: local.directory, projectId: local.projectId, toolId: local.toolId }
+        : { directory: activeTargetId === 'local' ? dialogDirectory ?? availableProjects[0]?.path : null }));
     setTeamDraftOpen(true);
     setStageView({ kind: 'team-new' });
   }
@@ -3305,6 +3318,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     }).catch(() => {});
     return () => { alive = false; };
   }, [localDirectoriesKey, gitReadSeq, ledger]);
+
+  const appliedTeamPrefill = useRef<number | null>(null);
+  useEffect(() => {
+    if (!teamPrefill || !agentTeamsEnabled || appliedTeamPrefill.current === teamPrefill.token) return;
+    appliedTeamPrefill.current = teamPrefill.token;
+    const { token: _, ...seed } = teamPrefill;
+    openTeamForm(seed);
+  }, [teamPrefill, agentTeamsEnabled]);
 
   // Consume Home-to-Workbench launcher prefill intents (e.g. "New Worktree thread", R1).
   useEffect(() => {
@@ -7211,7 +7232,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
         keywords: 'agent team orchestrate 团队 编排 协作',
         icon: 'user',
         contextBoost: 6,
-        run: openTeamForm,
+        run: () => openTeamForm(),
       });
     }
     if (teams.length > 0) {
@@ -8156,14 +8177,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   }
 
   /** Starts one member and keeps the reason of a failure with it. Resolves with that reason, or null. */
-  async function startTeamMember(memberId: string, load: () => Promise<{ team: TeamRecord; member: TeamMemberRecord }>): Promise<string | null> {
-    if (startingMembers.current.has(memberId)) return null;
+  async function startTeamMember(memberId: string, load: () => Promise<{ team: TeamRecord; member: TeamMemberRecord }>, reserved = false): Promise<string | null> {
+    if (!reserved && startingMembers.current.has(memberId)) return null;
     startingMembers.current.add(memberId);
     const settle = (reason: string | null, starting: boolean) => setTeamStarts((current) => {
       const { [memberId]: _, ...errors } = current.errors;
       return { busy: toggleInSet(new Set(current.busy), memberId, starting), errors: reason === null ? errors : { ...errors, [memberId]: reason } };
     });
-    settle(null, true);
+    if (!reserved) settle(null, true);
     let reason: string | null = null;
     try {
       const { team, member } = await load();
@@ -8191,18 +8212,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   async function handleTeamCreated(detail: TeamDetail, autoLaunchMembers: boolean) {
     setLastTeamId(detail.team.id);
     setTeams((prev) => [{ ...detail.team, members: detail.members }, ...prev.filter((item) => item.id !== detail.team.id)]);
-    if (autoLaunchMembers && nativeAvailable) {
+    setTeamDraftOpen(false);
+    // The page of the team shows each start. Someone who went on to a session stays there.
+    setStageView((current) => current.kind === 'team-new' ? { kind: 'team', teamId: detail.team.id } : current);
+    if (autoLaunchMembers && nativeAvailable && agentTeamsRef.current) {
+      // All of them are taken at once: one that waits for its turn must not be started by hand as well.
+      for (const { id } of detail.members) startingMembers.current.add(id);
+      setTeamStarts((current) => ({ ...current, busy: new Set([...current.busy, ...detail.members.map(({ id }) => id)]) }));
       // Workers should be ready to accept work when the Lead decomposes a
       // goal. Native worktree preparation still owns its repository lock.
       const members = [...detail.members].sort((a, b) => Number(a.isLead) - Number(b.isLead));
       const results = await mapSettled(members, Math.min(3, detail.team.maxConcurrency),
-        (member) => startTeamMember(member.id, async () => ({ team: detail.team, member })));
+        (member) => startTeamMember(member.id, async () => ({ team: detail.team, member }), true));
       // The page of the team explains each of them and offers another try.
       const failed = members.filter((_, index) => { const result = results[index]; return result.status === 'rejected' || result.value !== null; });
       if (failed.length > 0) setNotice(t('sessions.teamLaunchPartialFailure', { names: new Intl.ListFormat(i18n.language).format(failed.map((member) => member.name)) }));
     }
-    // Starting the members takes a while; someone who went on to a session stays there.
-    setStageView((current) => current.kind === 'team-new' ? { kind: 'team', teamId: detail.team.id } : current);
     void reloadTeams();
   }
 
@@ -10176,6 +10201,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
           onChangeCompareCandidates={setCompareCandidates}
           onLaunchCompare={() => void launchCompareGroup()}
           compareLaunching={compareLaunching}
+          onCreateTeam={agentTeamsEnabled && activeTargetId === 'local' && terminalTools.length > 0 ? () => openTeamForm({
+            goal: initialPrompt, directory: dialogDirectory, toolId: effectiveLaunchToolId,
+            projectId: workspaceValue.startsWith('project:') ? workspaceValue.slice('project:'.length) : null,
+          }) : undefined}
           launchEnv={launchEnv}
           onChangeLaunchEnv={(next) => { launchEnvRef.current = next; setLaunchEnv(next); setSkippedEnvKeys([]); }}
           skippedProtectedKeys={skippedEnvKeys}
@@ -10215,21 +10244,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
           onClose={leaveStageView}
         />
         {agentTeamsEnabled && <>
-          <TeamLaunchDialog
-            open={teamDraftOpen}
+          {teamDraftOpen && <TeamLaunchDialog
+            memory={teamLaunch}
             shown={stageView.kind === 'team-new'}
             frame={stageFrame}
             tools={tools}
-            defaultWorkspaceDir={selected?.projectId?.startsWith('remote:') ? null : selected?.directory ?? null}
-            defaultProjectId={selected?.projectId && !selected.projectId.startsWith('remote:') ? selected.projectId : null}
-            preferredToolId={selected?.toolId ?? null}
-            onCreated={handleTeamCreated}
+            onCreated={(detail, start) => void handleTeamCreated(detail, start)}
             onBack={leaveStageView}
-            onClose={() => {
-              setTeamDraftOpen(false);
-              setStageView((current) => current.kind === 'team-new' ? SESSIONS_VIEW : current);
-            }}
-          />
+          />}
           {stageView.kind === 'team' && <TeamWorkspace
             key={teamViewSeq}
             frame={stageFrame}
@@ -10240,7 +10262,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
             starts={teamStarts}
             memoryOf={teamViewOf}
             onSelectTeam={openTeam}
-            onOpenCreateTeam={openTeamForm}
+            onOpenCreateTeam={() => openTeamForm()}
             onTeamsChanged={reloadTeams}
             onLaunchMember={(team, member) => startTeamMember(member.id, async () => ({ team, member }))}
             onFocusSession={showTeamSession}
