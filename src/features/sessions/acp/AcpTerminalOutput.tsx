@@ -9,6 +9,7 @@ import { splitMatchRuns } from './acpSearch';
 import { terminalText, visibleControls } from './acpView';
 import { useViewMemory } from './acpRenderCache';
 import styles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 function renderRuns(text: string, query: string, caseSensitive: boolean) {
   if (!query.trim()) return text;
@@ -93,7 +94,7 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
     setBusy(true);
     setError('');
     void (killable ? onKill(terminalId) : onCancel!(terminalId))
-      .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
+      .catch((value) => setError(errorMessage(value)))
       .finally(() => setBusy(false));
   }
   // A right-click on the terminal copies its command or output, unfolds a long log and

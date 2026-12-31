@@ -10,6 +10,7 @@ import type { AcpDependency, AcpDependencyProbe } from '../../types/native';
 import type { BridgeVersion } from './toolStatusModel';
 import { compareVersions, latestBridgeVersion, readLatest, type LatestVersion } from './versions';
 import styles from './ToolWorkspace.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 export type AcpBridgeMaintenanceAction = 'install_acp' | 'upgrade_acp' | 'uninstall_acp' | 'migrate_acp';
 
@@ -37,7 +38,7 @@ function fileName(path: string) {
 
 function readErrorMessage(failure: unknown) {
   if (failure && typeof failure === 'object' && 'message' in failure && typeof failure.message === 'string' && failure.message.trim()) {
-    return failure.message;
+    return errorMessage(failure);
   }
   return i18n.t('tools.install.acpBridge.probeFailed');
 }

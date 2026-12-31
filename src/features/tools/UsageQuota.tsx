@@ -19,8 +19,9 @@ import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import styles from './UsageQuota.module.css';
 import { Button, IconButton } from '../../components/ui';
+import { errorMessage } from '../../lib/feedback';
 
-function message(e: unknown): string { return e && typeof e === 'object' && 'message' in e ? String(e.message) : i18n.t('tools.quota.unavailable'); }
+function message(e: unknown): string { return errorMessage(e, i18n.t('tools.quota.unavailable')); }
 const dateLocale = () => i18n.language === 'en' ? 'en-US' : 'zh-CN';
 const date = (value: string) => new Date(value).toLocaleString(dateLocale());
 /** Time only for a reading of today, otherwise with its day, so an old reading never looks recent. */

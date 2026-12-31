@@ -15,7 +15,7 @@ import { Badge, Button, InlineMeta, StatePanel } from '../../components/ui';
 import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
 import { RowMenu } from '../../components/RowMenu';
 import { StatusBanner } from '../../components/StatusBanner';
-import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { useFeedback } from '../../lib/toast';
 import { searchShortcutHint } from '../../lib/shortcut';
@@ -30,7 +30,7 @@ import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
 
 function failure(error: unknown) {
-  return error && typeof error === 'object' && 'message' in error ? String(error.message) : i18n.t('tools.workspace.operationFailed');
+  return errorMessage(error, i18n.t('tools.workspace.operationFailed'));
 }
 
 function installStateLabel(state: SkillInstallation['state']): string {

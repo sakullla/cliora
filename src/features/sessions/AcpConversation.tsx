@@ -110,6 +110,7 @@ import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
 import { HistoryReference } from './TaskCenter';
 import styles from './AcpConversation.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 export type { AcpFindMatch } from './acp/acpSearch';
 
@@ -914,7 +915,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       return result;
     } catch (value) {
       if (worktreeSeqRef.current !== seq) return null;
-      setWorktreeError(String((value as { message?: string })?.message ?? value ?? ''));
+      setWorktreeError(errorMessage(value));
       return null;
     } finally {
       if (worktreeSeqRef.current === seq) {
@@ -944,7 +945,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       return diff;
     } catch (value) {
       if (worktreeDiffSeqRef.current === seq) {
-        setWorktreeDiffError(String((value as { message?: string })?.message ?? value ?? ''));
+        setWorktreeDiffError(errorMessage(value));
       }
       throw value;
     } finally {
@@ -1000,7 +1001,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         toasts?.showWarning(t('sessions.acpRevertUndoUnavailable'));
       }
     } catch (value) {
-      toasts?.showWarning(t('sessions.acpRevertUndoFailed', { reason: String((value as { message?: string })?.message ?? value ?? '') }));
+      toasts?.showWarning(t('sessions.acpRevertUndoFailed', { reason: errorMessage(value) }));
     } finally {
       filesChanged();
     }
@@ -1382,7 +1383,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       const code = (value as { code?: string })?.code;
       const detail = code === 'acp_fork_prompt_empty' ? t('sessions.acpForkPromptEmpty')
         : code === 'acp_fork_prompt_too_long' ? t('sessions.acpForkPromptTooLong')
-        : String((value as { message?: string })?.message ?? value ?? '').trim();
+        : errorMessage(value).trim();
       const message = detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed');
       return { ok: false as const, message, started: code === 'acp_fork_start_failed' };
     }
@@ -1445,7 +1446,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             prefillDraft: originalText,
           });
         } catch (value) {
-          const detail = String((value as { message?: string })?.message ?? value ?? '').trim();
+          const detail = errorMessage(value).trim();
           throw new Error(detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed'));
         }
       });
@@ -1462,7 +1463,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           notice: degradeNotice,
         });
       } catch (value) {
-        const detail = String((value as { message?: string })?.message ?? value ?? '').trim();
+        const detail = errorMessage(value).trim();
         throw new Error(detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed'));
       }
     });
@@ -1513,7 +1514,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     toasts?.showAction(text || t('sessions.acpRewindDone'), { label: t('sessions.acpRewindUndoCode'), run: () => { void undoRevert(undoId); } });
   }, [toasts, t, undoRevert]);
   async function executeRewind(message: AcpMessage, mode: AcpRewindMode, preview: AcpRevertPreview | null): Promise<AcpRewindOutcome> {
-    const reasonOf = (value: unknown) => String((value as { message?: string })?.message ?? value ?? '').trim();
+    const reasonOf = (value: unknown) => errorMessage(value).trim();
     if (pendingRef.current) return { ok: false, error: t('sessions.acpBranchDisabledBusy'), undoId: null, codeDone: false };
     pendingRef.current = `rewind:${message.id}`;
     setPending(pendingRef.current);
@@ -1781,7 +1782,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     try {
       await action();
     } catch (value) {
-      if (pendingRef.current === key) setError(String((value as { message?: string })?.message ?? value));
+      if (pendingRef.current === key) setError(errorMessage(value));
     } finally {
       if (pendingRef.current === key) {
         pendingRef.current = '';
@@ -1808,7 +1809,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     try {
       await onAnswer(requestId, optionId);
     } catch (value) {
-      if (!batch) setError(String((value as { message?: string })?.message ?? value));
+      if (!batch) setError(errorMessage(value));
       throw value;
     } finally {
       pendingRef.current = '';
@@ -1825,7 +1826,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     try {
       await onAddPermissionRule(requestId);
     } catch (value) {
-      setError(t('sessions.acpPermissionRuleFailed', { reason: String((value as { message?: string })?.message ?? value) }));
+      setError(t('sessions.acpPermissionRuleFailed', { reason: errorMessage(value) }));
       throw value;
     } finally {
       pendingRef.current = '';
@@ -1841,7 +1842,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     try {
       await onAnswerAccess(accessId, decision);
     } catch (value) {
-      setError(String((value as { message?: string })?.message ?? value));
+      setError(errorMessage(value));
       throw value;
     } finally {
       pendingRef.current = '';
@@ -1985,7 +1986,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       return;
     }
     void composerRef.current?.submitPlainText?.('/compact').catch((value: unknown) => {
-      setError(String((value as { message?: string })?.message ?? value));
+      setError(errorMessage(value));
     });
   }, [bridge, sessionId]);
   const summaryFromNotice = useCallback(() => openSummaryNewForTurn(null), [openSummaryNewForTurn]);

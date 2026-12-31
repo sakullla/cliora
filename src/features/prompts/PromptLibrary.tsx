@@ -4,7 +4,7 @@ import { native } from '../../lib/native';
 import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceEvents';
 import { useRemoteIdentity } from '../../lib/remoteReads';
 import { confirmAction } from '../../lib/confirm';
-import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { writeClipboard } from '../../lib/clipboard';
 import { GuideDialog } from '../../components/GuideDialog';
@@ -219,7 +219,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       if (mounted.current && latest.current === identity) { setSavedReadError(''); setActionAgentError(null); setDraft(null); setSavedText(''); notifyPromptsChanged(); }
     } catch (value) {
       if (mounted.current && latest.current === identity) {
-        const detail = typeof value === 'object' && value && 'message' in value ? String(value.message) : t('library.page.listFailed');
+        const detail = errorMessage(value, t('library.page.listFailed'));
         const message = `${detail.replace(/[。.!\s]+$/, '')}${i18n.language === 'en' ? '. ' : '。'}${t('library.page.savedListNext')}`;
         announce('', true);
         setSavedReadError(message); setError(message);

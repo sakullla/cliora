@@ -9,6 +9,7 @@ import { AcpSessionContext, readAcpImages, subscribeAcpImages, type CachedImage 
 import { failAcpMedia, mediaFailure, mediaFailureMessage, useAcpMedia, type MediaFailure } from './acpMediaCache';
 import { inboundMediaOf } from './acpMediaModel';
 import styles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 /** A picture glyph for an image whose data this run does not hold. */
 function PictureGlyph() {
@@ -401,7 +402,7 @@ export function AcpImageFileCard({ path, onOpenPath }: {
     </span>
     {onOpenPath && <button type="button" className={styles.linkAction} data-acp-image-file-open="" onClick={() => {
       setError('');
-      void onOpenPath(path, { allowOutside: true }).catch((value) => setError(String((value as { message?: string })?.message ?? value)));
+      void onOpenPath(path, { allowOutside: true }).catch((value) => setError(errorMessage(value)));
     }}>{t('sessions.acpImageFileOpen')}</button>}
     <AcpCopyButton text={path} label={t('sessions.acpImageFileCopy')} />
   </div>;

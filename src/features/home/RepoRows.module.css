@@ -145,7 +145,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.choose:is(:hover, :focus-visible) { color: var(--accent-ink); text-decoration: underline; text-underline-offset: .18em; }
+.choose:is(:hover, :focus-visible) { color: var(--link); text-decoration: underline; text-underline-offset: .18em; }
 .choose:focus-visible { outline: var(--focus-ring); outline-offset: -1px; }
 /* A badge ends in an ellipsis before the name does. */
 .name > :not(strong) { flex: 0 1000 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }

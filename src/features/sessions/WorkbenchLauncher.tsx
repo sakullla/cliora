@@ -67,6 +67,7 @@ import {
   insertImageReference,
 } from './acp/composerModel';
 import styles from './WorkbenchLauncher.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 export type QuickProjectDirectory = {
   id: string;
@@ -2296,7 +2297,7 @@ function LauncherAdvancedModal({
                       void presetStore.deletePreset(preset.id).then(() => {
                         setPresets((cur) => cur.filter((p) => p.id !== preset.id));
                       }).catch((err) => {
-                        const detail = String((err as { message?: string })?.message ?? err ?? '').trim();
+                        const detail = errorMessage(err).trim();
                         setPresetError(detail ? `${t('sessions.acpPresetDeleteFailed')}: ${detail}` : t('sessions.acpPresetDeleteFailed'));
                       }).finally(() => setPresetBusy(false));
                     }}
@@ -2336,7 +2337,7 @@ function LauncherAdvancedModal({
                   setPresets((cur) => [...cur.filter((p) => p.id !== saved.id), saved]);
                   setPresetName('');
                 }).catch((err) => {
-                  const detail = String((err as { message?: string })?.message ?? err ?? '').trim();
+                  const detail = errorMessage(err).trim();
                   setPresetError(detail ? `${t('sessions.acpPresetSaveFailed')}: ${detail}` : t('sessions.acpPresetSaveFailed'));
                 }).finally(() => setPresetBusy(false));
               }}

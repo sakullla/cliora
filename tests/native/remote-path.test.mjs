@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { transformWithOxc } from 'vite';
+import { feedbackUrl } from './helpers/feedback-module.mjs';
 
 const transpile = async rel => (await transformWithOxc(readFileSync(new URL(rel, import.meta.url), 'utf8'), rel)).code;
 const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
@@ -9,13 +10,7 @@ const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toStr
 const remotePath = await import(moduleUrl(await transpile('../../src/features/remote/remotePath.ts')));
 
 async function loadFeedback() {
-  const code = (await transpile('../../src/lib/feedback.ts')).replace(/^import .+;$/gm, line => {
-    if (line.includes('../i18n')) {
-      return "const i18n = { language: 'zh', resolvedLanguage: 'zh', t: key => key };";
-    }
-    throw new Error(`Unexpected runtime dependency: ${line}`);
-  });
-  return import(moduleUrl(code));
+  return import(await feedbackUrl());
 }
 
 test("POSIX and Windows remote path normalization, joins, parents, and breadcrumbs", () => {

@@ -59,6 +59,8 @@ export default {
     retry: '请重试。',
     unavailable: '原生服务暂时不可用',
     reopen: '请重新打开桌面应用。',
+    program: '程序出现意外错误，这一步可能没有完成',
+    programNext: '请重试；仍然出错时重新打开应用。',
   },
   externalLink: {
     openFailed: '无法打开系统浏览器，请复制链接到浏览器打开',

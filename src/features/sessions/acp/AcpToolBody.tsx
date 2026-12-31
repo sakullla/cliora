@@ -15,6 +15,7 @@ import { splitMatchRuns } from './acpSearch';
 import { detailAddsToHeadline, toolDetail } from './toolTitle';
 import { displayPath, formatCommandDuration, terminalText, insideDirectory, locationTarget, parseCommandOutput, shortSessionId, splitImageSources, stripOuterCodeFence, visibleControls, type SessionIdView } from './acpView';
 import styles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 /** Text longer than this starts folded to a few lines, with "show all". */
 const LONG_TEXT = 600;
@@ -473,12 +474,12 @@ export function AcpToolBody({
         const shown = searchQuery.trim() ? target : locationTarget(displayPath(snapshot.directory, location.path), location.line);
         return <LocationItem key={index} path={location.path} openPath={inside ? () => {
           setOpenError('');
-          void onOpenPath?.(target).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
+          void onOpenPath?.(target).catch((value) => setOpenError(errorMessage(value)));
         } : undefined}>
           {inside
             ? <button type="button" className={styles.locationLink} title={t('sessions.acpLocationOpen', { path: target })} onClick={() => {
               setOpenError('');
-              void onOpenPath?.(target).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
+              void onOpenPath?.(target).catch((value) => setOpenError(errorMessage(value)));
             }}><Icon name="file" size={12} /><span className={styles.locationPath}>{renderRuns(shown, searchQuery, searchCase)}</span></button>
             : <span className={styles.locationText} title={t('sessions.acpLocationOutside')} data-outside="">{renderRuns(target, searchQuery, searchCase)}</span>}
         </LocationItem>;

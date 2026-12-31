@@ -15,12 +15,13 @@ import { Badge, Button, Switch } from '../../components/ui';
 import type { Tone } from '../../lib/statusTone';
 import i18n from '../../i18n';
 import styles from './LibraryMcp.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 type TargetState = 'loading' | 'blocked' | 'placed' | 'removing' | 'adding' | 'idle';
 const targetTone: Record<TargetState, Tone> = { loading: 'neutral', blocked: 'danger', placed: 'accent', removing: 'warning', adding: 'success', idle: 'neutral' };
 
 function text(error: unknown) {
-  return error && typeof error === 'object' && 'message' in error ? String(error.message) : i18n.t('common.operationFailed');
+  return errorMessage(error, i18n.t('common.operationFailed'));
 }
 
 export type McpConfirmation = 'none' | 'ready' | 'conflict';

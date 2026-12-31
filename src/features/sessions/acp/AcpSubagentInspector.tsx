@@ -32,6 +32,7 @@ import { subagentListTitles, subagentSummaryParts, subagentTitle } from './subag
 import { findSubagentInTree, type SubagentSegment } from './timelineModel';
 import acpStyles from './acp.module.css';
 import styles from './AcpInspector.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 const SUBAGENT_INSPECTOR_HISTORY_PAGE = 30;
 
@@ -191,7 +192,7 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
       setHistoryState('loaded');
     } catch (error) {
       if (historySeqRef.current !== seq) return;
-      setHistoryError(String((error as { message?: string })?.message ?? error ?? ''));
+      setHistoryError(errorMessage(error));
       setHistoryState('error');
     }
   }, [referenceSessionId, onLoadSubagentHistory]);
@@ -468,7 +469,7 @@ export const AcpSubagentInspector = memo(function AcpSubagentInspector({
             setStopping(true);
             setStopError('');
             void stopper('session', item.sessionId, null)
-              .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
+              .catch((value) => setStopError(errorMessage(value)))
               .finally(() => setStopping(false));
           }}
         >

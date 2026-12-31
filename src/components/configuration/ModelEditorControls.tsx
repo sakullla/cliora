@@ -6,6 +6,7 @@ import styles from './configuration.module.css';
 import type { CatalogControls, ConfigurationContentProps } from '../../adapters/contract';
 import type { ConfigurationAction, ConfigurationDescriptor, ConfigurationEditorProps, ConfigurationField as Field } from '../../types/configuration';
 import { Badge } from '../ui';
+import { errorMessage } from '../../lib/feedback';
 
 type Run = (target: unknown, operation: string, value?: unknown, field?: string | null) => Promise<boolean>;
 type ListChoices = Record<string, readonly (readonly [string, string])[]>;
@@ -76,7 +77,7 @@ export function useEditorAction(props: ConfigurationContentProps, name: string) 
       setPending(false); report(name, true); return true;
     } catch (failure) {
       if (generation.current !== token || latest.current.draft.sessionId !== sessionId) return false;
-      setPending(false); setError(failure instanceof Error ? failure.message : t('common.field.changeFailed'));
+      setPending(false); setError(failure instanceof Error ? errorMessage(failure) : t('common.field.changeFailed'));
       return false;
     }
   };
@@ -126,7 +127,7 @@ function StringListControl({ field, values, choices, disabled, issues, onChange,
   const commit = async (operation: () => Promise<void>) => {
     setPending(true); setError(null); onValidityChange(false);
     try { await operation(); if (active.current) { setPending(false); onValidityChange(true); } }
-    catch (failure) { if (active.current) { setPending(false); setError(failure instanceof Error ? failure.message : t('common.field.changeFailed')); } }
+    catch (failure) { if (active.current) { setPending(false); setError(failure instanceof Error ? errorMessage(failure) : t('common.field.changeFailed')); } }
   };
   return <fieldset className={`${styles.controls} ${styles.group}`}><legend>{field.label}</legend>{entries.map(([id, label]) => <label key={id}><input type="checkbox" checked={(values ?? []).includes(id)} disabled={disabled || pending || Boolean(field.unavailableReason)}
     onChange={event => { const next = event.target.checked ? [...(values ?? []), id] : (values ?? []).filter(value => value !== id); void commit(() => onChange(next)); }} />{label}</label>)}

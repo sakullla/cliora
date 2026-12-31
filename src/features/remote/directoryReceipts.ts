@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { native } from '../../lib/native';
 import type { DirectoryReceipt, RemoteTarget } from '../../types/remote';
+import { errorMessage } from '../../lib/feedback';
 export type { DirectoryReceipt } from '../../types/remote';
 
 // SQLite is the authority, not this view snapshot. Persist pending before
@@ -101,7 +102,7 @@ async function persistDirectoryReceipt(id: string, patch: Partial<Pick<Directory
     if (!isCurrent()) return false;
     // Keep the durable fault reachable; storage failure after dispatch cannot
     // grant permission to repeat a possible remote side effect.
-    const detail = (error as { message?: string })?.message || String(error);
+    const detail = errorMessage(error) || String(error);
     publish(receipts.map(item => item.id === id ? { ...previous,
       outcome: previous.outcome === 'pending' || patch.outcome === 'created' ? 'unknown' : previous.outcome,
       inspection: { state: 'failed', detail },

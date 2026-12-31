@@ -30,6 +30,7 @@ import {
 import { keepDiffHunks, unkeepDiffHunk, useKeptHunkHashes } from './diffKeptModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 /**
  * Hunk review of the turn/all scopes on checkpoint-net diffs (ADR-1). Present
@@ -314,7 +315,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         setReloadNonce((value) => value + 1);
       })
       .catch((value) => {
-        setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
+        setOpenError(errorMessage(value));
         setReloadNonce((value) => value + 1);
       })
       .finally(() => setPendingHash(null));
@@ -339,7 +340,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         setReloadNonce((value) => value + 1);
       })
       .catch((value) => {
-        setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
+        setOpenError(errorMessage(value));
         setReloadNonce((value) => value + 1);
       })
       .finally(() => setStagingHash(null));
@@ -698,7 +699,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     setOpening(true);
     void onOpenPath(entry.path)
       .catch((value) => {
-        const reason = String((value as { message?: string })?.message ?? value ?? '');
+        const reason = errorMessage(value);
         setOpenErrorKind('external');
         setOpenError(`${t('sessions.acpDiffDrawerOpenFailed', { path: rel, reason })} ${t('sessions.acpDiffDrawerOpenMissing')}`);
       })
@@ -713,7 +714,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     void onOpenTwiglane()
       .catch((value) => {
         setOpenErrorKind('twiglane');
-        setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
+        setOpenError(errorMessage(value));
       })
       .finally(() => setOpeningTwiglane(false));
   }
@@ -721,7 +722,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   function handleFallback(action?: () => void | Promise<void>) {
     if (!action) return;
     void Promise.resolve(action()).catch((value) => {
-      setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
+      setOpenError(errorMessage(value));
     });
   }
 

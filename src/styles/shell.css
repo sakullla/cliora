@@ -149,7 +149,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 }
 .sidebar-toggle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .sidebar-toggle:focus-visible,
-.sidebar-toggle:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.sidebar-toggle:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
 .sidebar-context { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 
 /* Host switcher pill — clean elevated surface inside the sidebar footer. */
@@ -270,7 +270,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .nav button:focus-visible,
 .nav button:hover:not(:disabled):focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 2px var(--accent);
+  box-shadow: inset 0 0 0 2px var(--focus);
 }
 .nav-glyph,
 .nav .host-switcher-glyph {

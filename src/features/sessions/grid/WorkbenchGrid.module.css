@@ -176,7 +176,7 @@
 .rowResizer:hover::before,
 .rowResizer:focus-visible::before {
   height: 2px;
-  background: var(--accent);
+  background: var(--focus);
 }
 
 .rowResizer:focus-visible {

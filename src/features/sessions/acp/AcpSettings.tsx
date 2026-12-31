@@ -11,9 +11,10 @@ import {
 import { AcpAutoApproveContext } from './AcpAutoApproval';
 import { useComposerPopover, type ComposerAnchor } from './useComposerPopover';
 import styles from './acpComposer.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 function errorText(value: unknown): string {
-  return String((value as { message?: string })?.message ?? value);
+  return errorMessage(value);
 }
 
 /** From this many options on, the open list carries a filter field. */

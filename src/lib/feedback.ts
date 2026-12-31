@@ -1,4 +1,5 @@
 import i18n from '../i18n';
+import { isProgramError, reportProgramError } from './programError.ts';
 import type { LaunchStage } from '../types/domain';
 import type { RemoteAgentErrorStage, RemoteFailure } from '../types/remote';
 
@@ -126,8 +127,32 @@ export function isRemoteFailure(error: unknown): boolean {
   return !!error && typeof error === 'object' && !!(error as { remote?: unknown }).remote;
 }
 
+/** Code of a program exception that crossed `lib/native.ts`. */
+export const PROGRAM_ERROR_CODE = 'program_error';
+
+/**
+ * The text of a failure for the interface. A program exception (`TypeError` and the like) becomes a
+ * general explanation with the next step and its original goes to the console. Backend failures,
+ * strings and errors with a written message keep their words. `fallback` stands in for a value
+ * without a message; without one the value itself is shown.
+ */
+export function errorMessage(error: unknown, fallback?: string): string {
+  const general = () => `${i18n.t('common.nativeError.program')}${separator()}${i18n.t('common.nativeError.programNext')}`;
+  if (isProgramError(error)) {
+    reportProgramError(error);
+    return general();
+  }
+  const value = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (value && value.message != null) return value.code === PROGRAM_ERROR_CODE ? general() : String(value.message);
+  return fallback ?? (error == null ? '' : String(error));
+}
+
 /** What went wrong without the suggested next step, for places that offer the step as a button. */
 export function failureReason(error: unknown, fallback: string): string {
+  if (isProgramError(error)) {
+    reportProgramError(error);
+    return fallback;
+  }
   const value = typeof error === 'object' && error ? error as { message?: unknown; remote?: Partial<RemoteFailure> } : { message: error };
   const text = [value.message, value.remote?.message].find((item): item is string => typeof item === 'string' && !!item.trim() && !isGenericMessage(item.trim()));
   return text?.trim() ?? fallback;
@@ -135,6 +160,10 @@ export function failureReason(error: unknown, fallback: string): string {
 
 export function formatFailure(error: unknown, objectText: string, nextText: string): string {
   const fallback = `${objectText}${separator()}${nextText}`;
+  if (isProgramError(error)) {
+    reportProgramError(error);
+    return fallback;
+  }
   if (typeof error === 'string') {
     const text = error.trim();
     return !text || isGenericMessage(text) ? fallback : text;

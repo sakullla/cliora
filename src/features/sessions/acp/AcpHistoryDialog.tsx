@@ -12,11 +12,12 @@ import { ACP_SUMMARY_MAX_CHARS, buildAcpConversationSummary } from './acpSummary
 import { visibleControls } from './acpView';
 import { useImeGuard } from '../../../lib/useImeGuard';
 import styles from './acpComposer.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 const HISTORY_FILTER_FROM = 3;
 
 function errorText(value: unknown): string {
-  return String((value as { message?: string })?.message ?? value);
+  return errorMessage(value);
 }
 
 /** Compute dates once per page, so marking another row never reformats the list. */

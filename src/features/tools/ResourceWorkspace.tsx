@@ -20,7 +20,7 @@ import { confirmAction } from '../../lib/confirm';
 import { saveShortcutHint, searchShortcutHint, withMod } from '../../lib/shortcut';
 import { Icon } from '../../components/Icon';
 import { useFeedback } from '../../lib/toast';
-import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { SkeletonRows } from '../../components/Skeleton';
 import i18n from '../../i18n';
@@ -32,7 +32,7 @@ import type { Tone } from '../../lib/statusTone';
 const MarkdownView = lazy(() => import('../../components/MarkdownView'));
 
 function errorText(error: unknown) {
-  return error && typeof error === 'object' && 'message' in error ? String(error.message) : i18n.t('common.operationFailed');
+  return errorMessage(error, i18n.t('common.operationFailed'));
 }
 
 function skillOrigin(entry: NativeSkillEntry): 'writable' | 'read_only' | 'plugin' {

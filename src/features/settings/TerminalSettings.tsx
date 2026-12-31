@@ -28,6 +28,7 @@ import { FilterSelect, type FilterSelectOption } from '../../components/FilterSe
 import { Button, Segmented, StatePanel, Switch } from '../../components/ui';
 import type { InteractionMode, LaunchMode, LaunchSettings, TerminalId, TerminalPreset, TrayStatus } from '../../types/launch';
 import i18n from '../../i18n';
+import { errorMessage } from '../../lib/feedback';
 
 function matchedPreset(current: LaunchSettings | null) {
   // Custom commands remain saved when another terminal becomes the active choice.
@@ -44,7 +45,7 @@ function errorCode(error: unknown): string {
 
 function message(error: unknown): string {
   const detail = error && typeof error === 'object' && 'message' in error && String(error.message).trim()
-    ? String(error.message).trim().replace(/[。！？\s]+$/, '')
+    ? errorMessage(error).trim().replace(/[。！？\s]+$/, '')
     : i18n.t('settings.terminal.unavailable');
   // The CMD-length error carries its own recovery advice, so the generic repick hint
   // must not be appended. Recognize it by code first; the text check stays as the
@@ -55,7 +56,7 @@ function message(error: unknown): string {
 
 function loadFailure(error: unknown): string {
   const raw = error && typeof error === 'object' && 'message' in error && String(error.message).trim()
-    ? String(error.message).trim()
+    ? errorMessage(error).trim()
     : '';
   const action = error && typeof error === 'object' && typeof (error as { action?: unknown }).action === 'string'
     ? String((error as { action: string }).action).trim()
@@ -252,7 +253,7 @@ export function TerminalSettings() {
       setFailedInteraction(mode);
       // The terminal-specific recovery advice (re-pick a terminal) does not apply here.
       const detail = value && typeof value === 'object' && 'message' in value && String(value.message).trim()
-        ? String(value.message).trim().replace(/[。！？\s]+$/, '')
+        ? errorMessage(value).trim().replace(/[。！？\s]+$/, '')
         : '';
       setError(detail || t('settings.terminal.interactionSaveFailed'));
     } finally { setBusy(false); }

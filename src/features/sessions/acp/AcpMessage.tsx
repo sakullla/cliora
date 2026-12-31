@@ -19,6 +19,7 @@ import { AcpReplyOutline } from './AcpReplyOutline';
 import { AcpRewindContext, rewindableMessage } from './rewindModel';
 import { classifyAcpMessage, computeFoldAnchorScrollTop, hasNonEmptySelectionIn, inlineRuns, parseSessionMessageMeta, previewText, visibleControls, visibleMessageText, type SessionMetaKind } from './acpView';
 import styles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 // Memoized: a reply re-renders its Markdown only when its text, the find query or the
 // code renderer changes, never because another item of the conversation did.
@@ -434,7 +435,7 @@ export const AcpMessage = memo(function AcpMessage({
     if (!onOpenPath) return;
     setOpenError('');
     void onOpenPath(path, { allowOutside: false }).catch((value) => {
-      setOpenError(String((value as { message?: string })?.message ?? value));
+      setOpenError(errorMessage(value));
     });
   }, [onOpenPath]);
   const renderCode = useMemo(
@@ -458,7 +459,7 @@ export const AcpMessage = memo(function AcpMessage({
       open: (path) => {
         setOpenError('');
         void onOpenPath(path, { allowOutside: true }).catch((value) => {
-          setOpenError(String((value as { message?: string })?.message ?? value));
+          setOpenError(errorMessage(value));
         });
       },
     } : undefined),
@@ -468,7 +469,7 @@ export const AcpMessage = memo(function AcpMessage({
     () => (onOpenExternal ? (url: string) => {
       setOpenError('');
       void onOpenExternal(url).catch((value) => {
-        setOpenError(String((value as { message?: string })?.message ?? value));
+        setOpenError(errorMessage(value));
       });
     } : undefined),
     [onOpenExternal],

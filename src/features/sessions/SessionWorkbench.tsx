@@ -30,7 +30,7 @@ import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } f
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
 import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
-import { extractLaunchStage, formatFailure } from '../../lib/feedback';
+import { errorMessage, extractLaunchStage, formatFailure } from '../../lib/feedback';
 import { displayPath, shortPath } from '../../lib/paths';
 import { writeClipboard } from '../../lib/clipboard';
 import { uiAdapterFor } from '../../adapters';
@@ -5856,7 +5856,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     try {
       await startReview(session, true);
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : t('sessions.reviewFailed');
+      const message = error instanceof Error && error.message ? errorMessage(error) : t('sessions.reviewFailed');
       setStageReviewFallback({ sessionId: session.id, message });
     }
   }

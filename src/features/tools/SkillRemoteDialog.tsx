@@ -17,11 +17,11 @@ import type {
 } from '../../types/resources';
 import { SkillManifestView, isSkillManifest } from './SkillManifestView';
 import styles from './SkillRemoteDialog.module.css';
+import { errorMessage } from '../../lib/feedback';
 
-function errorMessage(error: unknown, fallback: string): string {
+function failureText(error: unknown, fallback: string): string {
   if (typeof error === 'string') return error;
-  if (error && typeof error === 'object' && 'message' in error) return String((error as { message: unknown }).message);
-  return fallback;
+  return errorMessage(error, fallback);
 }
 
 /** Shared per-file text diff & binary SHA-256 comparison list for remote import & updates (R7). */
@@ -119,7 +119,7 @@ export function SkillUpdateConfirmDialog({
       onUpdated(updated);
       onClose();
     } catch (err) {
-      setError(errorMessage(err, t('tools.workspace.operationFailed')));
+      setError(failureText(err, t('tools.workspace.operationFailed')));
     } finally {
       setBusy(false);
     }
@@ -218,7 +218,7 @@ export function SkillRemoteDialog({
       const result = await load();
       if (generation.current === started) apply(result);
     } catch (err) {
-      if (generation.current === started) setError(errorMessage(err, t('tools.workspace.operationFailed')));
+      if (generation.current === started) setError(failureText(err, t('tools.workspace.operationFailed')));
     } finally {
       if (generation.current === started) setLoading(false);
     }
@@ -294,7 +294,7 @@ export function SkillRemoteDialog({
         onClose();
       }
     } catch (err) {
-      setError(errorMessage(err, t('tools.workspace.operationFailed')));
+      setError(failureText(err, t('tools.workspace.operationFailed')));
     } finally {
       writing.current = false;
       setImporting(false);

@@ -10,6 +10,7 @@ import type { WorkbenchMenuNode } from '../workbenchMenuModel';
 import { AcpMoreMenu } from './AcpMoreMenu';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 /** Agent-supplied method names can already be complete actions. */
 function loginLabel(name: string, fallback: string): string {
@@ -17,7 +18,7 @@ function loginLabel(name: string, fallback: string): string {
 }
 
 function errorText(value: unknown): string {
-  return String((value as { message?: string })?.message ?? value);
+  return errorMessage(value);
 }
 
 /**

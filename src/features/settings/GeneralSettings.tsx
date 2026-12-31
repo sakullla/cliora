@@ -21,6 +21,7 @@ import { AcpEndpoints } from './AcpEndpoints';
 import { ManagedTools, type ManagedToolsProps } from './ManagedTools';
 import { AcpCustomAgents } from './AcpCustomAgents';
 import styles from './GeneralSettings.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 type ToolItem = { id: string; name: string };
 
@@ -69,7 +70,7 @@ function UpdateSettings({ busy }: { busy: boolean }) {
         setStage('latest');
       }
     } catch (error) {
-      setFailure(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error));
+      setFailure(errorMessage(error));
       setStage('failed');
     }
   }
@@ -107,7 +108,7 @@ function UpdateSettings({ busy }: { busy: boolean }) {
         await relaunch();
       } catch { /* Keep "installed" notice if automatic relaunch fails. */ }
     } catch (error) {
-      setFailure(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error));
+      setFailure(errorMessage(error));
       setStage('failed');
     } finally {
       installing.current = false;

@@ -13,6 +13,7 @@ import styles from './Sync.module.css';
 import { ConflictCenter } from './ConflictCenter';
 import { SettingsSubView } from './SettingsLayout';
 import { MIN_PASSPHRASE, Metric, Notice, PassphraseField, TextField, TransferList, endpointHost, relativeTime, useKindLabel, webdavAddressError } from './syncParts';
+import { errorMessage } from '../../lib/feedback';
 
 const PREVIEW_LIMIT = 4;
 const PHASES = ['connect', 'compare', 'transfer', 'apply'] as const;
@@ -99,7 +100,7 @@ function sameDirectory(left: string, right: string) {
 
 function failureText(reason: unknown, fallback: string) {
   if (typeof reason === 'string') return reason.trim() || fallback;
-  if (reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string') return reason.message.trim() || fallback;
+  if (reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string') return errorMessage(reason).trim() || fallback;
   return fallback;
 }
 
@@ -351,7 +352,7 @@ export function WebdavSettings({ active, editing, onEdit, busy, setBusy, revisio
       if (blocker.action === 'install') setMessage(t('settings.webdav.installHint', { label: blocker.label, detail }));
       else setError(detail || t('settings.webdav.writeFailed'));
     } catch (reason) {
-      const detail = blockerDetail((reason as { message?: string }).message || blocker.detail);
+      const detail = blockerDetail(errorMessage(reason, '') || blocker.detail);
       await refreshStatus();
       if (blocker.action === 'install') setMessage(t('settings.webdav.installHint', { label: blocker.label, detail }));
       else setError(detail || t('settings.webdav.writeFailed'));

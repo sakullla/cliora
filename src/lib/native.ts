@@ -27,13 +27,15 @@ import { markOnboardingLaunched } from './onboarding';
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, QuotaAlert, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
 import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt, SshConfigImportPreview, SshConfigImportResult, SshConfigImportSelection } from '../types/remote';
-import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, SendMessageResult, TeamBoard, TeamBoardQuery, TeamTaskChoices, TeamUpdate, TeamCreateTasksResult, TeamDetail, TeamLimits, TeamMailboxNotice, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamTaskInput } from '../types/team';
+import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, SendMessageResult, TeamActivity, TeamActivityCursor, TeamGraph, TeamListItem, TeamOverview, TeamTaskView, TeamBoard, TeamBoardQuery, TeamTaskChoices, TeamUpdate, TeamCreateTasksResult, TeamDetail, TeamLimits, TeamMailboxNotice, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamTaskInput } from '../types/team';
 import type { WorkbenchCompareGroupRecord, WorkbenchEdit, WorkbenchMetaSnapshot, WorkbenchLegacyMetaMigration, WorkbenchMetaMigrationResult, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../types/workbenchMeta';
 import type { AcpWorktreeChangedEvent, DevicePermission, IssuedPairingTicket, MobileRemoteChangedEvent, MobileRemoteConfigUpdate, MobileDiagnosticStage, MobileRemoteDiagnosis, MobileRemoteStatus, NotifyChannelDraft, NotifyChannelRecord, NotifyDeliveryResult, PairedDeviceRecord, PtyGridState, RemoteAuditEntry } from '../types/mobileRemote';
 import type { GitCommitDraft, GitCommitRequest, GitCommitResult, GitCreatePrRequest, GitCreatePrResult, GitDeliveryStatus, GitMergeWorktreeRequest, GitMergeWorktreeResult, GitPushRequest, GitPushResult } from '../types/gitDelivery';
 import type { WorkspaceFileContent, WorkspaceTreeListing } from '../types/workspaceFiles';
 import i18n, { bindLanguagePersist } from '../i18n';
 import { prepareLocalSecretPrompt } from './secretCommands';
+import { errorMessage, PROGRAM_ERROR_CODE } from './feedback';
+import { isProgramError, reportProgramError } from './programError';
 
 export function localSessionPrompt(body: string, toolId: string) {
   return prepareLocalSecretPrompt(body, references => command<ScriptAccessOptions>('secret_access_options', { references, toolId }), i18n.language.startsWith('en'));
@@ -65,6 +67,10 @@ export function onLaunchSettingsChange(listener: (settings: LaunchSettings) => v
 }
 
 function readError(error: unknown): RemoteApiError {
+  if (isProgramError(error)) {
+    reportProgramError(error);
+    return { code: PROGRAM_ERROR_CODE, message: i18n.t('common.nativeError.program'), action: i18n.t('common.nativeError.programNext') };
+  }
   if (typeof error === 'string') {
     return { code: 'native_error', message: error.trim() ? error : i18n.t('common.nativeError.operationFailed'), action: i18n.t('common.nativeError.checkAndRetry') };
   }
@@ -525,7 +531,7 @@ async function usageCommand<T>(name: string, args?: Record<string, unknown>): Pr
       throw error;
     }
     const failure: UsageError = {
-      code: 'storage', stage: 'ipc', message: readError(error).message,
+      code: 'storage', stage: 'ipc', message: errorMessage(readError(error)),
       retryAfterSeconds: null, metricId: null,
     };
     throw failure;
@@ -814,6 +820,8 @@ export const native = {
   setPowerSettings: (keepAwakeWhileGenerating: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_power_settings', { keepAwakeWhileGenerating })),
   notificationStatus: () => command<NotificationStatus>('notification_status'),
   requestNotificationPermission: () => command<string>('request_notification_permission'),
+  /** Off pauses every running team first. Turning it on again resumes none. */
+  setAgentTeamsEnabled: (enabled: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_agent_teams_enabled', { enabled })),
   setRemoteSshEnabled: (enabled: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_remote_ssh_enabled', { enabled })),
   listRemoteTargets: async () => {
     const observation = ++remoteTargetObservation;
@@ -1553,7 +1561,12 @@ export const mobileRemote = {
 
 /** Autonomous Cross-CLI Agent Team backend orchestration API (R1 / R2). */
 export const agentTeam = {
-  list: () => command<TeamRecord[]>('team_list'),
+  list: () => command<TeamListItem[]>('team_list'),
+  getOverview: (teamId: string, offset = 0) => command<TeamOverview>('team_get_overview', { teamId, offset }),
+  getGraph: (teamId: string) => command<TeamGraph>('team_get_graph', { teamId }),
+  getTask: (teamId: string, taskId: string) => command<TeamTaskView>('team_get_task', { teamId, taskId }),
+  getActivity: (teamId: string, memberId: string | null = null, cursor: TeamActivityCursor | null = null) =>
+    command<TeamActivity>('team_get_activity', { teamId, memberId, cursor }),
   getBoard: (teamId: string, query: TeamBoardQuery) => command<TeamBoard>('team_get_board', { teamId, query }),
   taskChoices: (teamId: string, search: string, page: number) =>
     command<TeamTaskChoices>('team_task_choices', { teamId, search, page }),
@@ -1594,7 +1607,7 @@ export const agentTeam = {
       reviewerDecision: options?.reviewerDecision ?? null,
       reviewerNotes: options?.reviewerNotes ?? null,
     }),
-  approveTaskGate: (teamId: string, task: TeamTaskRecord, note: string | null = null) =>
+  approveTaskGate: (teamId: string, task: Pick<TeamTaskRecord, 'id' | 'startedAt' | 'gateRetries' | 'status'>, note: string | null = null) =>
     command<CompleteTaskResult>('team_approve_task_gate', {
       teamId, taskId: task.id, note,
       expected: { startedAt: task.startedAt, gateRetries: task.gateRetries, status: task.status },

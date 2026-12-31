@@ -8,9 +8,10 @@ import { Icon } from '../Icon';
 import { Badge, Button } from '../ui';
 import { batchWrites, coversBatchTargets, pendingBatchTargets, recordBatchResult } from './mcpBatchModel';
 import styles from './McpBatchImport.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 function failure(error: unknown) {
-  return error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+  return errorMessage(error);
 }
 
 /** Parse diagnostics are fixed. Name validation updates with the editable field. */

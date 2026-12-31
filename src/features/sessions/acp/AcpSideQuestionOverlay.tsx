@@ -5,6 +5,7 @@ import { Button, IconButton } from '../../../components/ui';
 import { acp } from '../../../lib/native';
 import type { AcpSideQuestionResult } from '../../../types/acp';
 import styles from './AcpSideQuestionOverlay.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 export type AcpSideQuestionOverlayProps = {
   open: boolean;
@@ -45,9 +46,7 @@ export function AcpSideQuestionOverlay({
       setResult(response);
     } catch (err) {
       if (seqRef.current !== seq) return;
-      const message = err && typeof err === 'object' && 'message' in err
-        ? String((err as { message?: unknown }).message ?? '')
-        : String(err ?? '');
+      const message = errorMessage(err);
       setError(message || t('sessions.btwFailed'));
       setResult(null);
     } finally {

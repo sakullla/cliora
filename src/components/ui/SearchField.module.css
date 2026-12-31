@@ -29,7 +29,7 @@
   border-color: var(--control-line-hover);
 }
 .field:focus-within {
-  border-color: var(--accent);
+  border-color: var(--focus);
   color: var(--accent);
 }
 .field[data-disabled="true"] {

@@ -18,7 +18,7 @@
 .item[data-selected="true"]:hover { background: var(--selected-hover); }
 .select { display: block; width: 100%; min-width: 0; min-height: 0; padding: var(--row-pad-x) var(--card-pad); border: 0; border-radius: 0; background: transparent; box-shadow: none; color: inherit; text-align: left; }
 .select:hover:not(:disabled) { border: 0; background: transparent; box-shadow: none; }
-.select:focus-visible { position: relative; z-index: 1; outline: 2px solid var(--accent); outline-offset: -3px; }
+.select:focus-visible { position: relative; z-index: 1; outline: 2px solid var(--focus); outline-offset: -3px; }
 .details { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card); overscroll-behavior: contain; }
 .detailsInner { display: grid; gap: 0; min-width: 0; }
 .detailsTop { position: sticky; top: 0; z-index: 2; display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--line); background: var(--surface-2); }

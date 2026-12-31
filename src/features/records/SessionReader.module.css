@@ -9,7 +9,7 @@
 .menuPair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .menuOutline { display: grid; max-height: 232px; margin: 0 0 var(--space-1) var(--space-4); overflow: auto; overscroll-behavior: contain; }
 .findRow { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; min-width: 0; gap: var(--space-1_5); }
-.findRow > button { color: var(--accent-ink); }
+.findRow > button { color: var(--link); }
 .visitShort { display: none; }
 @container reader (max-width: 560px) {
   .visitLabel { display: none; }
@@ -108,8 +108,8 @@
 .codeBlock[data-wrapped="true"] pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .codeBlock pre code { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; font-size: inherit; }
 .codeBlock code { overflow-wrap: normal; }
-.link { display: inline; min-height: 0; height: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--accent-ink); font-size: inherit; font-weight: inherit; line-height: inherit; text-align: left; white-space: normal; text-decoration: underline; text-decoration-color: var(--accent-line); text-underline-offset: 3px; cursor: text; -webkit-user-select: text; user-select: text; }
-.link:hover { color: var(--accent); text-decoration-color: var(--accent); }
+.link { display: inline; min-height: 0; height: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--link); font-size: inherit; font-weight: inherit; line-height: inherit; text-align: left; white-space: normal; text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 3px; cursor: text; -webkit-user-select: text; user-select: text; }
+.link:hover { color: var(--link); text-decoration-color: var(--link); }
 .imageNote { display: inline-block; padding: var(--space-0_5) var(--space-2); border: 1px dashed var(--line-strong); border-radius: var(--radius-xs); color: var(--text-3); }
 .tableScroll { max-width: 100%; overflow: auto; margin: var(--space-3) 0; }
 .tableScroll table { width: 100%; border-collapse: collapse; font-size: var(--fs-caption); }

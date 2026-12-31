@@ -11,6 +11,7 @@ import type {
 } from '../../types/mobileRemote';
 import { CONFIGURABLE_NOTIFY_EVENTS } from '../../types/mobileRemote';
 import type { Tone } from '../../lib/statusTone';
+import { errorMessage } from '../../lib/feedback';
 
 export const CLIORA_RELEASES_URL = 'https://github.com/sakullla/cliora/releases';
 export const DEFAULT_VAPID_SUBJECT = 'https://github.com/sakullla/cliora';
@@ -115,9 +116,9 @@ export type MobileHandoffTarget = {
 
 export function readMobileRemoteError(error: unknown, fallback: string): string {
   if (typeof error === 'string' && error.trim()) return error.trim();
-  if (error && typeof error === 'object' && 'message' in error) {
-    const msg = (error as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    const msg = errorMessage(error).trim();
+    if (msg) return msg;
   }
   return fallback;
 }

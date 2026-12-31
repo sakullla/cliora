@@ -7,6 +7,7 @@ import { accountReadyForSelection, accountStateLabel, useAccounts } from './Acco
 import i18n from '../../i18n';
 import styles from './AccountPicker.module.css';
 import { Button } from '../../components/ui';
+import { errorMessage } from '../../lib/feedback';
 
 export type AccountPickerProps = {
   toolId: string;
@@ -16,7 +17,7 @@ export type AccountPickerProps = {
 };
 
 function errorText(value: unknown) {
-  return value && typeof value === 'object' && 'message' in value ? String(value.message) : i18n.t('tools.accounts.operationFailed');
+  return errorMessage(value, i18n.t('tools.accounts.operationFailed'));
 }
 
 /** Owns navigation/login attempts, never the calling editor's draft or apply action. */

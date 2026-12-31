@@ -28,4 +28,4 @@
 .row small, .part, .handoff p { color: var(--text-3); font-size: var(--fs-caption); }
 .part { padding: var(--space-1_25); cursor: pointer; color: var(--text); }
 .part svg { flex: none; }
-.center :focus-visible, .handoff :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.center :focus-visible, .handoff :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

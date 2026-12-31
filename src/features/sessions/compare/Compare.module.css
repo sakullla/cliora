@@ -361,7 +361,7 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--accent-ink);
+  color: var(--link);
   font: inherit;
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);

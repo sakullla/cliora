@@ -22,6 +22,7 @@ import { Badge, Button, FilterChip } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 import { usageReset } from './usageDisplay';
 import { QuotaBar } from './QuotaBar';
+import { errorMessage } from '../../lib/feedback';
 
 function NativeLoginSkeleton() {
   return <div className="skeleton-page" aria-busy="true">{[0, 1].map((index) => <div className={accountStyles.nativeSkeleton} key={index}><span className="skeleton-block" /><span className="skeleton-block" /><span className="skeleton-block" /></div>)}</div>;
@@ -58,7 +59,7 @@ function impactSummary(impact: AccountImpact) {
   });
 }
 function errorText(value: unknown, fallback: string) {
-  return value && typeof value === 'object' && 'message' in value ? String(value.message) : fallback;
+  return errorMessage(value, fallback);
 }
 export function useAccounts(tool: string, active = true, remoteTargetId: string | null = null) {
   const remoteReads = useRemoteReads(remoteTargetId, tool, active);

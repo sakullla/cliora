@@ -225,7 +225,7 @@ test('shared components keep one shape per density in both themes, with reachabl
     for (const state of selection.states) expect(state, theme).toEqual({ fill: selection.fill, shadow: 'none', bar: 'none' });
 
     // Non-overlay primitives stay flat (no drop shadow), accent dots use --accent (not green --live),
-    // and focused text inputs darken their border instead of drawing a 3px halo ring.
+    // and focused text inputs turn their border to --focus instead of drawing a 3px halo ring.
     await page.locator('[data-part="fields"] .search-field input').focus();
     const chrome = await page.evaluate(() => {
       const colorOf = (token: string) => {
@@ -248,13 +248,14 @@ test('shared components keep one shape per density in both themes, with reachabl
         searchOutline: searchStyle.outlineStyle,
         accentDotColor: getComputedStyle(accentDot).backgroundColor,
         accentColor: colorOf('--accent'),
+        focusColor: colorOf('--focus'),
         liveColor: colorOf('--live'),
       };
     });
     for (const shadow of chrome.shadows) expect(shadow, theme).toBe('none');
     expect(chrome.searchShadow, theme).toBe('none');
     expect(chrome.searchOutline, theme).toBe('none');
-    expect(chrome.searchBorder, theme).toBe(chrome.accentColor);
+    expect(chrome.searchBorder, theme).toBe(chrome.focusColor);
     expect(chrome.accentDotColor, theme).toBe(chrome.accentColor);
     expect(chrome.accentDotColor, theme).not.toBe(chrome.liveColor);
     await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());

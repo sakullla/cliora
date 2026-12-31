@@ -3,6 +3,7 @@ import { native } from '../../lib/native';
 import type { Scope } from '../../types/native';
 import type { McpTargetResult, SkillTargetResult } from '../../types/resources';
 import i18n from '../../i18n';
+import { errorMessage } from '../../lib/feedback';
 
 type Target = { toolId: string; scope: Scope; projectPath: string | null; contextId?: string | null };
 const scopeKey = (target: Target) => JSON.stringify([target.toolId, target.scope, target.projectPath]);
@@ -76,7 +77,7 @@ export function useResourceContexts(tools: { id: string }[], placements: Target[
           if (workspace.effectiveContextId !== null && typeof workspace.effectiveContextId !== 'string') throw new Error(i18n.t('library.contexts.missingContext'));
           publish({ status: 'resolved', contextId: workspace.effectiveContextId });
         })
-        .catch((error: unknown) => publish({ status: 'failed', error: error && typeof error === 'object' && 'message' in error ? String(error.message) : i18n.t('library.contexts.readFailed') }));
+        .catch((error: unknown) => publish({ status: 'failed', error: errorMessage(error, i18n.t('library.contexts.readFailed')) }));
     }
     return () => { live = false; };
   }, [stamp]);

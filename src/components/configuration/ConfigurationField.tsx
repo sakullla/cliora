@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ConfigurationField as Field, ConfigurationIssue } from '../../types/configuration';
 import { ModelCombobox } from '../../features/tools/ModelCombobox';
 import styles from './configuration.module.css';
+import { errorMessage } from '../../lib/feedback';
 export type FieldPresentation = { label?: string; unit?: string; description?: string; nativeField?: string; origin?: 'explicit' | 'inherited' | 'unset' | 'unknown'; placeholder?: string; suggestions?: string[]; combobox?: boolean; catalog?: { supported: boolean; busy: boolean; fetch: () => void; error?: string | null } };
 
 type Props = {
@@ -54,7 +55,7 @@ export function ConfigurationField({ field, value, issues = [], disabled, resetE
     } catch (failure) {
       if (token !== request.current) return;
       localInput.current = true;
-      setError(failure instanceof Error ? failure.message : t('common.field.changeFailed'));
+      setError(failure instanceof Error ? errorMessage(failure) : t('common.field.changeFailed'));
       onValidityChange(false);
     }
   };

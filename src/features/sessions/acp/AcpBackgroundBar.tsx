@@ -5,6 +5,7 @@ import type { AcpBackground, AcpBackgroundItem, AcpTerminal, AcpTimelineItem } f
 import { visibleControls } from './acpView';
 import { useComposerPopover } from './useComposerPopover';
 import styles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 const SETTLED_STATES = new Set([
   'completed',
@@ -292,7 +293,7 @@ export const AcpBackgroundBar = memo(function AcpBackgroundBar({
                   setError('');
                   void onCancelWorkItem!(cancelKind, item.id, item.session)
                     .catch((value) => {
-                      setError(`${name} · ${String((value as { message?: string })?.message ?? value ?? '')}`);
+                      setError(`${name} · ${errorMessage(value)}`);
                       if (listRef.current) listRef.current.scrollTop = 0;
                     })
                     .finally(() => setStopping((current) => {

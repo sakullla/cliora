@@ -177,7 +177,7 @@ test('mobile stylesheets use tokens and the selection of the desktop, without bl
   assert.deepEqual(found, []);
 });
 
-test('the mobile app has the colors and corners of the desktop and no emerald accent', () => {
+test('the mobile app shares the corners and plain sizes of the desktop and has no emerald accent', () => {
   const themes = (file) => {
     const css = readFileSync(new URL(file, root), 'utf8');
     const dark = css.indexOf(':root[data-theme="dark"]');
@@ -186,19 +186,23 @@ test('the mobile app has the colors and corners of the desktop and no emerald ac
   };
   const desktop = themes('src/styles/tokens.css');
   const mobile = themes(mobileTokens);
-  // Type, spacing, layers and motion are the phone's own.
+  // The desktop is neutral graphite, the phone keeps its own colors: only sizes, corners and other
+  // plain values are shared. Type, spacing, layers and motion are the phone's own.
   const own = /^--(?:fs|fw|font|space|z|acp-fs|acp-lh)-|^--(?:ease|spring|fast|medium|slow)$/;
+  const colored = (tokens, value, depth = 0) => /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|color-mix|url|linear-gradient)\(|\btransparent\b/i.test(value)
+    || (depth < 8 && [...value.matchAll(/var\((--[\w-]+)\)/g)].some(([, name]) => tokens.has(name) && colored(tokens, tokens.get(name), depth + 1)));
+  let compared = 0;
   for (const theme of ['light', 'dark']) {
-    let compared = 0;
+    const all = new Map([...mobile.light, ...mobile[theme]]);
     for (const [name, value] of mobile[theme]) {
-      if (!name.startsWith('--') || own.test(name) || !desktop[theme].has(name)) continue;
+      if (!name.startsWith('--') || own.test(name) || !desktop[theme].has(name) || colored(all, value)) continue;
       assert.equal(value, desktop[theme].get(name), `${theme} ${name}`);
       compared += 1;
     }
-    assert.ok(compared > 80, `${theme}: only ${compared} tokens compared`);
     assert.equal(mobile[theme].get('--acp-running') ?? 'var(--live)', 'var(--live)');
     assert.notEqual(mobile[theme].get('--live'), mobile[theme].get('--accent'));
   }
+  assert.ok(compared >= 12, `only ${compared} tokens compared`);
   assert.equal(mobile.light.get('--fs-body'), '15px');
   assert.equal(mobile.light.get('--touch-min'), '44px');
 
@@ -328,4 +332,40 @@ test('the selection check finds bars, outlines and tints, and leaves marks and o
 test('a selected state is one neutral fill: no stylesheet uses the old style', () => {
   const offenders = new Map(files.map((file) => [file, oldSelection(readFileSync(new URL(file, root), 'utf8'))]).filter(([, found]) => found.length));
   assert.deepEqual([...offenders].flatMap(([file, found]) => found.map((item) => `${file}:${item}`)), []);
+});
+
+/*
+ * Blue names the focus, never --accent, which is the graphite of the primary button: a ring or a border
+ * in it would look like a frame. mobile-app/ keeps its own accent and is not checked.
+ */
+export function accentFocus(css) {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '));
+  const found = [];
+  for (const rule of text.matchAll(/([^{};]+)\{([^{}]*)\}/g)) {
+    if (!/:focus(?:-visible|-within)?(?![\w-])/.test(rule[1].replace(/:not\((?:[^()]|\([^()]*\))*\)/g, ''))) continue;
+    for (const { property, value } of declarations(`{${rule[2]}}`)) {
+      if (/^(?:outline|border|box-shadow)/.test(property) && /var\(\s*--accent/.test(value)) found.push(`${rule[1].trim().replace(/\s+/g, ' ')}: ${property}`);
+    }
+  }
+  return found;
+}
+
+test('focus rings and focused borders use --focus, not --accent', () => {
+  for (const css of [
+    '.a:focus-visible { outline: 2px solid var(--accent); }',
+    '.a:focus-within { border-color: var(--accent); }',
+    '.a:hover, .b:focus { box-shadow: 0 0 0 3px var(--accent-ring); }',
+    '@media (min-width: 1px) { .a:focus-visible { outline: 2px solid var(--accent-line); } }',
+  ]) assert.equal(accentFocus(css).length, 1, css);
+  for (const css of [
+    '.a:focus-visible { outline: 2px solid var(--focus); }',
+    '.a:not(:focus-visible) { border-color: var(--accent); }',
+    '.a[data-variant="primary"] { border-color: var(--accent); }',
+    '.a:focus-within { color: var(--accent); }',
+  ]) assert.deepEqual(accentFocus(css), [], css);
+  assert.deepEqual(files.flatMap((file) => accentFocus(readFileSync(new URL(file, root), 'utf8')).map((item) => `${file} ${item}`)), []);
+  const tokens = readFileSync(new URL('src/styles/tokens.css', root), 'utf8');
+  assert.match(tokens, /--focus-ring: 2px solid var\(--focus\);/);
+  assert.equal([...tokens.matchAll(/--focus: #/g)].length, 2, 'both themes define --focus');
+  assert.equal([...tokens.matchAll(/--link: #/g)].length, 2, 'both themes define --link');
 });

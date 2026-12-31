@@ -1,4 +1,5 @@
 import type { AcpMediaRecord } from '../../../types/acp';
+import { isProgramError, reportProgramError } from '../../../lib/programError.ts';
 
 /**
  * The pictures a conversation holds, read from the host by id (R25).
@@ -165,7 +166,10 @@ export function createAcpMediaStore(readBytes: (sessionId: string, mediaId: stri
           const url = bytes ? urls.create(blob.mimeType, bytes) : null;
           view = url ? { status: 'ready', url } : { status: 'failed', failure: { code: 'undecodable' } };
         } catch (value) {
-          const detail = String((value as { message?: string })?.message ?? value ?? '');
+          // The words for a program exception belong to the view: without a detail it states the plain reason.
+          const program = isProgramError(value);
+          if (program) reportProgramError(value);
+          const detail = program ? '' : String((value as { message?: string })?.message ?? value ?? '');
           view = { status: 'failed', failure: { code: 'load', ...(detail ? { detail } : {}) } };
         }
         if (views.get(key) !== loading) return;

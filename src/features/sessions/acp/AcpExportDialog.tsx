@@ -10,11 +10,12 @@ import type { AcpSessionSnapshot } from '../../../types/acp';
 import { formatAcpMarkdown, suggestedExportFilename } from './acpExport';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 const PREVIEW_MAX_CHARS = 12_000;
 
 function errorText(value: unknown): string {
-  return String((value as { message?: string })?.message ?? value);
+  return errorMessage(value);
 }
 
 function formatByteSize(bytes: number): string {

@@ -26,6 +26,7 @@ import { collectBatchablePermissions, runBatchApproval, type BatchApprovalResult
 import { accessTitleKey, displayPath, isAskUserItem, pendingRequest, previewText, toolKindOf, toolKindView, visibleControls } from './acpView';
 import acpStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 export type AcpAskUserItem = Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>;
 export type AcpActionDockItem = Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' | 'access' }>;
@@ -761,7 +762,7 @@ export function AcpActionDock({
     } catch (error) {
       submittedRef.current.delete(requestId);
       if (mountedRef.current) {
-        setAskSubmitError(String((error as { message?: string })?.message ?? error));
+        setAskSubmitError(errorMessage(error));
       }
     } finally {
       if (mountedRef.current) setUrlBusy('');
@@ -776,7 +777,7 @@ export function AcpActionDock({
       await onOpenUrlElicitation(elicitationId);
     } catch (error) {
       if (mountedRef.current) {
-        setAskSubmitError(String((error as { message?: string })?.message ?? error));
+        setAskSubmitError(errorMessage(error));
       }
     } finally {
       if (mountedRef.current) setUrlBusy('');
@@ -854,7 +855,7 @@ export function AcpActionDock({
       await handleRespondElicitation(activeAskStep.requestId, 'cancel', null);
     } catch (error) {
       if (mountedRef.current) {
-        setAskSubmitError(String((error as { message?: string })?.message ?? error));
+        setAskSubmitError(errorMessage(error));
       }
     } finally {
       askBatchRunningRef.current = false;

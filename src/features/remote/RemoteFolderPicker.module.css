@@ -28,7 +28,7 @@
 .crumbs:hover .editPath, .editPath:focus-visible { opacity: 1; }
 .editPath:hover:not(:disabled) { background: var(--surface); color: var(--text); }
 .pathForm { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
-.pathInput { width: 100%; height: calc(var(--control-h) + var(--space-0_5)); padding: 0 calc(var(--space-12) + var(--space-2)) 0 var(--space-2_5); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: inherit; font-size: var(--fs-caption); box-shadow: 0 0 0 3px var(--accent-ring); -webkit-user-select: text; user-select: text; }
+.pathInput { width: 100%; height: calc(var(--control-h) + var(--space-0_5)); padding: 0 calc(var(--space-12) + var(--space-2)) 0 var(--space-2_5); border: 1px solid var(--focus); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: inherit; font-size: var(--fs-caption); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 18%, transparent); -webkit-user-select: text; user-select: text; }
 .pathInput:focus { outline: none; }
 .pathForm > kbd { position: absolute; top: 50%; right: var(--space-2); transform: translateY(-50%); font-size: var(--fs-micro); pointer-events: none; }
 

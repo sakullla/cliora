@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { transformWithOxc } from 'vite';
+import { feedbackUrl, programErrorUrl } from './helpers/feedback-module.mjs';
 
 const transpilePath = async rel => (await transformWithOxc(readFileSync(new URL(rel, import.meta.url), 'utf8'), rel)).code;
 const transpile = name => transpilePath(`../../src/lib/${name}.ts`);
@@ -14,9 +15,12 @@ async function loadNative() {
     transpilePath('../../src/features/remote/remotePath.ts'),
     transpile('secretCommands'),
   ]);
+  const feedback = await feedbackUrl();
   const code = nativeCode.replace(/^import .+;$/gm, line => {
     if (line.includes('./remoteOperations')) return `const { RemoteOperations, remoteCacheDomain } = await import('${moduleUrl(remoteOpsCode)}');`;
     if (line.includes('../features/remote/remotePath')) return `const { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } = await import('${moduleUrl(remotePathCode)}');`;
+    if (line.includes('./feedback')) return `const { errorMessage, PROGRAM_ERROR_CODE } = await import('${feedback}');`;
+    if (line.includes('./programError')) return `const { isProgramError, reportProgramError } = await import('${programErrorUrl}');`;
     if (line.includes('./orderedCommands')) return `const { afterPending, inOrder } = await import('${new URL('../../src/lib/orderedCommands.ts', import.meta.url)}');`;
     if (line.includes('./secretCommands')) return `const { prepareLocalSecretPrompt } = await import('${moduleUrl(secretCommandsCode)}');`;
     if (line.includes('@tauri-apps/api/core')) return 'const invoke = (...args) => globalThis.__targetIdentityInvoke(...args); const isTauri = () => true;';

@@ -16,6 +16,7 @@ import {
 import { taskChanges } from '../taskCenterModel';
 import type { BroadcastOutcome } from './compareBroadcast';
 import styles from './Compare.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 export type CompareSummaryDrawerProps = {
   open: boolean;
@@ -322,7 +323,7 @@ export function CompareSummaryDrawer({
       .catch((err) => {
         if (abSeqRef.current !== seq) return;
         setAbDiff(null);
-        setAbError(err instanceof Error ? err.message : String(err ?? t('sessions.compareAbDiffFailed')));
+        setAbError(errorMessage(err ?? t('sessions.compareAbDiffFailed')));
         setAbLoading(false);
       });
     return () => { abSeqRef.current += 1; };
@@ -356,7 +357,7 @@ export function CompareSummaryDrawer({
       if (latest.managed && latest.worktreePath === path && latest.otherRunningSessions.length === 1
         && latest.otherRunningSessions[0] === id) await onCloseCandidate(id);
     } catch (error) {
-      if (generation === checkGeneration.current) setCleanupError(String(error));
+      if (generation === checkGeneration.current) setCleanupError(errorMessage(error));
     } finally {
       if (generation === checkGeneration.current) {
         setCleaning(false);
@@ -421,7 +422,7 @@ export function CompareSummaryDrawer({
         } catch (err) {
           if (generation !== checkGeneration.current) break;
           update(null);
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = errorMessage(err);
           nextFailedByCandidate[item.candidateId] = msg;
           failures.push(`${item.label}: ${msg}`);
         }
@@ -470,7 +471,7 @@ export function CompareSummaryDrawer({
           });
         } catch (err) {
           if (generation === checkGeneration.current) {
-            setFailedCleanupByCandidate((prev) => ({ ...prev, [item.candidateId]: err instanceof Error ? err.message : String(err) }));
+            setFailedCleanupByCandidate((prev) => ({ ...prev, [item.candidateId]: errorMessage(err) }));
           }
         }
         return;
@@ -531,7 +532,7 @@ export function CompareSummaryDrawer({
       else setBroadcastError(t('sessions.compareBroadcastSessionEnded'));
     } catch (err) {
       if (broadcastAttempt.current !== attempt) return;
-      setBroadcastError(err instanceof Error ? err.message : String(err ?? t('sessions.compareBroadcastFailed')));
+      setBroadcastError(errorMessage(err ?? t('sessions.compareBroadcastFailed')));
     } finally {
       if (broadcastAttempt.current === attempt) {
         broadcastAttempt.current = null;

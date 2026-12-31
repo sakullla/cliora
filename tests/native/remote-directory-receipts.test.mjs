@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { transformWithOxc } from 'vite';
+import { feedbackUrl } from './helpers/feedback-module.mjs';
 
 const source = readFileSync(new URL('../../src/features/remote/directoryReceipts.ts', import.meta.url), 'utf8');
 const code = (await transformWithOxc(source, 'directoryReceipts.ts')).code
   .replace(/import \{ useSyncExternalStore \} from ['"]react['"];/, 'const useSyncExternalStore = (_subscribe, snapshot) => snapshot();')
-  .replace(/import \{ native \} from ['"]\.\.\/\.\.\/lib\/native['"];/, 'const native = globalThis.__directoryReceiptNative;');
+  .replace(/import \{ native \} from ['"]\.\.\/\.\.\/lib\/native['"];/, 'const native = globalThis.__directoryReceiptNative;')
+  .replace(/['"]\.\.\/\.\.\/lib\/feedback['"]/, `'${await feedbackUrl()}'`);
 
 let serial = 0;
 async function loadStore(native) {

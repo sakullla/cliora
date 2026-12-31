@@ -16,7 +16,7 @@ import { applyParsedServer, blankMcpDraft, editableRowsOf, hasMcpIssues, isRemot
 import { McpFormFields } from '../../components/mcp/McpFormFields';
 import { McpBatchImport, type McpBatchItem } from '../../components/mcp/McpBatchImport';
 import { useFeedback } from '../../lib/toast';
-import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
 import type { Project } from '../../types/launch';
@@ -31,7 +31,7 @@ import i18n from '../../i18n';
 import styles from './LibraryMcp.module.css';
 
 function failure(error: unknown) {
-  return error && typeof error === 'object' && 'message' in error ? String(error.message) : i18n.t('tools.workspace.operationFailed');
+  return errorMessage(error, i18n.t('tools.workspace.operationFailed'));
 }
 
 type EditorState = { draft: McpDraft; envRows: KeyValueRow[]; headerRows: KeyValueRow[] };

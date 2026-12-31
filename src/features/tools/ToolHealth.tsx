@@ -17,6 +17,7 @@ import type {
   RegisteredToolWorkspace,
 } from '../../types/native';
 import styles from './ToolHealth.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 type Props = {
   open: boolean;
@@ -126,7 +127,7 @@ export function ToolHealth({
       setDoctorReport(report);
     } catch (err) {
       if (seq !== doctorRequest.current) return;
-      const detail = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
+      const detail = errorMessage(err);
       setDoctorError(t('tools.doctor.loadFailed', { detail }));
     } finally {
       if (seq === doctorRequest.current) setDoctorLoading(false);
@@ -189,7 +190,7 @@ export function ToolHealth({
       await native.launchCliLogin(tool.id);
       setNotice(t('tools.health.loginRequested'));
     } catch (error) {
-      setNotice((error as { message?: string })?.message || t('tools.health.loginFailed'));
+      setNotice(errorMessage(error, '') || t('tools.health.loginFailed'));
     } finally { setLoginBusy(false); }
   }
 

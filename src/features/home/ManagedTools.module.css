@@ -42,7 +42,7 @@
   white-space: nowrap;
 }
 .name strong { font-size: var(--fs-body); font-weight: var(--fw-medium); }
-.name:hover, .create:hover { color: var(--accent-ink); }
+.name:hover, .create:hover { color: var(--link); }
 .name:hover strong { text-decoration: underline; text-underline-offset: .18em; }
 .name:focus-visible, .create:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .create { gap: var(--space-1); padding-inline: var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); }
@@ -129,12 +129,12 @@
 .row[data-missing] .rowActions > .recovery {
   order: 1;
   opacity: 1;
-  color: var(--accent-ink);
+  color: var(--link);
   font-weight: var(--fw-medium);
 }
 .row[data-missing] .rowActions > .recovery:hover:not(:disabled) {
   background: var(--selected);
-  color: var(--accent-ink);
+  color: var(--link);
 }
 .row[data-missing] .rowActions > :last-child { order: 2; }
 .row[data-missing] .rowActions > .recheck { opacity: 0; }
@@ -151,8 +151,8 @@
 .row[data-attention] .switch { grid-row: 1; grid-column: 3; }
 .row[data-attention] .rowActions { grid-row: 1; grid-column: 4; }
 .row[data-attention] .rowActions > * { opacity: 1; }
-.row[data-attention] .rowActions > .recovery { color: var(--accent-ink); font-weight: var(--fw-medium); }
-.row[data-attention] .rowActions > .recovery:hover:not(:disabled) { background: var(--selected); color: var(--accent-ink); }
+.row[data-attention] .rowActions > .recovery { color: var(--link); font-weight: var(--fw-medium); }
+.row[data-attention] .rowActions > .recovery:hover:not(:disabled) { background: var(--selected); color: var(--link); }
 
 .note {
   grid-column: 1 / -1;

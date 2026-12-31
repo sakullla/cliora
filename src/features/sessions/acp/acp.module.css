@@ -96,12 +96,12 @@ details[open] > summary > .disclosure,
 .diffDrawerActionBtn:focus-visible, .diffDrawerFileBtn:focus-visible, .diffTwiglaneBtn:focus-visible,
 .subagentToggle:focus-visible, .structuredMessageToggle:focus-visible,
 .selectionAction:focus-visible {
-  outline: 2px solid var(--accent); outline-offset: 1px;
+  outline: 2px solid var(--focus); outline-offset: 1px;
 }
 /* The timeline is one large focus target: the keyboard gets a thin, quiet inset line
    instead of a ring around the whole conversation, and a click or scroll gets none. */
 .timeline:focus { outline: none; }
-.timeline:focus-visible { outline: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); outline-offset: -1px; }
+.timeline:focus-visible { outline: 1px solid color-mix(in srgb, var(--focus) 55%, var(--line)); outline-offset: -1px; }
 .timelineFrame :focus:not(:focus-visible) { outline: none; }
 .inlineActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 /* A long command, whole and copyable once its step is open (R18). */
@@ -625,7 +625,7 @@ details[open] > summary > .disclosure,
 .imageThumb:hover:not(:disabled) > img { transform: scale(1.02); }
 .imageThumb:hover:not(:disabled) .imageThumbZoom,
 .imageThumb:focus-visible .imageThumbZoom { opacity: 1; }
-.imageThumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.imageThumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .imagePlaceholder {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1);
   min-width: 124px; max-width: 186px; min-height: 80px; padding: var(--space-2) var(--space-3);
@@ -756,7 +756,7 @@ details[open] > summary > .disclosure,
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .sessionIdChip:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); color: var(--text); box-shadow: none; }
-.sessionIdChip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sessionIdChip:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .sessionIdChip[data-copy-result='copied'] { border-color: color-mix(in srgb, var(--success) 40%, transparent); color: var(--success); }
 .sessionIdChip[data-copy-result='failed'] { color: var(--danger); }
 /* The labels read in order even when a narrow pane wraps them. */
@@ -834,7 +834,7 @@ details[open] > summary > .disclosure,
 .codeFold:has(+ [data-code-path]) { flex: 0 0 auto; max-width: 55%; }
 .codeFold:hover:not(:disabled), .codeFold:active:not(:disabled) { background: transparent; box-shadow: none; transform: none; }
 .codeFold:hover .codeLanguage { color: var(--text); }
-.codeFold:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.codeFold:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .codeFoldChevron { flex: none; color: var(--text-3); transition: transform var(--fast) var(--ease); }
 .codeFold[aria-expanded='true'] .codeFoldChevron { transform: rotate(90deg); }
 .codeSummary {
@@ -1022,7 +1022,7 @@ details[open] > summary > .disclosure,
   box-shadow: none;
 }
 .collapseRail:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
 .process[data-state='running'] > .processBody > .collapseRail {
@@ -1055,7 +1055,7 @@ details[open] > summary > .disclosure,
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .processFilesFilterBox:focus-within {
-  border-color: var(--accent);
+  border-color: var(--focus);
   color: var(--accent);
 }
 .processFilesFilter,
@@ -1073,7 +1073,7 @@ details[open] > summary > .disclosure,
   border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); cursor: pointer;
 }
 .processFilesClear:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.processFilesClear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.processFilesClear:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .processFileLocate {
   appearance: none; box-shadow: none;
   display: inline-grid; flex: none; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0;
@@ -1081,7 +1081,7 @@ details[open] > summary > .disclosure,
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .processFileLocate:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.processFileLocate:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.processFileLocate:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .processFilesEmpty { margin: 0; padding: var(--space-2); color: var(--text-3); font-size: var(--fs-micro); text-align: center; }
 .processPager { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-1); }
 
@@ -1434,7 +1434,7 @@ details[open] > summary > .disclosure,
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .diffSkipBtn:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.diffSkipBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.diffSkipBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .diffSkipHint { color: var(--text-2); font-family: var(--font-sans); font-weight: var(--fw-medium); }
 .diffMoreBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--line); background: var(--acp-surface-subtle); }
 
@@ -1516,7 +1516,7 @@ details[open] > summary > .disclosure,
 .diffSplitCell:focus-within .diffCommentTrigger,
 .diffCommentTrigger:focus-visible { opacity: 1; pointer-events: auto; }
 .diffCommentTrigger:hover { background: color-mix(in srgb, var(--accent) 86%, var(--text)); box-shadow: none; }
-.diffCommentTrigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.diffCommentTrigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 @media (hover: none) {
   .diffRow:has(.diffCommentTrigger), .diffSplitCell:has(.diffCommentTrigger) { min-height: var(--control-h-xs); }
   .diffRow:has(.diffCommentTrigger) > .diffLineNo, .diffSplitLineNo:has(.diffCommentTrigger) {
@@ -1557,7 +1557,7 @@ details[open] > summary > .disclosure,
 }
 .diffCommentActionBtn:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .diffCommentActionBtn[data-tone='danger']:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
-.diffCommentActionBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.diffCommentActionBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .diffCommentBody { margin: 0; color: var(--text); font-size: var(--fs-caption); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .diffCommentComposerHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .diffCommentLimitNote { color: var(--warning); font-size: var(--fs-micro); }
@@ -1568,7 +1568,7 @@ details[open] > summary > .disclosure,
   background: var(--acp-canvas); color: var(--text);
   font-family: var(--font-sans); font-size: var(--fs-micro); line-height: 1.5; resize: vertical;
 }
-.diffCommentTextarea:focus { outline: none; border-color: var(--accent); box-shadow: none; }
+.diffCommentTextarea:focus { outline: none; border-color: var(--focus); box-shadow: none; }
 .diffCommentEditorActions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1_5); }
 .diffCommentCancelBtn,
 .diffCommentSaveBtn {
@@ -1585,7 +1585,7 @@ details[open] > summary > .disclosure,
 .diffCommentSaveBtn:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); box-shadow: none; }
 .diffCommentSaveBtn:disabled { opacity: .45; cursor: not-allowed; }
 .diffCommentCancelBtn:focus-visible,
-.diffCommentSaveBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.diffCommentSaveBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* An embedded terminal can name a different command from its parent step. */
 .terminal > .note { padding: var(--space-2) var(--space-3); }
@@ -1702,7 +1702,7 @@ details[open] > summary > .disclosure,
   cursor: pointer; transition: background-color var(--fast) var(--ease);
 }
 .permPreviewToggle:hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
-.permPreviewToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.permPreviewToggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* The approval card's secondary menu (ADR-9): one quiet "⋯" beside "Not now". */
 /* The "⋯" at the end of a card's actions is as high as they are. */
 .actionMore {
@@ -1839,7 +1839,7 @@ details[open] > summary > .disclosure,
 button.autoApproveRow { cursor: pointer; }
 button.autoApproveRow:hover { background: var(--row-hover); color: var(--text-2); box-shadow: none; }
 button.autoApproveRow:active { transform: none; box-shadow: none; }
-button.autoApproveRow:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button.autoApproveRow:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .autoApproveChevron { flex: none; color: var(--text-3); opacity: 0.72; transition: transform var(--fast) var(--ease), opacity var(--fast) var(--ease); }
 .autoApprove[data-open] .autoApproveChevron { transform: rotate(90deg); opacity: 1; }
 .autoApproveBadge {
@@ -1943,7 +1943,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .turnRegenerateAction:hover, .turnRegenerateAction:focus-visible,
 .segmentRow:is(:hover, :focus-within) + .segmentRow .turnRegenerateAction { opacity: 1; }
 .turnRegenerateAction:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.turnRegenerateAction:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.turnRegenerateAction:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* Subtasks share the same disclosure row as the rest of the conversation. */
 .subagent, .subagentGroup { display: flex; flex-direction: column; min-width: 0; }
 .subagent > .error { padding: var(--space-1) var(--space-2) var(--space-1) var(--space-5); }
@@ -2129,7 +2129,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   border-radius: var(--radius-sm); background: var(--acp-code-bg); color: var(--text-2);
   font-family: var(--font-mono); font-size: var(--fs-micro); white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.subagentRawText:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.subagentRawText:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .subagentHistoryStatus {
   display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5);
   font-size: var(--fs-micro); color: var(--text-3);
@@ -2170,11 +2170,11 @@ button.autoApproveRow:hover .autoApproveSubject,
 .dockReceiptAction {
   appearance: none; box-shadow: none; display: inline-flex; flex: none; align-items: center;
   height: 26px; min-height: 0; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm);
-  background: transparent; color: var(--accent-ink); font: inherit; font-size: var(--fs-caption); font-weight: var(--fw-medium);
+  background: transparent; color: var(--link); font: inherit; font-size: var(--fs-caption); font-weight: var(--fw-medium);
   white-space: nowrap; cursor: pointer; transition: background-color var(--fast) var(--ease);
 }
 .dockReceiptAction:hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
-.dockReceiptAction:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dockReceiptAction:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* Built-in Diff preview drawer (R5): docked side panel at >= 1040px, overlay drawer below. */
 .diffDrawer {
@@ -2196,10 +2196,10 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerResizer:hover::after,
 .diffDrawerResizer:focus-visible::after,
 .diffDrawer[data-resizing] .diffDrawerResizer::after {
-  background: var(--accent);
+  background: var(--focus);
 }
 .diffDrawerResizer:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .diffDrawer:focus { outline: none; }
@@ -2606,7 +2606,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffHunkHeadStats { display: inline-flex; flex: none; gap: var(--space-1); font-size: var(--fs-micro); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
 .diffHunkHeadToggle { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; min-height: 24px; padding: 0 var(--space-1); margin-left: calc(-1 * var(--space-1)); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); box-shadow: none; cursor: pointer; }
 .diffHunkHeadToggle:hover { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.diffHunkHeadToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.diffHunkHeadToggle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .diffHunkKeptGlyph { flex: none; color: var(--success); }
 .diffHunkGroup[data-folded] > .diffHunkHead { background: color-mix(in srgb, var(--success) 6%, var(--acp-code-bg)); }
 .diffHunkActionsCell { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); margin-left: auto; font-family: var(--font-sans); }
@@ -2615,4 +2615,4 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffHunkActionBtn[data-tone='danger']:hover:not(:disabled, [aria-disabled='true']) { background: var(--acp-diff-del-bg); color: var(--acp-diff-del-ink); }
 .diffHunkActionBtn[data-tone='keep']:hover:not(:disabled, [aria-disabled='true']) { background: var(--acp-diff-add-bg); color: var(--acp-diff-add-ink); }
 .diffHunkActionBtn:disabled, .diffHunkActionBtn[aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
-.diffHunkActionBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.diffHunkActionBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

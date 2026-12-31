@@ -101,7 +101,7 @@
 }
 
 .group > button:focus-visible {
-  outline: var(--focus-ring, 2px solid var(--accent));
+  outline: var(--focus-ring, 2px solid var(--focus));
   outline-offset: -3px;
 }
 
@@ -242,7 +242,7 @@
 }
 
 .dialog button:focus-visible {
-  outline: var(--focus-ring, 2px solid var(--accent));
+  outline: var(--focus-ring, 2px solid var(--focus));
   outline-offset: 2px;
 }
 

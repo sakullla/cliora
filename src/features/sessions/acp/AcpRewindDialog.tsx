@@ -14,6 +14,7 @@ import {
 } from './rewindModel';
 import acpStyles from './acp.module.css';
 import styles from './AcpInspector.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 /** How a confirmed rewind ended: done, or failed with the code undo it left (if any). */
 export type AcpRewindOutcome =
@@ -95,7 +96,7 @@ export function AcpRewindDialog({
     loadPreview()
       .then((data) => { if (alive) setPreview({ loading: false, data, error: '' }); })
       .catch((value) => {
-        const error = String((value as { message?: string })?.message ?? value ?? '').trim() || t('sessions.acpRetryFailed');
+        const error = errorMessage(value).trim() || t('sessions.acpRetryFailed');
         if (alive) setPreview({ loading: false, data: null, error });
       });
     return () => { alive = false; };

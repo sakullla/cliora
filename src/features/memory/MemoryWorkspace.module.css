@@ -65,7 +65,7 @@ nav > .row { grid-template-columns: minmax(0, 1fr) auto; align-content: center; 
 
 .raw { margin: 0; color: var(--text); font-family: inherit; font-size: var(--fs-body); line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .idInput { display: flex; align-items: center; min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color var(--fast) var(--ease); }
-.idInput:focus-within { border-color: var(--accent); }
+.idInput:focus-within { border-color: var(--focus); }
 .conflictDialog { display: grid; gap: var(--space-3); min-width: 0; }
 .idInput[data-invalid] { border-color: var(--danger); }
 .idInput > input, .idInput > input:focus { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; box-shadow: none; background: transparent; }

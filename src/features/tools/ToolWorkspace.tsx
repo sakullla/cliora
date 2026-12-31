@@ -23,7 +23,7 @@ import { preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { ensureRemoteProject, lastRemoteDir, rememberRemoteDir, useRemoteFolderPicker } from '../remote/remoteLaunch';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
-import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure } from '../../lib/feedback';
 import type { UsageQuery } from '../../types/usage';
 import { AccountsPanel, useAccounts } from './AccountsPanel';
 import { ProfileQuota, profileQueries, queryLabel, QuotaEditor, QuotaRefreshAction, useUsageQuota } from './UsageQuota';
@@ -60,7 +60,7 @@ import { Badge, Button, FilterChip, IconButton, InlineMeta, StatePanel, StatusBa
 import i18n from '../../i18n';
 import styles from './ToolWorkspace.module.css';
 
-const errorText = (value: unknown) => value && typeof value === 'object' && 'message' in value ? String(value.message) : i18n.t('tools.workspace.operationFailed');
+const errorText = (value: unknown) => errorMessage(value, i18n.t('tools.workspace.operationFailed'));
 function host(address?: string) { try { return address ? new URL(address).host : ''; } catch { return i18n.t('tools.workspace.hostUnknown'); } }
 function cleanRemoteVersion(value?: string | null) {
   const text = value?.trim() ?? '';

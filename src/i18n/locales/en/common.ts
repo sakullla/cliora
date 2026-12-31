@@ -59,6 +59,8 @@ export default {
     retry: 'Please try again.',
     unavailable: 'The native service is temporarily unavailable',
     reopen: 'Please reopen the desktop app.',
+    program: 'The app hit an unexpected error and this step may not have finished',
+    programNext: 'Try again. If it keeps failing, reopen the app.',
   },
   externalLink: {
     openFailed: 'Could not open the system browser. Copy the link into your browser.',

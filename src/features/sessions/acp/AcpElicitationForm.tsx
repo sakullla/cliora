@@ -11,6 +11,7 @@ import {
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 import cardStyles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 export type ElicitationAction = 'accept' | 'decline' | 'cancel';
 
@@ -54,7 +55,7 @@ function UrlElicitationCard({
     setBusy(action);
     setFailure('');
     try { await onRespond(item.requestId, action); }
-    catch (value) { setFailure(String((value as { message?: string })?.message ?? value)); }
+    catch (value) { setFailure(errorMessage(value)); }
     finally { setBusy(''); }
   }
 
@@ -63,7 +64,7 @@ function UrlElicitationCard({
     setBusy('open');
     setFailure('');
     try { await onOpen(item.elicitationId); }
-    catch (value) { setFailure(String((value as { message?: string })?.message ?? value)); }
+    catch (value) { setFailure(errorMessage(value)); }
     finally { setBusy(''); }
   }
 
@@ -251,7 +252,7 @@ export function AcpElicitationForm({
     setBusy(action);
     setFailure('');
     try { await onRespond(item.requestId, action, content); }
-    catch (value) { setFailure(String((value as { message?: string })?.message ?? value)); }
+    catch (value) { setFailure(errorMessage(value)); }
     finally { setBusy(''); }
   }
 

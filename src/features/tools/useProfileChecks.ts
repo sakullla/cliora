@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { native, nativeAvailable } from '../../lib/native';
 import { useFeedback } from '../../lib/toast';
 import type { CheckStep, RegisteredToolWorkspace } from '../../types/native';
+import { errorMessage } from '../../lib/feedback';
 
 type ProfileCheck = Omit<CheckStep, 'state' | 'message'> & {
   state: CheckStep['state'] | 'running' | 'cancelled' | 'missing';
@@ -32,8 +33,7 @@ export function useProfileChecks(toolId: string, context: string, workspace: Reg
   }, [context, revision]);
 
   function errorDetail(failure: unknown) {
-    return failure && typeof failure === 'object' && 'message' in failure
-      ? String(failure.message) : t('tools.workspace.operationFailed');
+    return errorMessage(failure, t('tools.workspace.operationFailed'));
   }
 
   async function runSpeedChecks(profileIds: string[] | null) {

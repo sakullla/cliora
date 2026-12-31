@@ -72,6 +72,7 @@ import { setInspectorWidth, useInspectorWidth } from './inspectorWidthPreference
 import { AcpRepositoryRootContext, changedFileLabel, changedFilePath } from './repositoryPath';
 import acpStyles from './acp.module.css';
 import styles from './AcpInspector.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 export type { AcpFilesScope };
 
@@ -502,7 +503,7 @@ export const AcpInspector = memo(function AcpInspector({
     void onPreviewRevert(turnId, path).then(
       (preview) => setRevertDialog(cur => cur === request ? { ...cur, loading: false, preview } : cur),
       (err) => {
-        const error = String((err as { message?: string })?.message ?? err ?? '').trim() || t('sessions.acpRetryFailed');
+        const error = errorMessage(err).trim() || t('sessions.acpRetryFailed');
         setRevertDialog(cur => cur === request ? { ...cur, loading: false, error } : cur);
       },
     );
@@ -518,7 +519,7 @@ export const AcpInspector = memo(function AcpInspector({
       setRevertDialog((cur) => (cur ? {
         ...cur,
         reverting: false,
-        error: String((err as { message?: string })?.message ?? err),
+        error: errorMessage(err),
       } : cur));
     }
   }, [revertDialog, onRevertCheckpoint, turnBusy]);
@@ -533,7 +534,7 @@ export const AcpInspector = memo(function AcpInspector({
       (err) => {
         setOpeningTwiglane(false);
         setActionErrorKind('twiglane');
-        setActionError(String((err as { message?: string })?.message ?? err));
+        setActionError(errorMessage(err));
       },
     );
   }, [onOpenTwiglane, openingTwiglane]);
@@ -890,7 +891,7 @@ export const AcpInspector = memo(function AcpInspector({
                           type="button"
                           className={styles.twiglaneBtn}
                           data-acp-inspector-twiglane-fallback-terminal=""
-                          onClick={() => { void Promise.resolve(onOpenCompanionTerminal()).catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? ''))); }}
+                          onClick={() => { void Promise.resolve(onOpenCompanionTerminal()).catch((value) => setActionError(errorMessage(value))); }}
                         >
                           <Icon name="terminal" size={11} />
                           <span>{t('sessions.acpDiffFallbackTerminal')}</span>

@@ -24,7 +24,7 @@ import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, StatusBadge } from '../../components/ui';
 import { displayPath } from '../../lib/paths';
-import { extractRemoteAgentFailure, launchFailureDetail } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure, launchFailureDetail } from '../../lib/feedback';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { ensureRemoteProject, forgetRemoteDir, lastRemoteDir, rememberRemoteDir, rememberedRemoteDir, useRemoteFolderPicker } from '../remote/remoteLaunch';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
@@ -61,7 +61,7 @@ let lastLaunchDirectory = '';
 function message(value: unknown): string {
   const routed = launchFailureDetail(value);
   if (routed) return routed;
-  return value && typeof value === 'object' && 'message' in value ? String(value.message) : i18n.t('home.tools.operationFailed');
+  return errorMessage(value, i18n.t('home.tools.operationFailed'));
 }
 
 function errorCode(value: unknown): string {

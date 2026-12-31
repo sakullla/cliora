@@ -27,6 +27,7 @@ import { chooseReviewer, editTask, taskInput, type EditableTask } from './taskDr
 import { limitDraft, parseLimits, TeamLimitFields } from './TeamLimitFields';
 import { TeamTaskFields } from './TeamTaskFields';
 import styles from './TeamLaunchDialog.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 export type TeamLaunchDialogProps = {
   open: boolean;
@@ -209,9 +210,7 @@ function TeamLaunchForm({
       await onCreated(detail, autoLaunch);
       onClose();
     } catch (err) {
-      const message = err && typeof err === 'object' && 'message' in err
-        ? String((err as { message?: unknown }).message ?? '')
-        : String(err ?? '');
+      const message = errorMessage(err);
       setError(message || t('sessions.teamCreateFailed'));
     } finally {
       setSubmitting(false);

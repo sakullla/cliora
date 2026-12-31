@@ -104,12 +104,12 @@
 }
 
 .resizer:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
 .resizer:focus-visible::after {
-  background: var(--accent);
+  background: var(--focus);
 }
 
 /* ---------- Focused Changes Drawer Overview (R4) ---------- */
@@ -230,7 +230,7 @@
 
 .iconBtn:focus-visible,
 .miniIconBtn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -367,7 +367,7 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--accent-ink);
+  color: var(--link);
   box-shadow: none;
   font: inherit;
   font-size: var(--fs-caption);
@@ -430,7 +430,7 @@
 
 .fileMain:focus-visible,
 .fileRevertBtn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -782,7 +782,7 @@
 }
 
 .diffBackBtn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -894,7 +894,7 @@
 }
 
 .diffHunkBtn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -1308,7 +1308,7 @@
   text-overflow: ellipsis;
 }
 .commentsPreviewPathBtn > span:last-child, .commentsPreviewPath > span:last-child { flex: none; }
-.commentsPreviewPathBtn:hover { color: var(--accent-ink); text-decoration: underline; box-shadow: none; }
+.commentsPreviewPathBtn:hover { color: var(--link); text-decoration: underline; box-shadow: none; }
 .commentsPreviewItem [data-acp-comment-stale] { color: var(--warning); }
 .commentsPreviewSent { margin-left: auto; }
 .commentsPreviewSent + .miniIconBtn { margin-left: 0; }
@@ -1722,7 +1722,7 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
-.stepsLocateBtn:hover { background: var(--row-hover); color: var(--accent-ink); }
+.stepsLocateBtn:hover { background: var(--row-hover); color: var(--link); }
 .stepsLocateBtn:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 @media (hover: none) {
   .stepsItemCard { padding-right: var(--space-7); }

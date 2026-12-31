@@ -9,7 +9,7 @@
   background: var(--surface-2);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.code-editor:focus-within { border-color: var(--accent); outline: var(--focus-ring); outline-offset: -1px; box-shadow: 0 0 0 3px var(--accent-ring); }
+.code-editor:focus-within { border-color: var(--focus); outline: var(--focus-ring); outline-offset: -1px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 18%, transparent); }
 .code-editor .cm-editor { min-height: 220px; color: var(--text); background: var(--surface-2); font: 13px/1.7 var(--font-mono); }
 .code-editor .cm-scroller { min-height: 220px; max-height: 440px; overflow: auto; line-height: 1.7; font-family: var(--font-mono); }
 .code-editor .cm-content { padding: var(--space-3) var(--space-2); caret-color: var(--accent); cursor: text; -webkit-user-select: text; user-select: text; }

@@ -31,6 +31,7 @@ import {
   toolStatusKey,
 } from './acpView';
 import styles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
 const ToolBody = memo(AcpToolBody, toolBodyPropsEqual);
@@ -509,7 +510,7 @@ export const AcpStep = memo(function AcpStep({
         setStopping(true);
         setStopError('');
         void onCancelWorkItem('tool', call.callId, call.subagent)
-          .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
+          .catch((value) => setStopError(errorMessage(value)))
           .finally(() => setStopping(false));
       }}
     >

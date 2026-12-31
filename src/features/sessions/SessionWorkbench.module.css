@@ -56,26 +56,26 @@
 .root {
   /* Fixed artwork inks: the theme swatches mirror the terminal palettes below, and the
      empty-state glyph is a small dark terminal in every app theme. */
-  --wb-preview-dark-bg: #151a24;
-  --wb-preview-dark-line: #283246;
-  --wb-preview-dark-accent: #7fa0ff;
+  --wb-preview-dark-bg: #1a1a19;
+  --wb-preview-dark-line: #333331;
+  --wb-preview-dark-accent: #f0f0ed;
   --wb-preview-light-bg: #ffffff;
-  --wb-preview-light-frame: #dce3ee;
-  --wb-preview-light-line: #e2ecfc;
-  --wb-preview-light-accent: #0f172a;
-  --wb-preview-auto-line: #64748b;
-  --wb-preview-auto-accent: #94a3b8;
-  --wb-glyph-top: #1e2536;
-  --wb-glyph-bottom: #0e1118;
+  --wb-preview-light-frame: #e0e0dc;
+  --wb-preview-light-line: #ececea;
+  --wb-preview-light-accent: #1b1b1a;
+  --wb-preview-auto-line: #6d6d69;
+  --wb-preview-auto-accent: #9b9b94;
+  --wb-glyph-top: #2b2b29;
+  --wb-glyph-bottom: #121211;
   --wb-glyph-border: rgb(255 255 255 / 11%);
-  --wb-glyph-shadow: 0 20px 44px -22px rgb(15 23 42 / 52%), 0 0 0 1px rgb(255 255 255 / 7%) inset;
+  --wb-glyph-shadow: 0 20px 44px -22px rgb(20 20 18 / 52%), 0 0 0 1px rgb(255 255 255 / 7%) inset;
   --wb-glyph-dot: rgb(255 255 255 / 18%);
   --wb-glyph-red: #f87171;
   --wb-glyph-yellow: #fbbf24;
   --wb-glyph-green: #34d399;
-  --wb-glyph-ink: #7fa0ff;
+  --wb-glyph-ink: #d9d9d4;
   --wb-raise-highlight: rgb(255 255 255 / 6%);
-  --wb-grid-dot: rgb(15 23 42 / 8%);
+  --wb-grid-dot: rgb(20 20 18 / 8%);
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -110,46 +110,48 @@
 
 .root [data-term-theme='dark'] {
   /* The content panel itself: DARK_THEME in terminalTheme.ts and the dark --surface. */
-  --term-bg: #151a24;
+  --term-bg: #1a1a19;
   /* Chrome tint around the session card; matches the dark app sidebar. */
-  --term-chrome: #0e1118;
-  --term-bar: #151a24;
-  --term-raise: #1e2536;
+  --term-chrome: #121211;
+  --term-bar: #1a1a19;
+  --term-raise: #262625;
   --term-well: rgb(255 255 255 / 4.5%);
   --term-tray-bg: rgb(255 255 255 / 3.5%);
   --term-tray-line: rgb(255 255 255 / 7.5%);
-  --term-fg: #f1f5f9;
-  --term-text-2: #b8c4d9;
-  --term-text-3: #99a7bf;
+  --term-fg: #f0f0ed;
+  --term-text-2: #c4c4be;
+  --term-text-3: #a6a69f;
   --term-line: rgb(255 255 255 / 7%);
   --term-frame: rgb(255 255 255 / 11%);
-  --term-cursor: #f1f5f9;
+  --term-cursor: #f0f0ed;
   --term-hover: rgb(255 255 255 / 6.5%);
   --term-press: rgb(255 255 255 / 10%);
   --term-thumb: rgb(255 255 255 / 18%);
-  --term-float: #1e2536;
+  --term-float: #262625;
   --term-float-line: rgb(255 255 255 / 12%);
-  --term-accent: #7fa0ff;
-  --term-accent-2: #38bdf8;
-  --term-on-accent: #0b1120;
-  --term-inspector-active-bg: rgb(127 160 255 / 12%);
-  --term-inspector-active-line: rgb(127 160 255 / 26%);
+  --term-accent: #f0f0ed;
+  --term-accent-2: #c4c4be;
+  --term-focus: #8aa5ff;
+  --term-link: #a3b8ff;
+  --term-on-accent: #1a1a19;
+  --term-inspector-active-bg: rgb(255 255 255 / 9%);
+  --term-inspector-active-line: rgb(255 255 255 / 20%);
   --term-success: #34d399;
   --term-warning: #f5b041;
   --term-danger: #fb7185;
   --term-on-danger: #29070f;
-  --term-user-bg: #212a3d;
+  --term-user-bg: #2b2b29;
   --term-user-line: rgb(255 255 255 / 7.5%);
-  --term-code-bg: #10141d;
-  --term-code-head: #1c2230;
+  --term-code-bg: #151514;
+  --term-code-head: #212120;
   --term-syn-keyword: #c084fc;
   --term-syn-string: #34d399;
   --term-syn-number: #fbbf24;
   --term-syn-type: #5ab8d9;
   --term-syn-fn: #7fb8f0;
-  --term-syn-prop: #cbd5e1;
+  --term-syn-prop: #d2d2cc;
   --term-shadow: rgb(0 0 0 / 55%);
-  --term-glow: rgb(127 160 255 / 18%);
+  --term-glow: rgb(255 255 255 / 14%);
   --term-card-shadow: 0 0 0 0 transparent;
 }
 
@@ -157,44 +159,46 @@
   /* The content panel itself: LIGHT_THEME in terminalTheme.ts and the light --surface. */
   --term-bg: #ffffff;
   /* Chrome tint around the session card; harmonized with the light app sidebar. */
-  --term-chrome: #f3f5f9;
+  --term-chrome: #f5f5f4;
   --term-bar: #ffffff;
   --term-raise: #ffffff;
-  --term-well: rgb(15 23 42 / 3.8%);
-  --term-tray-bg: rgb(15 23 42 / 3%);
-  --term-tray-line: rgb(15 23 42 / 7.5%);
-  --term-fg: #0f172a;
-  --term-text-2: #475569;
-  --term-text-3: #566376;
-  --term-line: #e8edf5;
-  --term-frame: #dce3ee;
-  --term-cursor: #0f172a;
-  --term-hover: rgb(15 23 42 / 4.5%);
-  --term-press: rgb(15 23 42 / 8%);
-  --term-thumb: rgb(15 23 42 / 17%);
+  --term-well: rgb(20 20 18 / 3.8%);
+  --term-tray-bg: rgb(20 20 18 / 3%);
+  --term-tray-line: rgb(20 20 18 / 7.5%);
+  --term-fg: #1b1b1a;
+  --term-text-2: #4c4c49;
+  --term-text-3: #5a5a56;
+  --term-line: #ececea;
+  --term-frame: #e0e0dc;
+  --term-cursor: #1b1b1a;
+  --term-hover: rgb(20 20 18 / 4.5%);
+  --term-press: rgb(20 20 18 / 8%);
+  --term-thumb: rgb(20 20 18 / 17%);
   --term-float: #ffffff;
-  --term-float-line: #dce3ee;
-  --term-accent: #0f172a;
-  --term-accent-2: #0369a1;
+  --term-float-line: #e0e0dc;
+  --term-accent: #23231f;
+  --term-accent-2: #4c4c49;
+  --term-focus: #3b5bdb;
+  --term-link: #2f4cc7;
   --term-on-accent: #ffffff;
-  --term-inspector-active-bg: rgb(59 91 219 / 8%);
-  --term-inspector-active-line: rgb(59 91 219 / 22%);
-  --term-success: #047857;
+  --term-inspector-active-bg: rgb(20 20 18 / 7.5%);
+  --term-inspector-active-line: rgb(20 20 18 / 18%);
+  --term-success: #036c4e;
   --term-warning: #92400e;
-  --term-danger: #c81e32;
+  --term-danger: #b81c2e;
   --term-on-danger: #ffffff;
-  --term-user-bg: #f1f5fb;
-  --term-user-line: #dce3ee;
-  --term-code-bg: #f8fafc;
-  --term-code-head: #eef2f8;
+  --term-user-bg: #f0f0ee;
+  --term-user-line: #e0e0dc;
+  --term-code-bg: #f9f9f8;
+  --term-code-head: #f0f0ee;
   --term-syn-keyword: #6d28d9;
   --term-syn-string: #047857;
   --term-syn-number: #b45309;
   --term-syn-type: #0369a1;
   --term-syn-fn: #2b44b8;
-  --term-syn-prop: #475569;
-  --term-shadow: rgb(15 23 42 / 10%);
-  --term-glow: rgb(59 91 219 / 16%);
+  --term-syn-prop: #4c4c49;
+  --term-shadow: rgb(20 20 18 / 10%);
+  --term-glow: rgb(20 20 18 / 14%);
   --term-card-shadow: 0 0 0 0 transparent;
 }
 
@@ -271,7 +275,7 @@
 }
 .resizer:focus-visible { outline: none; }
 .resizer:hover::before,
-.resizer:focus-visible::before { background: var(--accent-line); }
+.resizer:focus-visible::before { background: var(--focus); }
 .resizer:hover::after,
 .resizer:focus-visible::after { opacity: .7; }
 :global(body[data-resizing='col']) { cursor: col-resize; user-select: none; }
@@ -920,6 +924,10 @@
   --accent: var(--term-accent);
   --accent-hover: color-mix(in srgb, var(--term-accent) 86%, var(--term-fg));
   --accent-border: var(--term-accent);
+  --focus: var(--term-focus);
+  --focus-ring: 2px solid var(--term-focus);
+  --link: var(--term-link);
+  --link-line: color-mix(in srgb, var(--term-link) 40%, transparent);
   --on-accent: var(--term-on-accent);
   --accent-soft: color-mix(in srgb, var(--term-accent) 14%, transparent);
   --accent-line: color-mix(in srgb, var(--term-accent) 22%, transparent);
@@ -1233,7 +1241,7 @@
 .iconBtn:focus-visible,
 .focusBtn:focus-visible,
 .statusButton:focus-visible,
-.findToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.findToggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .terminalActions .toolButton[data-variant]:disabled { opacity: .35; }
 .root .iconBtn[data-size] { width: var(--space-8); min-width: 0; height: var(--space-8); min-height: 0; color: var(--text-2); }
 .root .iconBtn[data-variant]:disabled { opacity: .35; }
@@ -1408,7 +1416,7 @@
 }
 .splitResizer:focus-visible { outline: none; }
 .splitResizer:hover::before,
-.splitResizer:focus-visible::before { background: var(--accent); }
+.splitResizer:focus-visible::before { background: var(--focus); }
 .splitResizer:hover::after,
 .splitResizer:focus-visible::after { opacity: .85; }
 .canvas[data-peek] { z-index: 24; --peek-bar: 40px; }
@@ -1594,7 +1602,7 @@
 .paneAction:hover:not(:disabled),
 .paneClose:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .paneAction:focus-visible,
-.paneClose:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.paneClose:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 .endedBar {
   display: flex;
@@ -1682,7 +1690,7 @@
 .worktreeMenu > .worktreeList { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 1px; flex: 0 1 auto; min-height: 52px; overflow-y: auto; overscroll-behavior: contain; }
 .worktreeActions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; margin-top: var(--space-0_5); padding-top: var(--space-1); border-top: 1px solid var(--line); }
 .worktreeFilter { display: flex; align-items: center; gap: var(--space-1_5); height: 30px; margin: 0 0 var(--space-1); padding: 0 var(--space-2); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-3); }
-.worktreeFilter:focus-within { border-color: var(--accent); }
+.worktreeFilter:focus-within { border-color: var(--focus); }
 .worktreeFilter > :global(svg) { flex: none; }
 .worktreeFilter input[type='search'],
 .worktreeFilter input[type='search']:focus,
@@ -1691,7 +1699,7 @@
 .worktreeItem { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; grid-template-areas: 'glyph name state' 'glyph sub action'; align-items: center; gap: var(--space-0_5) var(--space-2); width: 100%; min-width: 0; min-height: 44px; height: auto; padding: var(--space-1_5) var(--space-2); border: 0; box-shadow: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: var(--fs-caption); text-align: left; white-space: nowrap; cursor: pointer; transition: background-color var(--fast) var(--ease); }
 .worktreeItem:hover:not(:disabled),
 .worktreeItem:focus-visible { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.worktreeItem:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.worktreeItem:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .worktreeGlyph { grid-area: glyph; align-self: start; margin-top: var(--space-0_5); color: var(--text-3); }
 .worktreeItem[data-current],
 .worktreeItem[data-current]:disabled { background: var(--selected); color: var(--accent-ink); opacity: 1; cursor: default; }
@@ -1704,7 +1712,7 @@
 .worktreeBranch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .worktreeBranch > :global(svg) { flex: none; color: var(--text-3); }
 .worktreePath { flex: 1 1 0; min-width: 0; overflow: hidden; font-family: var(--font-mono); opacity: .75; text-overflow: ellipsis; }
-.worktreeOpen { grid-area: action; display: inline-flex; align-items: center; justify-self: end; gap: var(--space-0_5); color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); opacity: 0; transition: opacity var(--fast) var(--ease); }
+.worktreeOpen { grid-area: action; display: inline-flex; align-items: center; justify-self: end; gap: var(--space-0_5); color: var(--link); font-size: var(--fs-micro); font-weight: var(--fw-semibold); opacity: 0; transition: opacity var(--fast) var(--ease); }
 .worktreeItem:hover .worktreeOpen,
 .worktreeItem:focus-visible .worktreeOpen,
 .worktreeItem[data-current] .worktreeOpen { opacity: 1; }
@@ -1712,7 +1720,7 @@
 .floatItem > :global(svg) { flex: none; color: var(--text-3); }
 .floatItem:hover:not(:disabled),
 .floatItem:focus-visible { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.floatItem:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.floatItem:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .floatItem[data-accent],
 .floatItem[data-accent] > :global(svg) { color: var(--accent); }
 .floatItem:disabled { opacity: .5; }
@@ -1732,7 +1740,7 @@
   background: var(--term-raise);
   transition: border-color var(--fast) var(--ease);
 }
-.composerCard:focus-within { border-color: var(--accent); }
+.composerCard:focus-within { border-color: var(--focus); }
 .composerHead { display: flex; flex: none; align-items: center; gap: var(--space-2_5); min-width: 0; }
 .composerTarget { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); max-width: 40%; min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); white-space: nowrap; }
 .composerTarget > :global(svg),
@@ -1896,7 +1904,7 @@
 .setupScope > button[aria-checked='true'],
 .setupScope > button[aria-checked='true']:hover:not(:disabled) { background: var(--selected); color: var(--accent-ink); font-weight: var(--fw-semibold); box-shadow: none; }
 .setupFilter { display: flex; align-items: center; gap: var(--space-2); height: 34px; padding: 0 var(--space-2_5); border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--surface); color: var(--text-3); }
-.setupFilter:focus-within { border-color: var(--accent); }
+.setupFilter:focus-within { border-color: var(--focus); }
 .setupFilter > :global(svg) { flex: none; }
 .setupFilter input[type='search'],
 .setupFilter input[type='search']:focus,
@@ -1944,7 +1952,7 @@
 .restoreQueue { display: grid; flex: 0 1 auto; grid-auto-rows: max-content; align-content: start; gap: var(--space-0_5); min-height: 0; max-height: 100%; margin: var(--space-2_5) var(--space-3) 0; padding: var(--space-2); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 /* A terminal below keeps most of the stage; the queue scrolls inside its share. */
 .stage:has(> .window:not([hidden])) .restoreQueue { max-height: 55%; }
-.restoreQueue:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.restoreQueue:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .restoreQueueHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 26px; padding: 0 var(--space-1_5); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-bold); letter-spacing: .08em; text-transform: uppercase; }
 .restoreQueueCount { margin-left: var(--space-1_5); color: var(--text-3); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .restoreQueueTools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1_5); letter-spacing: 0; text-transform: none; }
@@ -2214,7 +2222,7 @@
 .reviewRefresh { display: inline-grid; flex: none; place-items: center; width: var(--space-6); height: var(--space-6); min-height: var(--space-6); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); }
 .reviewRefresh:hover:not(:disabled),
 .reviewRefresh:focus-visible { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.reviewRefresh:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.reviewRefresh:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 /* Review state is a secondary description, not a row: no dot, no fill, nothing to click. */
 .reviewState { min-width: 0; margin: 0; padding: 0 var(--space-2) var(--space-1); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; cursor: default; }
 .gitMenuHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0 0 var(--space-1); padding: var(--space-1_5) var(--space-1) var(--space-2) var(--space-2); border-bottom: 1px solid var(--line); }
@@ -2226,7 +2234,7 @@
 .gitMenuCopy { display: inline-grid; flex: none; place-items: center; width: 26px; height: 26px; min-height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); }
 .gitMenuCopy:hover,
 .gitMenuCopy:focus-visible { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.gitMenuCopy:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.gitMenuCopy:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .reviewState[data-tone="accepted"] { color: var(--success); }
 .reviewState[data-tone="rejected"] { color: var(--danger); }
 .reviewState[data-tone="unknown"],

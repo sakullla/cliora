@@ -222,7 +222,7 @@
   background: var(--acp-canvas); color: var(--text);
   font: inherit; font-size: var(--fs-micro);
 }
-.secretPickerSearch:focus { outline: none; border-color: var(--accent); }
+.secretPickerSearch:focus { outline: none; border-color: var(--focus); }
 .secretPickerList {
   display: flex; flex-direction: column; gap: var(--space-0_5);
   min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -262,7 +262,7 @@
 .pickerList:focus-visible, .trayInsertRef:focus-visible, .trayFileButton:focus-visible, .askHeadAction:focus-visible, .askExpandButton:focus-visible, .askIconAction:focus-visible,
 .askTab:focus-visible, .choiceCard:focus-visible,
 .trayRemove:focus-visible, .trayPreviewButton:focus-visible, .settingSwitch:focus-visible, .grant:focus-visible, .usage:focus-visible,
-.fieldInput:focus-visible, .form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fieldInput:focus-visible, .form input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* The filter box owns the focus border so the inner input never stacks a second ring. */
 .pickerFilter:focus, .pickerFilter:focus-visible { outline: none; box-shadow: none; }
 /* A click never draws a ring; only the keyboard does (the app's select rule would). */
@@ -288,7 +288,7 @@
   background: var(--row-hover); color: var(--text);
 }
 .contextRingWrap[data-pinned] .contextRingBtn { background: var(--selected); color: var(--accent-ink); }
-.contextRingBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.contextRingBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .contextRingBtn[data-level='high'] {
   background: var(--warning-soft);
   color: var(--warning);
@@ -372,7 +372,7 @@
 .contextRingAction[data-variant='primary'] { background: var(--accent-soft); color: var(--accent-ink); }
 .contextRingAction:hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
 .contextRingAction:disabled { cursor: not-allowed; opacity: .45; }
-.contextRingAction:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.contextRingAction:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* Command and mention lists share the draft's left edge and leave room
    for the full draft, even above a short split pane. */
@@ -453,7 +453,7 @@
   border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--acp-canvas); color: var(--text); font: inherit; font-size: var(--fs-micro); cursor: pointer;
 }
 .menuAction:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); box-shadow: none; }
-.menuAction:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.menuAction:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .menuEmpty {
   display: flex; flex-direction: column; gap: var(--space-0_5);
   margin: 0; padding: var(--space-2_5) var(--space-3_5); color: var(--text-3);
@@ -581,11 +581,11 @@
   appearance: none; box-shadow: none;
   flex: none; min-height: var(--space-6); padding: 0 var(--space-1_5);
   border: 0; border-radius: var(--radius-xs);
-  background: transparent; color: var(--accent-ink); font-size: var(--fs-micro); font-weight: var(--fw-medium); cursor: pointer;
+  background: transparent; color: var(--link); font-size: var(--fs-micro); font-weight: var(--fw-medium); cursor: pointer;
   transition: background-color var(--fast) var(--ease);
 }
 .trayTextExpand:hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
-.trayTextExpand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.trayTextExpand:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* A file a restored draft kept that no longer exists: shown, marked, removable. */
 .trayItem[data-missing] { background: var(--warning-soft); }
 .trayItem[data-missing] > svg,
@@ -673,7 +673,7 @@
   background: var(--selected);
   color: var(--accent-ink); font-weight: var(--fw-semibold);
 }
-.settingPill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.settingPill:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* On a folded row auto-approve that is on stays in sight as a round icon (D10). */
 .settingPill[data-compact] { flex: none; justify-content: center; width: var(--composer-control-h, var(--control-h-sm)); padding: 0; }
 .settingPill:disabled { opacity: .55; cursor: not-allowed; }
@@ -1004,7 +1004,7 @@
 .endedErrorSummary::-webkit-details-marker { display: none; }
 .endedErrorSummary::before { display: none; }
 .endedErrorSummary:hover { color: var(--text); }
-.endedErrorSummary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.endedErrorSummary:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .endedErrorChevron { flex: none; color: var(--text-3); transition: transform var(--fast) var(--ease); }
 .endedError[open] .endedErrorChevron { transform: rotate(90deg); }
 .endedErrorBody { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; margin-top: var(--space-1_5); }
@@ -1107,7 +1107,7 @@
 .queueClear:hover:not(:disabled),
 .queueClear[data-confirming] { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .queueClear[data-confirming] { font-weight: var(--fw-semibold); }
-.queueClear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.queueClear:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .queueHint { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .queueCount { flex: none; color: var(--text-2); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; }
 .queueActions .trayRemove:disabled { opacity: .28; cursor: not-allowed; }
@@ -1176,7 +1176,7 @@
 .queueActions .trayRemove { width: var(--space-6); height: var(--space-6); color: var(--text-2); }
 .queueActions .trayRemove[data-tone='accent']:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .queueActions .trayRemove[data-tone='danger']:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
-.queueActions .trayRemove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.queueActions .trayRemove:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* A queued prompt edited in place: the row opens into a small editor of its own, in
    its place in the order, with save / cancel beside the keys that do the same. */
 .queueItem[data-editing] { align-items: flex-start; padding-block: var(--space-1_5); background: transparent; color: var(--text); }
@@ -1210,7 +1210,7 @@
   color: var(--text-2); font: inherit; font-size: var(--fs-caption); cursor: pointer;
 }
 .unsentToggle:hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
-.unsentToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.unsentToggle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .unsentToggle > svg { flex: none; }
 .unsentTitle { flex: none; color: var(--text); font-weight: var(--fw-medium); }
 .unsentPreview { min-width: 0; margin-left: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1315,7 +1315,7 @@
   font: inherit; font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.askExpandButton { color: var(--accent-ink); }
+.askExpandButton { color: var(--link); }
 .askHeadAction:hover:not(:disabled), .askExpandButton:hover:not(:disabled) {
   background: var(--row-hover); color: var(--text); box-shadow: none;
 }
@@ -1443,7 +1443,7 @@
 }
 .askNoteTextarea:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--focus);
   background: var(--acp-canvas);
   box-shadow: none;
 }
@@ -1494,7 +1494,7 @@
   background: color-mix(in srgb, var(--acp-canvas) 82%, var(--acp-surface-subtle)); color: var(--text); font: inherit; font-size: var(--fs-caption); box-shadow: none;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.fieldInput:focus { border-color: var(--accent); background: var(--acp-canvas); box-shadow: none; }
+.fieldInput:focus { border-color: var(--focus); background: var(--acp-canvas); box-shadow: none; }
 .fieldInput[aria-invalid='true'] { border-color: color-mix(in srgb, var(--danger) 70%, var(--line-strong)); }
 /* The app's text-input rule (base.css) outranks a single class and would give text
    fields the body size and app colour: then a text field (32em of a larger font) is
@@ -1562,7 +1562,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
   font-weight: var(--fw-regular); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap;
 }
 .historyState { color: var(--text-2); font-weight: var(--fw-medium); }
-.historyCue { color: var(--accent-ink); font-weight: var(--fw-medium); padding-inline: var(--space-1); }
+.historyCue { color: var(--link); font-weight: var(--fw-medium); padding-inline: var(--space-1); }
 .historyAsk { min-width: 0; color: var(--danger); font-size: var(--fs-caption); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
 .historyActions, .historyTime { grid-column: 2; grid-row: 1; justify-self: end; }
 .historyTime { max-width: 16em; overflow: hidden; padding-right: var(--space-2); text-overflow: ellipsis; }
@@ -1758,7 +1758,7 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
   resize: vertical;
 }
 .historySummaryEditor:focus {
-  outline: none; border-color: var(--accent); box-shadow: none;
+  outline: none; border-color: var(--focus); box-shadow: none;
 }
 .historySummaryFoot {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);

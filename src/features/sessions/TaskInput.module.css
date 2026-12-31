@@ -34,7 +34,7 @@
 .header strong { color: var(--text-2); font-weight: var(--fw-semibold); }
 .header span { text-align: right; }
 .message[role="alert"] { color: var(--danger); }
-.message button { color: var(--accent-ink); }
+.message button { color: var(--link); }
 .list {
   position: relative;
   overflow-y: auto;

@@ -14,7 +14,7 @@ import { DocumentReader, readModel } from './DocumentReader';
 import { samePath } from '../library/CliMarks';
 import styles from './AgentsWorkspace.module.css';
 import { StatusBanner } from '../../components/StatusBanner';
-import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { SearchField } from '../../components/SearchField';
 import { SkeletonRows } from '../../components/Skeleton';
@@ -23,7 +23,7 @@ import { Icon } from '../../components/Icon';
 import { modLabel, saveShortcutHint, searchShortcutHint, withMod } from '../../lib/shortcut';
 import { Badge, Button, IconButton, StatePanel } from '../../components/ui';
 
-function message(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error); }
+function message(error: unknown) { return errorMessage(error); }
 function remoteAgentPath(toolId: string, scope: Scope, projectPath: string, name: string, format: string) {
   const layout = uiAdapterFor(toolId).remoteAgent;
   if (!layout) throw new Error('此适配器未声明远程 Agent 写入能力');

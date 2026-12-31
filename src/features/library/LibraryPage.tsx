@@ -38,7 +38,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { displayPath, shortPath } from '../../lib/paths';
 import { open } from '@tauri-apps/plugin-dialog';
 import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
-import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { useToastContext, useToasts } from '../../lib/toast';
@@ -594,12 +594,12 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     return placements.filter((item) => item.ruleId === ruleId && item.scope === 'global').map((item) => item.toolId);
   }
   function ruleFailure(value: unknown, hint = t('library.page.ruleFailedHint')) {
-    const raw = value && typeof value === 'object' && 'message' in value ? String(value.message) : t('library.page.writeIncomplete');
+    const raw = errorMessage(value, t('library.page.writeIncomplete'));
     const detail = raw.trim().replace(/[。！？\s]+$/, '') || t('library.page.writeIncomplete');
     return t('library.page.ruleFailed', { detail, hint });
   }
   function ruleTargetsFailure(value: unknown) {
-    const raw = value && typeof value === 'object' && 'message' in value ? String(value.message) : '';
+    const raw = errorMessage(value, '');
     const detail = raw.trim().replace(/[。！？\s]+$/, '') || t('library.page.writeIncomplete');
     return t('library.page.ruleTargetsError', { detail });
   }

@@ -12,7 +12,7 @@ import panel from './ManagementPanel.module.css';
 import styles from './PluginsWorkspace.module.css';
 import { useAccountLabels } from '../library/resourceContexts';
 import { useFeedback } from '../../lib/toast';
-import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { SearchField } from '../../components/SearchField';
@@ -28,7 +28,7 @@ import { Badge, Button, FilterChip, IconButton } from '../../components/ui';
 
 function actionLabel(action: PluginAction) { return i18n.t(`tools.plugins.action.${action}`); }
 function stateLabel(state: string) { return i18n.t(`tools.plugins.state.${state}`, { defaultValue: state }); }
-function message(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error); }
+function message(error: unknown) { return errorMessage(error); }
 function policyLabel(value: string) { return value.replaceAll('NOT_AVAILABLE', i18n.t('tools.plugins.policyNotAvailable')).replaceAll('AVAILABLE', i18n.t('tools.plugins.policyAvailable')).replaceAll('REQUIRED', i18n.t('tools.plugins.policyRequired')).replaceAll('FORBIDDEN', i18n.t('tools.plugins.policyForbidden')).replaceAll('ON_INSTALL', i18n.t('tools.plugins.policyOnInstall')).replaceAll('NONE', i18n.t('tools.plugins.policyNone')); }
 function scopeLabel(scope: string) { return i18n.t(`tools.plugins.scope.${scope}`, { defaultValue: scope }); }
 function statusLabel(entry: PluginEntry) {

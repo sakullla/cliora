@@ -96,7 +96,7 @@
   opacity: 0;
   transition: opacity var(--fast) var(--ease);
 }
-.resume > button { color: var(--accent-ink); }
+.resume > button { color: var(--link); }
 .resume > button[data-yolo] { color: var(--warning); font-size: var(--fs-caption); }
 .card:hover .resume, .card:focus-within .resume, .resume:has([aria-busy="true"]) {
   position: static;

@@ -54,7 +54,7 @@
 .context svg { flex: none; color: var(--text-3); }
 .context > button { flex: none; margin-left: auto; }
 .suggestions { flex-wrap: wrap; }
-.suggestions > button, .context > button { min-width: 0; max-width: 100%; color: var(--accent-ink); }
+.suggestions > button, .context > button { min-width: 0; max-width: 100%; color: var(--link); }
 .suggestions > button > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .preview {

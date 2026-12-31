@@ -86,13 +86,15 @@ test("dialogScroll preserves scroll containers and focus boundaries", () => {
   // every component that opens a modal dialog attaches the guard
   (() => {
   const root = fileURLToPath(new URL('../../src/', import.meta.url));
-  const files = readdirSync(root, { recursive: true }).filter((name) => name.endsWith('.tsx'));
+  const files = readdirSync(root, { recursive: true }).filter((name) => /\.tsx?$/.test(name));
   const modal = files.filter((name) => {
     const source = readFileSync(path.join(root, name), 'utf8');
-    return source.includes('.showModal()') || source.includes('aria-modal="true"');
+    return source.includes('.showModal()') || source.includes('useModalSurface(') || source.includes('aria-modal="true"');
   });
   assert.ok(modal.length >= 8);
-  const unguarded = modal.filter((name) => !readFileSync(path.join(root, name), 'utf8').includes('containDialogScroll('));
+  // GuideDialog and SidePanel get the guard from the hook, which is in the list itself.
+  assert.ok(modal.includes(path.join('components', 'useModalSurface.ts')));
+  const unguarded = modal.filter((name) => !/(?:containDialogScroll|useModalSurface)\(/.test(readFileSync(path.join(root, name), 'utf8')));
   assert.deepEqual(unguarded, []);
   })();
 });

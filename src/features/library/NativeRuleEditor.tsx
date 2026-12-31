@@ -13,6 +13,7 @@ import { Button } from '../../components/ui';
 import type { AdapterDescriptor, Scope } from '../../types/native';
 import type { NativeRuleFile } from '../../types/resources';
 import type { Project } from '../../types/launch';
+import { errorMessage } from '../../lib/feedback';
 
 export function NativeRuleEditor({ tools, projects }: { tools: AdapterDescriptor[]; projects: Project[] }) {
   const { t } = useTranslation();
@@ -44,7 +45,7 @@ export function NativeRuleEditor({ tools, projects }: { tools: AdapterDescriptor
   const target = { toolId: tool, scope, projectPath: scope === 'project' ? project || null : null };
   const selected = files.find(file => file.id === selectedId) ?? null;
   const dirty = catalog ? !!selected && text !== selected.text : !!loaded && text !== loaded.text;
-  const errorText = (value: unknown) => value && typeof value === 'object' && 'message' in value ? String(value.message) : String(value);
+  const errorText = (value: unknown) => errorMessage(value);
   function clearResult() { setStatus(''); setFailure(''); }
   function showFailure(value: unknown, summary: string, next: string) {
     const detail = errorText(value).trim().replace(/[。！？\s]+$/, '');

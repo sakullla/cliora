@@ -1,6 +1,8 @@
 import { Component, lazy, Suspense, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
+import { errorMessage } from '../lib/feedback';
+import { isProgramError } from '../lib/programError';
 import { Button } from './ui';
 
 const loadEditor = () => import('./CodeEditorImpl').then((module) => ({ default: module.CodeEditor }));
@@ -18,7 +20,7 @@ function moduleUrlOf(error: unknown) {
 
 class EditorErrorBoundary extends Component<{ attempt: number; onRetry: () => void; children: ReactNode }, { failed: boolean; detail: string }> {
   state = { failed: false, detail: '' };
-  static getDerivedStateFromError(error: unknown) { return { failed: true, detail: error instanceof Error ? error.message : String(error ?? '') }; }
+  static getDerivedStateFromError(error: unknown) { return { failed: true, detail: isProgramError(error) ? '' : errorMessage(error) }; }
   componentDidCatch(error: unknown) { console.error('Code editor failed', error); }
   render() {
     if (this.state.failed) {

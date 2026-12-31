@@ -156,7 +156,7 @@
   padding: var(--space-1) 0 0 var(--space-2);
   font-variant-numeric: tabular-nums;
 }
-.footer button { color: var(--accent-ink); }
+.footer button { color: var(--link); }
 
 @container session-find (width < 530px) {
   .bar:has(.scope) { flex-wrap: wrap; }

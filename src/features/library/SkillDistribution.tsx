@@ -15,9 +15,10 @@ import { Button } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 function text(error: unknown) {
-  return error && typeof error === 'object' && 'message' in error ? String(error.message) : i18n.t('common.operationFailed');
+  return errorMessage(error, i18n.t('common.operationFailed'));
 }
 
 function stateLabel(state: SkillInstallation['state']): string {

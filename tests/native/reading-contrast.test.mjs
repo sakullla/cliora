@@ -112,7 +112,8 @@ test("WCAG contrast holds for text, status, buttons, badges, charts, errors, toa
   for (const [name, theme] of themes) {
     for (const token of ['warning', 'danger']) ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme.selected)), 4.5, `${name} --${token} on --selected`);
     // The focus ring is drawn on selected rows too.
-    ratioAtLeast(wcag(hexBytes(theme.accent), hexBytes(theme.selected)), 3, `${name} focus ring on --selected`);
+    for (const surface of [...surfaces, 'surface-raised', 'segment-raised']) ratioAtLeast(wcag(hexBytes(theme.focus), hexBytes(theme[surface])), 3, `${name} --focus on --${surface}`);
+    for (const surface of [...surfaces, 'surface-raised', 'accent-soft', 'acp-canvas', 'acp-user-bg', 'acp-code-bg', 'acp-code-head']) ratioAtLeast(wcag(hexBytes(theme.link), hexBytes(theme[surface])), 4.5, `${name} --link on --${surface}`);
     for (const surface of ['surface', 'bg', 'sidebar']) assert.ok(wcag(hexBytes(theme.selected), hexBytes(theme[surface])) >= 1.07, `${name} --selected is lost on --${surface}`);
   }
   })();
@@ -125,8 +126,8 @@ test("WCAG contrast holds for text, status, buttons, badges, charts, errors, toa
     ratioAtLeast(wcag(hexBytes(theme['accent-ink']), hexBytes(theme['accent-soft'])), 4.5, `${name} --accent-ink on --accent-soft`);
     ratioAtLeast(wcag(hexBytes(theme.success), hexBytes(theme['live-soft'])), 4.5, `${name} --success on --live-soft`);
     // Dots and progress are marks, not text.
-    for (const token of ['live', 'wait']) {
-      for (const surface of ['bg', 'surface']) ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme[surface])), 3, `${name} --${token} on --${surface}`);
+    for (const token of ['live', 'wait', 'danger']) {
+      for (const surface of ['bg', 'sidebar', 'surface', 'selected', 'selected-hover']) ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme[surface])), 3, `${name} --${token} on --${surface}`);
     }
     for (const token of ['accent', 'success', 'warning', 'danger', 'info']) {
       ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme[`${token}-soft`])), 4.5, `${name} --${token} on --${token}-soft`);
@@ -140,6 +141,50 @@ test("WCAG contrast holds for text, status, buttons, badges, charts, errors, toa
   }
   ratioAtLeast(wcag(hexBytes(light.warning), hexBytes(light['accent-soft'])), 4.5, 'light --warning on --accent-soft');
   ratioAtLeast(wcag(hexBytes(dark.accent), hexBytes(dark.surface)), 4.5, 'dark --accent on --surface');
+  })();
+
+  // graphite: frame, selection and the primary action are greys, the action close to the body ink
+  (() => {
+  const spread = (value) => { const rgb = hexBytes(value); return Math.max(...rgb) - Math.min(...rgb); };
+  for (const [name, theme] of themes) {
+    for (const token of [...surfaces, 'text', 'text-2', 'text-3', 'accent', 'accent-hover', 'accent-ink', 'accent-soft', 'info', 'info-soft']) {
+      assert.ok(spread(theme[token]) <= 8, `${name} --${token} ${theme[token]} is not neutral`);
+    }
+    assert.ok(wcag(hexBytes(theme.accent), hexBytes(theme.text)) <= 1.3, `${name} --accent is far from the body ink`);
+    for (const token of ['focus', 'link']) { const [r, , b] = hexBytes(theme[token]); assert.ok(b - r > 60, `${name} --${token} is not blue`); }
+    ratioAtLeast(wcag(hexBytes(theme['on-accent']), hexBytes(theme['accent-hover'])), 4.5, `${name} --on-accent on --accent-hover`);
+  }
+  })();
+
+  // status words stay readable on every reading surface, also in the session list
+  (() => {
+  for (const [name, theme] of themes) {
+    for (const token of ['success', 'warning', 'danger', 'info']) {
+      for (const surface of ['bg', 'sidebar', 'surface', 'surface-2', 'selected']) ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme[surface])), 4.5, `${name} --${token} on --${surface}`);
+    }
+  }
+  })();
+
+  // a terminal pane can have the other theme than the app and carries its own focus and link
+  (() => {
+  const workbench = readFileSync(new URL('src/features/sessions/SessionWorkbench.module.css', root), 'utf8');
+  for (const name of ['light', 'dark']) {
+    const term = variables(workbench, `.root [data-term-theme='${name}'] {`);
+    const app = name === 'light' ? light : dark;
+    assert.equal(term['term-focus'], app.focus);
+    assert.equal(term['term-link'], app.link);
+    for (const surface of ['term-bg', 'term-chrome', 'term-raise', 'term-float']) {
+      ratioAtLeast(wcag(hexBytes(term['term-focus']), hexBytes(term[surface])), 3, `${name} --term-focus on --${surface}`);
+      for (const ink of ['term-fg', 'term-text-2', 'term-text-3', 'term-link']) ratioAtLeast(wcag(hexBytes(term[ink]), hexBytes(term[surface])), 4.5, `${name} --${ink} on --${surface}`);
+    }
+    ratioAtLeast(wcag(hexBytes(term['term-on-accent']), hexBytes(term['term-accent'])), 4.5, `${name} --term-on-accent`);
+  }
+  })();
+
+  // the browser bar starts in the color of the frame
+  (() => {
+  const page = readFileSync(new URL('index.html', root), 'utf8');
+  for (const [name, theme] of themes) assert.equal(page.match(new RegExp(`prefers-color-scheme: ${name}\\)" content="(#\\w+)"`))?.[1], theme.sidebar);
   })();
 
   // syntax colors stay distinct and at WCAG 4.5:1 on the editor surface

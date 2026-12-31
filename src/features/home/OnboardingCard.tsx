@@ -8,6 +8,7 @@ import { nativeAvailable } from '../../lib/native';
 import { useInstalledTools } from '../tools/useInstalledTools';
 import type { InstalledToolScanItem } from '../../types/native';
 import styles from './OnboardingCard.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 type OnboardingStep = { id: string; label: string; detail: string; action: string; done: boolean; run: () => void };
 
@@ -72,7 +73,7 @@ export function OnboardingCard({
       setSelection(new Map());
       setScanNotice(t('home.onboardingScan.enabledNotice', { count: ids.length }));
     } catch (err) {
-      const detail = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
+      const detail = errorMessage(err);
       setScanError(t('home.onboardingScan.enableFailed', { detail }));
     } finally {
       setEnabling(false);

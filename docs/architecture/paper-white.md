@@ -1,15 +1,16 @@
 # How to use the shared styles
 
-(The file keeps the name of an earlier palette.) The frame is cool slate, each page is one white panel on it, and cobalt carries actions, selection and focus. The dark theme is the same page on deep slate. Tokens live in `src/styles/tokens.css`; stylesheets use tokens only.
+(The file keeps the name of an earlier palette.) The frame, the selection and the primary button are neutral graphite, and each page is one white panel on the frame. Color is left for what matters: blue for focus and links, green, amber and red for states. The dark theme is the same page in dark greys, with a light primary button. Tokens live in `src/styles/tokens.css`; stylesheets use tokens only.
 
 | Use | Rule |
 | --- | --- |
-| Primary button | Cobalt (`variant="primary"`, `--accent`). At most one per screen. Everything else is a secondary or `ghost` button. |
+| Primary button | Graphite, close to the body ink and inverted in the dark theme (`variant="primary"`, `--accent`). At most one per screen. Everything else is a secondary or `ghost` button. |
+| Blue | Focus (`--focus`), text links (`--link`) and paths in a graph. Never a fill, a selection, a progress bar or a state. |
 | Green | Work that runs or succeeded. Marks and progress use `--live`, words use `--success`, a tint is `--live-soft`. Never an action, a selection or a link. |
 | Amber | Something waits for a person. The dot is `--wait`, words use `--warning`. |
 | Red | Failed, or deletes. `--danger`. |
 | State | One dot plus a short word at the end of the row. An idle item says nothing. Color never stands alone: the word or the tooltip names the state. |
-| Selection, hover | `--selected` with a heavier title, `--row-hover`. No bar, outline or tint. Focus is `--focus-ring`; a text input darkens its border instead of adding a ring. |
+| Selection, hover | `--selected` with a heavier title, `--row-hover`. A neutral grey, never blue. No bar, outline or tint. Focus is `--focus-ring`; a text input turns its border to `--focus` instead of adding a ring. A test rejects `--accent` in the outline or border of a focus rule. |
 | Rows | One line is `--row-h` (44px), two lines `--row-h-detail` (60px, a record) or `--row-h-config` (64px, a configuration). No rules between rows. Names stay on one line with an ellipsis. |
 | Session list | `--rail-row-h` (36px) without a gap between rows, `--space-2` between the icon and the name, `--rail-group-h` (28px) headings, `--rail-group-gap` between groups. |
 | Cards | Radius 14 (`--radius-lg`), one hairline or one fill, never both. A card inside a card has no frame. A panel is as high as its content. |
@@ -19,6 +20,16 @@
 | Space | Room before density: a page shows less and reads easily. Rows, groups and page edges take the standard tokens; do not tighten them for one more row. Empty space holds the next useful action or fact from existing data; otherwise the container shrinks. No decoration as filler. |
 
 Sizes above are the standard density. Compact and relaxed restate the same tokens, and heights JavaScript lays out with (`DENSITY_METRICS`) must match them.
+
+`--info` is a neutral note, not a color. Charts have their own `--chart-*` hues. A terminal can have the other theme than the app, so its chrome takes `--term-focus` and `--term-link`.
+
+## Side panel
+
+`src/components/SidePanel.tsx` is a modal panel at the right edge for a flow beside its page: title, hint, back, footer. Up to 760px of window width it takes the whole window. `closeDisabled` holds it open during a write, against Escape too. The focus returns to the control that opened it; pass `fallbackFocus` when that control can be removed or disabled meanwhile. `GuideDialog` shares this behavior through `useModalSurface`. Do not open one over the other.
+
+## Errors
+
+Show a failure through `errorMessage`, `failureReason` or `formatFailure` of `src/lib/feedback.ts`, never `error.message`: a `TypeError` then becomes a general explanation with the next step, and its text goes to the console. A test looks for the raw form.
 
 ## Session names
 
@@ -40,7 +51,7 @@ The bar of a quota shows what is left. On a row a quota is one line that ends wi
 
 ## The phone
 
-`mobile-app/` uses the colors and corners of the desktop from its own `mobile-app/src/styles/tokens.css`; type, spacing, layers and motion are its own. The rules above hold, with these differences:
+`mobile-app/` has its own `mobile-app/src/styles/tokens.css`: it shares the corners and plain sizes of the desktop and keeps its slate and cobalt colors; type, spacing, layers and motion are its own. The rules above hold, with these differences:
 
 - A page is a `Page` with a `PageHeader` from `components/ui`: back, one title, at most one text action and the More menu. Lists are `ListGroup` and `ListRow`, choices are `Select`, secondary actions are `MoreMenu`. A row is a name, one quiet line and one value at the end. Rows, groups and sheets have no frames, rules or badges, and a menu has no icons.
 - At most one filled button is on the screen. In the wide layout the list keeps a filled "New session" only while nothing is open beside it.

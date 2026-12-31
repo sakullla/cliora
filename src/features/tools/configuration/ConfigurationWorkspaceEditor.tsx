@@ -22,7 +22,7 @@ import { saveShortcutHint } from '../../../lib/shortcut';
 import i18n from '../../../i18n';
 import { Icon, type IconName } from '../../../components/Icon';
 import { Badge, Button, SearchField } from '../../../components/ui';
-import { extractRemoteAgentFailure } from '../../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure } from '../../../lib/feedback';
 import { RemoteAgentRecovery } from '../../remote/RemoteAgentRecovery';
 import { useCliUpdate } from '../cliUpdate';
 
@@ -33,7 +33,7 @@ type Props = {
   onDirtyChange: (dirty: boolean) => void; onDraftChange: (draft: ConfigurationDraft) => void;
   onStored: (result: ConfigurationSaveResult) => void; onDone: (result: ConfigurationSaveResult, used?: boolean) => void; onClose: () => void;
 };
-const messageOf = (value: unknown) => value && typeof value === 'object' && 'message' in value ? String(value.message) : i18n.t('tools.workspace.operationFailed');
+const messageOf = (value: unknown) => errorMessage(value, i18n.t('tools.workspace.operationFailed'));
 type ConfigView = 'models' | 'settings' | 'raw' | 'preview';
 function configViews(subject: 'profile' | 'current' | 'common', hasEditor: boolean, fieldCount: number, fileCount: number, connectionChainAbsent: boolean): ConfigView[] {
   const views: ConfigView[] = [];

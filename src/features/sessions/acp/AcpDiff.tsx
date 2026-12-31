@@ -64,6 +64,7 @@ import {
 } from './diffCommentsModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 /** Line budget for an exact Myers diff on the changed core; beyond it only counts + Twiglane fallback are shown. */
 const DIFF_LINE_LIMIT = 4000;
@@ -1710,7 +1711,7 @@ export function AcpDiff({
             title={t('sessions.acpLocationOpen', { path })}
             onClick={() => {
               setOpenError('');
-              void onOpenPath(path).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
+              void onOpenPath(path).catch((value) => setOpenError(errorMessage(value)));
             }}
           >
             <Icon name="arrowUpRight" size={12} />

@@ -215,7 +215,7 @@
   text-overflow: ellipsis;
 }
 .advancedTrigger:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -393,7 +393,7 @@
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--accent);
+  color: var(--link);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   box-shadow: none;
@@ -622,7 +622,7 @@
   font-weight: var(--fw-medium);
   box-shadow: none;
 }
-.quickLink:hover:not(:disabled) { background: var(--row-hover); color: var(--accent-ink); }
+.quickLink:hover:not(:disabled) { background: var(--row-hover); color: var(--link); }
 .quickList { display: grid; min-width: 0; margin: 0 calc(-1 * var(--space-2)); }
 .quickRow {
   position: relative;
@@ -684,7 +684,7 @@
   overflow: hidden;
   white-space: nowrap;
   opacity: 0;
-  color: var(--accent-ink);
+  color: var(--link);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
 }
@@ -860,7 +860,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--link);
   font: inherit;
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
@@ -898,7 +898,7 @@
 
 .advancedTextarea:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--focus);
   box-shadow: none;
 }
 

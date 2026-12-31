@@ -13,6 +13,7 @@ import { compareText } from '../../lib/textDiff';
 import { ConflictCompare } from '../../components/configuration/ConflictCompare';
 import { relativeTime, useKindLabel } from './syncParts';
 import styles from './ConflictCenter.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 type Choice = { kind: 'local' } | { kind: 'remote'; id: string; deleted: boolean };
 
@@ -21,7 +22,7 @@ type PreviewState =
   | { status: 'ready'; value: ConflictPreview }
   | { status: 'error'; message: string };
 
-const text = (error: unknown) => error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+const text = (error: unknown) => errorMessage(error);
 
 /** Split a one-line summary into display segments; null when it is not segmented. */
 function segmentsOf(summary: string | null | undefined): string[] | null {

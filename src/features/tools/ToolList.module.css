@@ -119,7 +119,7 @@
 .card[data-state="missing"]:not([aria-current="true"]) .name { color: var(--text-3); }
 .card[data-state="missing"]:not([aria-current="true"]) > :first-child { opacity: .6; }
 .empty { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: 0 var(--space-2); color: var(--text-3); font-size: var(--fs-control); }
-.empty button { color: var(--accent-ink); }
+.empty button { color: var(--link); }
 
 @media (prefers-reduced-motion: reduce) {
   .card { transition: none; }

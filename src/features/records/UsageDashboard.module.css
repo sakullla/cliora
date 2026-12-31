@@ -151,7 +151,7 @@ button.column, button.column:hover:not(:disabled), button.column:active:not(:dis
 }
 .legend > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .legend > button[aria-pressed="true"], .legend > button[aria-pressed="true"]:hover:not(:disabled) { background: var(--selected); font-weight: var(--fw-semibold); color: var(--accent-ink); }
-.legend > button.showAll { color: var(--accent-ink); }
+.legend > button.showAll { color: var(--link); }
 @media (prefers-reduced-motion: reduce) {
   .peakMark, .stack { transition: none; }
 }

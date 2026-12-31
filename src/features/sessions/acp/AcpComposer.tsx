@@ -23,6 +23,7 @@ import { PromptTemplateDialog } from '../../prompts/PromptTemplateDialog';
 import { AcpSideQuestionOverlay } from './AcpSideQuestionOverlay';
 import { AcpContextRing } from './AcpContextRing';
 import { AcpImagePreview } from './AcpImagePreview';
+import { errorMessage } from '../../../lib/feedback';
 // acpQueue.ts and AcpQueue.tsx differ only in case: their extensions keep a
 // case-insensitive file system from resolving one for the other.
 import { AcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
@@ -163,7 +164,7 @@ export type AcpComposerHandle = {
 };
 
 function errorText(value: unknown): string {
-  return String((value as { message?: string })?.message ?? value);
+  return errorMessage(value);
 }
 
 /** The first line of a suggested prompt, short enough to stand in as the placeholder. */
@@ -852,7 +853,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       })
       .catch((value) => {
         if (secretLoadSeqRef.current !== seq) return;
-        setSecretError(String((value as { message?: string })?.message ?? value ?? ''));
+        setSecretError(errorMessage(value));
       })
       .finally(() => {
         if (secretLoadSeqRef.current === seq) setSecretLoading(false);

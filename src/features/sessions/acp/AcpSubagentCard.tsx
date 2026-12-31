@@ -28,6 +28,7 @@ import type { ChangedFileEntry } from './changedFilesModel';
 import { subagentAttention, subagentCurrentAction, subagentSummaryParts, subagentTitle, subagentTreeOutcome } from './subagentGroupModel';
 import type { SubagentSegment } from './timelineModel';
 import styles from './acp.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 export { abnormalStopReasonKey };
 
@@ -280,7 +281,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       setHistoryState('loaded');
     } catch (error) {
       if (historySeqRef.current !== seq) return;
-      setHistoryError(String((error as { message?: string })?.message ?? error ?? ''));
+      setHistoryError(errorMessage(error));
       setHistoryState('error');
     }
   }, [referenceSessionId, onLoadSubagentHistory]);
@@ -591,7 +592,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             setBusy(true);
             setFailure('');
             void stopper('session', item.sessionId, null)
-              .catch((value) => setFailure(String((value as { message?: string })?.message ?? value)))
+              .catch((value) => setFailure(errorMessage(value)))
               .finally(() => setBusy(false));
           }}
         >

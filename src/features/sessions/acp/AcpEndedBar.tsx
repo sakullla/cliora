@@ -9,9 +9,10 @@ import { AcpUnsentMessages } from './AcpQueue.tsx';
 import { queueOf } from './acpQueue.ts';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
+import { errorMessage } from '../../../lib/feedback';
 
 function errorText(value: unknown): string {
-  return String((value as { message?: string })?.message ?? value);
+  return errorMessage(value);
 }
 
 function latestFailureDetail(snapshot: AcpSessionSnapshot): string {

@@ -9,6 +9,7 @@ import { confirmAction } from '../../lib/confirm';
 import sharedStyles from '../../components/configuration/configuration.module.css';
 import type { ConfigurationContentProps } from '../contract';
 import styles from './ConfigurationEditor.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 type View = { values?: Record<string, unknown>; editTarget?: string; effortChoices?: string[]; effortWarnings?: string[]; effortOverride?: unknown; modelEffortOverride?: unknown; modelEfforts?: Record<string, unknown>; modelEffortChoices?: Record<string, string[]>; currentEffortModel?: string | null; roleFollowing?: Record<string, boolean>; inheritedRoleModels?: string[]; baseUrlSource?: string | null; capabilitySource?: string };
 const roles = [['sonnet', 'Sonnet'], ['opus', 'Opus'], ['fable', 'Fable'], ['haiku', 'Haiku'], ['subagent', 'Subagent']] as const;
@@ -98,7 +99,7 @@ function Editor({ draft, descriptor, disabled, onAction, onValidityChange, secti
       await onAction({ version: descriptor.version, target: view?.editTarget ?? 'configuration', operation: 'unify', field: null, value: model + (values['default.longContext'] === true ? '[1m]' : '') });
       if (token === request.current) { setUnifying(false); onValidityChange('roleOverrides', true); }
     } catch (error) {
-      if (token === request.current) { setUnifying(false); setUnifyError(error instanceof Error ? error.message : t('tools.adapters.claude.unifyFailed')); }
+      if (token === request.current) { setUnifying(false); setUnifyError(error instanceof Error ? errorMessage(error) : t('tools.adapters.claude.unifyFailed')); }
     }
   };
   const customAddress = typeof values.base_url === 'string' && values.base_url.trim() !== '';

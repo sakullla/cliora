@@ -142,7 +142,7 @@
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .acpResumeDismiss:hover { background: var(--row-hover); color: var(--text); }
-.acpResumeDismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.acpResumeDismiss:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 .acpError {
   display: flex;
@@ -210,7 +210,7 @@
 }
 .acpEndpointResumeBtn:hover:not(:disabled) { background: var(--row-hover); }
 .acpEndpointResumeBtn:disabled { opacity: 0.55; cursor: not-allowed; }
-.acpEndpointResumeBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acpEndpointResumeBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .dropOverlay {
   position: absolute;

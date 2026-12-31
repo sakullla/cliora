@@ -24,7 +24,7 @@
 .required { color: var(--danger); font-weight: var(--fw-semibold); }
 .scroll .name > input { min-height: 36px; padding: var(--space-1_5) var(--space-3); border-radius: var(--radius); background: var(--surface); font-size: var(--fs-control); font-weight: var(--fw-semibold); transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .scroll .name[data-empty] > input { border-color: var(--warning-line); background: var(--surface); }
-.scroll .name > input:focus { border-color: var(--accent); background: var(--surface); outline: none; box-shadow: none; }
+.scroll .name > input:focus { border-color: var(--focus); background: var(--surface); outline: none; box-shadow: none; }
 
 .fileTabs { composes: segmented from '../../../components/ui/Segmented.module.css'; width: fit-content; }
 

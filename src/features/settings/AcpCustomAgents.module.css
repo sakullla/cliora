@@ -42,7 +42,7 @@
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
 }
-.item .name:hover:not(:disabled) { background: transparent; color: var(--accent); }
+.item .name:hover:not(:disabled) { background: transparent; color: var(--link); }
 .detail, .time { font-size: var(--fs-caption); color: var(--text-2); }
 .time { margin-left: auto; font-weight: var(--fw-regular); }
 .wait { color: var(--warning); }

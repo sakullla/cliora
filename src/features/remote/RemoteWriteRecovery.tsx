@@ -10,8 +10,9 @@ import { confirmAction } from '../../lib/confirm';
 import type { RemoteTarget, RemoteWriteReceipt } from '../../types/remote';
 import { beginWriteReceiptInspection, captureWriteReceiptVersions, clearWriteFault, rememberListedWriteReceipt, rememberWriteReceipt, unresolvedWrite, useWriteFaults, useWriteReceipts } from './writeReceipts';
 import styles from './RemoteWriteRecovery.module.css';
+import { errorMessage } from '../../lib/feedback';
 
-const text = (error: unknown) => error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+const text = (error: unknown) => errorMessage(error);
 
 export function RemoteWriteRecovery({
   target,

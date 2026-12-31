@@ -12,6 +12,7 @@ import { ConnectionDialog, type ConnectionBusy } from './ConnectionDialog';
 import { endpointAddress, validConnectionReference } from './endpointAddress';
 import endpoint from './AcpEndpoints.module.css';
 import styles from './RemoteHosts.module.css';
+import { errorMessage } from '../../lib/feedback';
 
 /**
  * HTTP and WebSocket ACP endpoints. One row names the transport, the host and the
@@ -39,7 +40,7 @@ function draftFrom(row: AcpEndpointSummary): Draft {
 function errorText(error: unknown, fallback: string) {
   if (typeof error === 'string') return error;
   const value = error as { message?: string; action?: string } | null;
-  return [value?.message || fallback, value?.action].filter(Boolean).join(' · ');
+  return [errorMessage(error, '') || fallback, value?.action].filter(Boolean).join(' · ');
 }
 
 /** What a finished test says: the negotiation result, or the failure with its reason. */
