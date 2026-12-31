@@ -607,6 +607,12 @@ fn redact_url_userinfo(line: &str) -> String {
                     rest = &after_scheme[authority_end..];
                     continue;
                 }
+            } else if is_known_secret_token(userinfo) {
+                out.push_str(&rest[..authority_start]);
+                out.push_str("[REDACTED]");
+                out.push_str(&authority[at_pos..]);
+                rest = &after_scheme[authority_end..];
+                continue;
             }
         }
         out.push_str(&rest[..authority_start + authority_end]);
@@ -1758,5 +1764,28 @@ ref: {{{{cliora-secret:11111111-1111-4111-8111-111111111111}}}}"
         assert!(!paths.contains(&"/dev/null"));
         assert!(!paths.contains(&"example.com"));
         assert!(!paths.contains(&"v1.2"));
+    }
+
+    #[test]
+    fn redact_url_userinfo_strips_single_token_pat_but_preserves_plain_username() {
+        let pat = concat!("ghp_", "1234567890abcdefghij123456");
+        let sample = format!(
+            "git clone https://{pat}@github.com/org/repo.git\n\
+             git clone ssh://alice@git.example.com/org/repo.git"
+        );
+        for (label, cleaned) in [
+            ("fts", sanitize_fts_text(&sample)),
+            ("export", sanitize_export_text(&sample)),
+        ] {
+            assert!(!cleaned.contains(pat), "{label}: {cleaned}");
+            assert!(
+                cleaned.contains("https://[REDACTED]@github.com/org/repo.git"),
+                "{label}: {cleaned}"
+            );
+            assert!(
+                cleaned.contains("ssh://alice@git.example.com/org/repo.git"),
+                "{label}: {cleaned}"
+            );
+        }
     }
 }

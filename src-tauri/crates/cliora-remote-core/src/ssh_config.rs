@@ -255,6 +255,12 @@ impl ParseState {
                     active_section = None;
                 }
                 "include" => {
+                    if active_section.is_none() {
+                        self.warnings.push(format!(
+                            "{source_label}:{line_no}: 已跳过位于未支持 Match 条件块内的 Include 指令"
+                        ));
+                        continue;
+                    }
                     if !self.allow_includes {
                         self.warnings.push(format!(
                             "{source_label}:{line_no}: 内存文本模式未展开 Include 指令"
@@ -943,5 +949,46 @@ Host *
         std::fs::write(&huge_root, "a".repeat(MAX_CONFIG_FILE_BYTES as usize + 10)).unwrap();
         let err = parse_ssh_config_file(&huge_root).unwrap_err();
         assert!(err.contains("文件体积超过上限"));
+    }
+
+    #[test]
+    fn skips_include_inside_unsupported_match_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf_d = dir.path().join("conf.d");
+        std::fs::create_dir_all(&conf_d).unwrap();
+        std::fs::write(
+            conf_d.join("conditional.conf"),
+            "Host conditional-only\n  HostName 10.9.9.9\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conf_d.join("unconditional.conf"),
+            "Host always-on\n  HostName 10.1.1.1\n",
+        )
+        .unwrap();
+
+        let main_config = dir.path().join("config");
+        std::fs::write(
+            &main_config,
+            "Include conf.d/unconditional.conf\n\
+             Match host *.corp exec \"false\"\n\
+               Include conf.d/conditional.conf\n\
+             Host normal-box\n\
+               HostName 10.2.2.2\n",
+        )
+        .unwrap();
+
+        let parsed = parse_ssh_config_file(&main_config).unwrap();
+        let aliases: Vec<&str> = parsed.hosts.iter().map(|h| h.alias.as_str()).collect();
+        assert!(aliases.contains(&"always-on"));
+        assert!(aliases.contains(&"normal-box"));
+        assert!(
+            !aliases.contains(&"conditional-only"),
+            "Include inside Match block must be skipped: {aliases:?}"
+        );
+        assert!(parsed
+            .warnings
+            .iter()
+            .any(|w| w.contains("Match") && w.contains("Include")));
     }
 }

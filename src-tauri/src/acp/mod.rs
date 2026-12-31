@@ -1402,6 +1402,10 @@ pub(crate) struct Session {
     /// Context token usage observed when a root compaction enters `"running"`,
     /// used to auto-settle stuck compactions when a later `usage_update` drops significantly.
     compaction_baseline_used: Mutex<Option<u64>>,
+    /// Highest cumulative USD cost reported via `usage_update` for this session,
+    /// used to compute non-negative cost deltas for Agent Team usage & budget guards
+    /// even if intermediate updates omit `cost`.
+    team_cost_watermark_usd: Mutex<f64>,
     timeout: Duration,
     /// The local secret-broker approval scope. Keeping this guard alive is what
     /// makes a secret reference usable for exactly this session.
@@ -1634,6 +1638,7 @@ impl Session {
             prompt_echo: Mutex::new(None),
             prompt_echo_aliases: Mutex::new(HashMap::new()),
             compaction_baseline_used: Mutex::new(None),
+            team_cost_watermark_usd: Mutex::new(0.0),
             timeout: spec.timeout,
             secret_session: Mutex::new(secret_session),
             permission_profile: AtomicU8::new(
@@ -2949,13 +2954,39 @@ impl Session {
                     .get(&self.tool_id)
                     .and_then(|adapter| adapter.acp_extract_usage_meta(&update));
                 usage.meta = capabilities::merge_usage_meta(usage.meta, extra_meta);
-                let (info, prev_used) = {
+                let (info, prev_used, delta_tokens, delta_cost_usd) = {
                     let mut info = guard(&self.info);
                     let prev_used = info.usage.as_ref().map(|prev| prev.used);
+                    // Guard against compaction rollback so reported token deltas are never negative.
+                    let delta_tokens = usage.used.saturating_sub(prev_used.unwrap_or(0));
+                    let delta_cost_usd = {
+                        let mut watermark = guard(&self.team_cost_watermark_usd);
+                        let next_cost = usage
+                            .cost
+                            .as_ref()
+                            .filter(|c| {
+                                c.currency.is_empty()
+                                    || c.currency.eq_ignore_ascii_case("usd")
+                                    || c.currency == "$"
+                            })
+                            .map(|c| c.amount)
+                            .filter(|a| a.is_finite() && *a > 0.0)
+                            .unwrap_or(0.0);
+                        if next_cost > *watermark {
+                            let delta = next_cost - *watermark;
+                            *watermark = next_cost;
+                            delta
+                        } else {
+                            0.0
+                        }
+                    };
                     info.usage = Some(usage.clone());
-                    (info.clone(), prev_used)
+                    (info.clone(), prev_used, delta_tokens, delta_cost_usd)
                 };
                 self.emit_update(AcpUpdate::Info { info });
+                if delta_tokens > 0 || delta_cost_usd > 0.0 {
+                    crate::team::on_session_usage(&self.id, delta_tokens, delta_cost_usd);
+                }
                 if guard(&self.timeline).has_running_compaction(None) {
                     let should_settle = {
                         let mut baseline = guard(&self.compaction_baseline_used);
@@ -6221,12 +6252,18 @@ impl Session {
         // The queue acts on the end once the session has settled, on its own
         // thread: the caller may hold this session's order while another
         // thread holds the session list.
-        if self.ssh_owner.is_none() && !guard(&self.queue).items.is_empty() {
+        let has_queued = self.ssh_owner.is_none() && !guard(&self.queue).items.is_empty();
+        if has_queued {
             let id = self.id.clone();
             std::thread::spawn(move || {
                 let session = sessions().get(&id).cloned();
                 if let Some(session) = session { session.queue_after_turn(reason); }
             });
+        } else if *guard(&self.state) == "ready"
+            && self.pending_ids().is_empty()
+            && !matches!(reason, "cancelled" | "failed" | "disconnected")
+        {
+            crate::team::on_session_idle(&self.id);
         }
     }
 
@@ -9788,6 +9825,9 @@ impl Session {
             }
             self.notice("info", "authenticated", format!("已通过「{}」登录", method.name));
             self.settle_state();
+            if *guard(&self.state) == "ready" && self.pending_ids().is_empty() {
+                crate::team::on_session_idle(&self.id);
+            }
             return Ok(());
         }
         match self.establish() {
@@ -9796,6 +9836,9 @@ impl Session {
                 self.become_ready(resumed)?;
                 if matches!(*guard(&self.state), "closed" | "failed") {
                     return Err("登录后 agent 已退出，会话已结束".into());
+                }
+                if *guard(&self.state) == "ready" && self.pending_ids().is_empty() {
+                    crate::team::on_session_idle(&self.id);
                 }
                 Ok(())
             }
@@ -12914,7 +12957,10 @@ mod refinement_tests {
             let created = agent.next_line();
             assert_eq!(created["method"], "session/new");
             reply(&agent, &created, json!({ "sessionId": "native-crash-1" }));
-            // Wait until test signals abnormal disconnect, then drop agent streams (EOF).
+            // Binding the idle member automatically dispatches the preset ready task.
+            let dispatched_prompt = agent.next_line();
+            assert_eq!(dispatched_prompt["method"], "session/prompt");
+            // Wait until test signals abnormal disconnect mid-turn, then drop agent streams (EOF).
             let _ = drop_rx.recv();
             drop(agent);
         });
@@ -12929,10 +12975,15 @@ mod refinement_tests {
             None,
         )
         .unwrap();
-        assert!(matches!(
-            crate::team::claim_task(&db, &team_id, &task_id, "acp-worker").unwrap(),
-            crate::team::store::ClaimOutcome::Claimed { .. }
-        ));
+        wait_for(
+            || {
+                let detail = crate::team::get_team_detail(&db, &team_id).ok()?;
+                let active = detail.tasks[0].status == crate::team::dag::TaskStatus::InProgress
+                    && !detail.active_leases.is_empty();
+                active.then_some(())
+            },
+            "bind_member_session auto-dispatches ready task and acquires path lease",
+        );
 
         // Token works before abnormal exit.
         let before = crate::team::ipc::call(
@@ -12976,6 +13027,517 @@ mod refinement_tests {
         assert_eq!(after_token.code, crate::team::ipc::CODE_UNAUTHORIZED);
 
         close(&snap.id).unwrap();
+        crate::team::disband_team(&db, &team_id).unwrap();
+        crate::team::shutdown();
+    }
+
+    #[test]
+    fn acp_turn_end_on_session_idle_dispatches_unlocked_downstream_task() {
+        let _runtime_guard = crate::team::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::team::shutdown();
+
+        let directory = temp_dir();
+        let db = Arc::new(
+            crate::database::Database::open(&directory.path().join("acp-team-idle.db")).unwrap(),
+        );
+        let team_detail = crate::team::create_team(
+            &db,
+            crate::team::store::CreateTeamInput {
+                name: "Turn-End Continuation Team".into(),
+                goal: "Verify on_session_idle dispatches unlocked downstream DAG tasks".into(),
+                project_id: None,
+                workspace_dir: directory.path().to_string_lossy().into_owned(),
+                max_concurrency: Some(2),
+                max_auto_rounds: Some(4),
+                max_gate_retries: Some(1),
+                cost_budget_usd: None,
+                config: None,
+                members: vec![crate::team::store::CreateTeamMemberInput {
+                    id: Some("worker-1".into()),
+                    name: "Rust Worker".into(),
+                    role: "worker".into(),
+                    role_prompt: "Apply minimal safe Rust patches and verify tests".into(),
+                    is_lead: false,
+                    tool_id: "codex".into(),
+                    launch_mode: crate::team::dag::MemberLaunchMode::Acp,
+                    model: None,
+                    permission_profile: "manual".into(),
+                    worktree_path: None,
+                    shared_directory: true,
+                }],
+                tasks: vec![
+                    crate::team::store::CreateTeamTaskInput {
+                        client_key: Some("task-1".into()),
+                        title: "Upstream API task".into(),
+                        goal: "Implement upstream API".into(),
+                        assigned_member_id: Some("worker-1".into()),
+                        owned_paths: vec!["src/api.rs".into()],
+                        ..Default::default()
+                    },
+                    crate::team::store::CreateTeamTaskInput {
+                        client_key: Some("task-2".into()),
+                        title: "Downstream consumer task".into(),
+                        goal: "Wire consumer to API".into(),
+                        assigned_member_id: Some("worker-1".into()),
+                        depends_on: vec!["task-1".into()],
+                        owned_paths: vec!["src/consumer.rs".into()],
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let team_id = team_detail.team.id.clone();
+        let task1_id = team_detail
+            .tasks
+            .iter()
+            .find(|t| t.title == "Upstream API task")
+            .unwrap()
+            .id
+            .clone();
+        let task2_id = team_detail
+            .tasks
+            .iter()
+            .find(|t| t.title == "Downstream consumer task")
+            .unwrap()
+            .id
+            .clone();
+
+        let launch_ctx = crate::team::prepare_member_launch(&db, &team_id, "worker-1").unwrap();
+        let ipc_addr = launch_ctx.socket_address.clone();
+        let ipc_token = launch_ctx.token.clone();
+        let task1_for_worker = task1_id.clone();
+        let task2_for_worker = task2_id.clone();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "native-idle-1" }));
+
+            // Turn 1: bind_member_session auto-dispatches task-1 with member.role_prompt snippet.
+            let prompt1 = agent.next_line();
+            assert_eq!(prompt1["method"], "session/prompt");
+            let text1 = prompt1["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+            assert!(text1.contains(&task1_for_worker), "turn 1 should carry task-1: {text1}");
+            assert!(
+                text1.contains("Apply minimal safe Rust patches"),
+                "task dispatch prompt should include compact role_prompt snippet: {text1}"
+            );
+
+            // Mid-turn (while ACP session state == "running"), complete task-1 over Team IPC.
+            // task-2 unlocks to `ready`, but autoDispatched must be empty while worker-1 is running.
+            let complete_resp = crate::team::ipc::call(
+                Some(&ipc_addr),
+                &ipc_token,
+                crate::team::ipc::TeamIpcOperation::CompleteTask {
+                    task_id: task1_for_worker,
+                    result_summary: "Upstream API ready".into(),
+                    reviewer_decision: None,
+                    reviewer_notes: None,
+                },
+            )
+            .unwrap();
+            assert!(complete_resp.ok, "mid-turn complete_task failed: {}", complete_resp.message);
+            let data = complete_resp.data.unwrap();
+            assert_eq!(data["unlockedTasks"].as_array().map(|a| a.len()), Some(1));
+            assert_eq!(data["autoDispatched"].as_array().map(|a| a.len()), Some(0));
+
+            // Finish turn 1 -> ACP settles back to "ready" and invokes team::on_session_idle.
+            reply(&agent, &prompt1, json!({ "stopReason": "end_turn" }));
+
+            // Turn 2: on_session_idle must automatically dispatch newly unlocked task-2!
+            let prompt2 = agent.next_line();
+            assert_eq!(prompt2["method"], "session/prompt");
+            let text2 = prompt2["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+            assert!(text2.contains(&task2_for_worker), "turn 2 should carry unlocked task-2: {text2}");
+            assert!(
+                text2.contains("Upstream API ready"),
+                "downstream task prompt should carry upstream summary: {text2}"
+            );
+            reply(&agent, &prompt2, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snap = open(spec(directory.path()), io).unwrap();
+        crate::team::bind_member_session(
+            &db,
+            &team_id,
+            "worker-1",
+            &snap.id,
+            Some(&launch_ctx.token),
+            None,
+        )
+        .unwrap();
+
+        wait_for(
+            || {
+                let t1 = crate::team::store::get_task(&db, &task1_id).ok()?;
+                let t2 = crate::team::store::get_task(&db, &task2_id).ok()?;
+                (t1.status == crate::team::dag::TaskStatus::Completed
+                    && t2.status == crate::team::dag::TaskStatus::InProgress
+                    && t2.claimed_by_member_id.as_deref() == Some("worker-1")
+                    && snapshot_of(&snap.id).state == "ready")
+                .then_some(())
+            },
+            "downstream task-2 auto-dispatched after ACP turn 1 settled to ready",
+        );
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+        crate::team::disband_team(&db, &team_id).unwrap();
+        crate::team::shutdown();
+    }
+
+    #[test]
+    fn acp_empty_team_bind_kicks_off_lead_once_with_goal_and_role_prompt() {
+        let _runtime_guard = crate::team::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::team::shutdown();
+
+        let directory = temp_dir();
+        let db = Arc::new(
+            crate::database::Database::open(&directory.path().join("acp-team-kickoff.db")).unwrap(),
+        );
+        let team_detail = crate::team::create_team(
+            &db,
+            crate::team::store::CreateTeamInput {
+                name: "Kickoff Team".into(),
+                goal: "Design and ship modular billing engine".into(),
+                project_id: None,
+                workspace_dir: directory.path().to_string_lossy().into_owned(),
+                max_concurrency: Some(3),
+                max_auto_rounds: Some(4),
+                max_gate_retries: Some(1),
+                cost_budget_usd: None,
+                config: None,
+                members: vec![
+                    crate::team::store::CreateTeamMemberInput {
+                        id: Some("lead-1".into()),
+                        name: "Tech Lead".into(),
+                        role: "planner".into(),
+                        role_prompt: "Decompose work into minimal non-overlapping tasks".into(),
+                        is_lead: true,
+                        tool_id: "codex".into(),
+                        launch_mode: crate::team::dag::MemberLaunchMode::Acp,
+                        model: None,
+                        permission_profile: "manual".into(),
+                        worktree_path: None,
+                        shared_directory: true,
+                    },
+                    crate::team::store::CreateTeamMemberInput {
+                        id: Some("worker-1".into()),
+                        name: "Implementer".into(),
+                        role: "worker".into(),
+                        role_prompt: "Write clean code".into(),
+                        is_lead: false,
+                        tool_id: "claude".into(),
+                        launch_mode: crate::team::dag::MemberLaunchMode::Acp,
+                        model: None,
+                        permission_profile: "manual".into(),
+                        worktree_path: None,
+                        shared_directory: false,
+                    },
+                ],
+                tasks: Vec::new(),
+            },
+        )
+        .unwrap();
+        let team_id = team_detail.team.id.clone();
+
+        let lead_ctx = crate::team::prepare_member_launch(&db, &team_id, "lead-1").unwrap();
+        let (lead_io, mut lead_agent) = pair();
+        let prompt_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let prompt_count_clone = Arc::clone(&prompt_count);
+        let lead_worker = std::thread::spawn(move || {
+            let init = lead_agent.next_line();
+            reply(
+                &lead_agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
+            );
+            let created = lead_agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&lead_agent, &created, json!({ "sessionId": "native-lead-1" }));
+
+            // Lead must receive a kickoff prompt carrying team.goal + lead.role_prompt + roster.
+            let kickoff = lead_agent.next_line();
+            assert_eq!(kickoff["method"], "session/prompt");
+            prompt_count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let text = kickoff["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+            assert!(
+                text.contains("Design and ship modular billing engine"),
+                "kickoff prompt must carry team.goal: {text}"
+            );
+            assert!(
+                text.contains("Decompose work into minimal non-overlapping tasks"),
+                "kickoff prompt must carry lead.role_prompt: {text}"
+            );
+            assert!(text.contains("worker-1"), "kickoff prompt must list teammate roster: {text}");
+            reply(&lead_agent, &kickoff, json!({ "stopReason": "end_turn" }));
+            lead_agent.stay_connected();
+        });
+
+        let lead_snap = open(spec(directory.path()), lead_io).unwrap();
+        crate::team::bind_member_session(
+            &db,
+            &team_id,
+            "lead-1",
+            &lead_snap.id,
+            Some(&lead_ctx.token),
+            None,
+        )
+        .unwrap();
+
+        wait_for(
+            || {
+                (prompt_count.load(std::sync::atomic::Ordering::SeqCst) == 1
+                    && snapshot_of(&lead_snap.id).state == "ready")
+                .then_some(())
+            },
+            "lead kickoff delivered and finished cleanly",
+        );
+
+        // Bind second member and manually invoke on_session_idle: kickoff must NOT double-fire.
+        let worker_ctx = crate::team::prepare_member_launch(&db, &team_id, "worker-1").unwrap();
+        crate::team::bind_member_session(
+            &db,
+            &team_id,
+            "worker-1",
+            "non-acp-placeholder",
+            Some(&worker_ctx.token),
+            None,
+        )
+        .unwrap();
+        crate::team::on_session_idle(&lead_snap.id);
+        std::thread::sleep(Duration::from_millis(180));
+
+        assert_eq!(
+            prompt_count.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "lead kickoff must be idempotent and never double-fire"
+        );
+        assert_eq!(snapshot_of(&lead_snap.id).state, "ready");
+        let detail = crate::team::get_team_detail(&db, &team_id).unwrap();
+        assert!(detail.team.lead_kickoff_sent());
+        assert_eq!(detail.team.auto_wake_count, 1);
+
+        close(&lead_snap.id).unwrap();
+        lead_worker.join().unwrap();
+        crate::team::disband_team(&db, &team_id).unwrap();
+        crate::team::shutdown();
+    }
+
+    #[test]
+    fn acp_usage_update_accumulates_team_usage_guards_compaction_and_trips_budget() {
+        let _runtime_guard = crate::team::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::team::shutdown();
+
+        let directory = temp_dir();
+        let db = Arc::new(
+            crate::database::Database::open(&directory.path().join("acp-team-usage.db")).unwrap(),
+        );
+        let team_detail = crate::team::create_team(
+            &db,
+            crate::team::store::CreateTeamInput {
+                name: "Budget Guard Team".into(),
+                goal: "Verify ACP usage_update accumulates tokens/cost and trips soft cap".into(),
+                project_id: None,
+                workspace_dir: directory.path().to_string_lossy().into_owned(),
+                max_concurrency: Some(2),
+                max_auto_rounds: Some(4),
+                max_gate_retries: Some(1),
+                cost_budget_usd: Some(0.25),
+                config: None,
+                members: vec![crate::team::store::CreateTeamMemberInput {
+                    id: Some("worker-1".into()),
+                    name: "Cost Worker".into(),
+                    role: "worker".into(),
+                    role_prompt: "Track budget".into(),
+                    is_lead: false,
+                    tool_id: "codex".into(),
+                    launch_mode: crate::team::dag::MemberLaunchMode::Acp,
+                    model: None,
+                    permission_profile: "manual".into(),
+                    worktree_path: None,
+                    shared_directory: true,
+                }],
+                tasks: vec![
+                    crate::team::store::CreateTeamTaskInput {
+                        client_key: Some("t-usage-1".into()),
+                        title: "First task".into(),
+                        goal: "Run first turn".into(),
+                        assigned_member_id: Some("worker-1".into()),
+                        ..Default::default()
+                    },
+                    crate::team::store::CreateTeamTaskInput {
+                        client_key: Some("t-usage-2".into()),
+                        title: "Second task".into(),
+                        goal: "Must not dispatch after budget soft cap trips".into(),
+                        assigned_member_id: Some("worker-1".into()),
+                        depends_on: vec!["t-usage-1".into()],
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let team_id = team_detail.team.id.clone();
+        let usage_t1_id = team_detail
+            .tasks
+            .iter()
+            .find(|t| t.title == "First task")
+            .unwrap()
+            .id
+            .clone();
+        let usage_t2_id = team_detail
+            .tasks
+            .iter()
+            .find(|t| t.title == "Second task")
+            .unwrap()
+            .id
+            .clone();
+
+        let launch_ctx = crate::team::prepare_member_launch(&db, &team_id, "worker-1").unwrap();
+        let ipc_addr = launch_ctx.socket_address.clone();
+        let ipc_token = launch_ctx.token.clone();
+        let usage_t1_for_worker = usage_t1_id.clone();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "close": {} } }
+                }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "native-usage-1" }));
+
+            let prompt1 = agent.next_line();
+            assert_eq!(prompt1["method"], "session/prompt");
+
+            // 1. Initial usage update (+1000 tokens, +$0.10) -> below $0.25 cap.
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-usage-1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 1000,
+                        "size": 100000,
+                        "cost": { "amount": 0.10, "currency": "USD" }
+                    }
+                }
+            }));
+            // 2. Compaction rollback (used drops 1000 -> 400, cost omitted) -> 0 delta, never negative.
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-usage-1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 400,
+                        "size": 100000
+                    }
+                }
+            }));
+            // 3. Post-compaction growth (+500 tokens from 400 -> 900; cumulative cost $0.30 -> +$0.20 delta)
+            //    Total tokens = 1500, total cost = $0.30 >= $0.25 -> trips waiting_human!
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-usage-1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 900,
+                        "size": 100000,
+                        "cost": { "amount": 0.30, "currency": "USD" }
+                    }
+                }
+            }));
+
+            // Complete t-usage-1 and end turn -> t-usage-2 unlocks to Ready, but must NOT dispatch
+            // because the budget soft cap has moved the team into waiting_human.
+            let resp = crate::team::ipc::call(
+                Some(&ipc_addr),
+                &ipc_token,
+                crate::team::ipc::TeamIpcOperation::CompleteTask {
+                    task_id: usage_t1_for_worker,
+                    result_summary: "Done within turn".into(),
+                    reviewer_decision: None,
+                    reviewer_notes: None,
+                },
+            )
+            .unwrap();
+            assert!(resp.ok);
+            reply(&agent, &prompt1, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snap = open(spec(directory.path()), io).unwrap();
+        crate::team::bind_member_session(
+            &db,
+            &team_id,
+            "worker-1",
+            &snap.id,
+            Some(&launch_ctx.token),
+            None,
+        )
+        .unwrap();
+
+        wait_for(
+            || {
+                let detail = crate::team::get_team_detail(&db, &team_id).ok()?;
+                let t1 = detail.tasks.iter().find(|t| t.id == usage_t1_id)?;
+                (detail.team.status == crate::team::dag::TeamStatus::WaitingHuman
+                    && t1.status == crate::team::dag::TaskStatus::Completed
+                    && snapshot_of(&snap.id).state == "ready")
+                .then_some(())
+            },
+            "ACP usage_update accumulated tokens/cost and tripped cost_budget_usd soft cap",
+        );
+
+        std::thread::sleep(Duration::from_millis(120));
+        let detail = crate::team::get_team_detail(&db, &team_id).unwrap();
+        assert_eq!(detail.members[0].tokens_used, 1500);
+        assert!((detail.members[0].estimated_cost_usd - 0.30).abs() < 1e-6);
+        assert!((detail.team.estimated_cost_usd - 0.30).abs() < 1e-6);
+        assert_eq!(detail.team.status, crate::team::dag::TeamStatus::WaitingHuman);
+        assert!(detail
+            .team
+            .pause_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("软上限"));
+        // Downstream task-2 must remain Ready (not auto-dispatched while waiting_human).
+        let t2 = detail.tasks.iter().find(|t| t.id == usage_t2_id).unwrap();
+        assert_eq!(t2.status, crate::team::dag::TaskStatus::Ready);
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
         crate::team::disband_team(&db, &team_id).unwrap();
         crate::team::shutdown();
     }

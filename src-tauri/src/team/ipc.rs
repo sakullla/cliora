@@ -162,6 +162,16 @@ impl TokenRegistry {
         }
     }
 
+    pub fn find_session(&self, session_id: &str) -> Option<MemberTokenGrant> {
+        if session_id.is_empty() {
+            return None;
+        }
+        let map = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        map.values()
+            .find(|grant| grant.session_id.as_deref() == Some(session_id))
+            .cloned()
+    }
+
     pub fn verify(&self, token: &str) -> Option<MemberTokenGrant> {
         if token.is_empty() {
             return None;

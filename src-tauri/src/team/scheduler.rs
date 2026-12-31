@@ -25,7 +25,8 @@ use crate::team::dag::{
     TeamStatus, VerificationGate,
 };
 use crate::team::store::{
-    self, ClaimOutcome, InsertMailboxParams, TeamMailboxRecord, TeamMemberRecord, TeamTaskRecord,
+    self, ClaimOutcome, InsertMailboxParams, TeamMailboxRecord, TeamMemberRecord, TeamRecord,
+    TeamTaskRecord,
 };
 
 pub const DEFAULT_PTY_IDLE_QUIET_MS: u64 = 2_500;
@@ -874,8 +875,18 @@ pub fn format_mailbox_wake_prompt(member: &TeamMemberRecord, msg: &TeamMailboxRe
     }
 }
 
+const MAX_ROLE_SNIPPET_BYTES: usize = 400;
+
+/// Produce a compact, bounded single-paragraph role snippet from `member.role_prompt`
+/// so task contracts and kickoff wakes carry role guidance without bloating context.
+pub fn compact_role_snippet(role_prompt: &str) -> String {
+    let collapsed = role_prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    dag::truncate_utf8(&collapsed, MAX_ROLE_SNIPPET_BYTES).to_owned()
+}
+
 /// Format a concise structured task assignment prompt containing ONLY the
-/// TaskContract (goal, owned_paths, acceptance_criteria, upstream_summary).
+/// TaskContract (goal, owned_paths, acceptance_criteria, upstream_summary) plus
+/// a compact role instruction snippet when configured on the member.
 pub fn format_task_contract_prompt(member: &TeamMemberRecord, contract: &TaskContract) -> String {
     match member.launch_mode {
         MemberLaunchMode::Acp => {
@@ -883,6 +894,10 @@ pub fn format_task_contract_prompt(member: &TeamMemberRecord, contract: &TaskCon
                 "[Cliora Team Task Claimed] taskId={}\n标题：{}\n目标：{}\n",
                 contract.task_id, contract.title, contract.goal
             );
+            let role_snippet = compact_role_snippet(&member.role_prompt);
+            if !role_snippet.is_empty() {
+                out.push_str(&format!("角色说明：{role_snippet}\n"));
+            }
             if !contract.owned_paths.is_empty() {
                 out.push_str(&format!("负责路径范围（ownedPaths）：{}\n", contract.owned_paths.join(", ")));
             }
@@ -905,6 +920,158 @@ pub fn format_task_contract_prompt(member: &TeamMemberRecord, contract: &TaskCon
             )
         }
     }
+}
+
+/// Format a compact one-shot kickoff prompt for the Lead member when a team is
+/// launched with no preset tasks, carrying `team.goal`, `lead.role_prompt`, and
+/// the member roster so the Lead can decompose the initial task DAG.
+pub fn format_lead_kickoff_prompt(
+    team: &TeamRecord,
+    lead: &TeamMemberRecord,
+    members: &[TeamMemberRecord],
+) -> String {
+    match lead.launch_mode {
+        MemberLaunchMode::Acp => {
+            let mut out = format!(
+                "[Cliora Team Kickoff] team={} ({})\n团队目标：{}\n",
+                team.name, team.id, team.goal
+            );
+            let role_snippet = compact_role_snippet(&lead.role_prompt);
+            if !role_snippet.is_empty() {
+                out.push_str(&format!("角色说明：{role_snippet}\n"));
+            }
+            if !members.is_empty() {
+                out.push_str("团队成员：\n");
+                for member in members {
+                    let dir_mode = if member.shared_directory {
+                        "shared_dir"
+                    } else {
+                        "worktree"
+                    };
+                    let lead_tag = if member.is_lead { ", lead" } else { "" };
+                    out.push_str(&format!(
+                        "- {} (memberId={}, role={}, mode={}, {}{})\n",
+                        member.name,
+                        member.id,
+                        member.role,
+                        member.launch_mode.as_str(),
+                        dir_mode,
+                        lead_tag
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                "当前任务板为空。请先将团队目标拆解为结构化任务 DAG 并调用 create_tasks 创建任务（包含 title、goal、dependsOn、ownedPaths、acceptanceCriteria，可选 assignedMemberId 或 reviewer 门禁），遵守最大并发 {} 且避免共享目录下并发任务 ownedPaths 重叠。",
+                team.max_concurrency
+            ));
+            out
+        }
+        MemberLaunchMode::Terminal => {
+            let goal_short = dag::truncate_utf8(&team.goal, 180);
+            sanitize_pty_wake_line(&format!(
+                "# [Cliora Team Kickoff] 目标：{goal_short} — 请运行 \"$CLIORA_TEAM_HELPER\" --cliora-internal-team-cli-v1 status 并使用 create-task 拆解任务 DAG"
+            ))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DispatchCycleResult {
+    pub dispatched_tasks: Vec<String>,
+    pub lead_kicked_off: bool,
+    pub budget_tripped: bool,
+}
+
+/// If the team is active, has zero tasks, and has not yet kicked off its Lead,
+/// wake an idle bound Lead member once with a compact kickoff prompt carrying
+/// `team.goal` and `lead.role_prompt`. Tracked idempotently in SQLite so
+/// concurrent binds or subsequent idle events never double-fire.
+pub fn try_kickoff_lead_if_empty(
+    db: &Database,
+    transport: &dyn WakeTransport,
+    team_id: &str,
+    pty_quiet_ms: u64,
+) -> Result<(bool, bool), String> {
+    let detail = store::get_team_detail(db, team_id)?;
+    if detail.team.status != TeamStatus::Active
+        || !detail.tasks.is_empty()
+        || detail.team.lead_kickoff_sent()
+    {
+        return Ok((false, false));
+    }
+    if let Some(budget) = detail.team.cost_budget_usd {
+        if detail.team.estimated_cost_usd >= budget {
+            let reason = format!(
+                "团队估算费用（${:.2}）已达软上限（${:.2}），已暂停自动派发",
+                detail.team.estimated_cost_usd, budget
+            );
+            store::update_team_status(db, team_id, TeamStatus::WaitingHuman, Some(&reason))?;
+            return Ok((false, true));
+        }
+    }
+    let Some(lead) = detail.members.iter().find(|m| {
+        m.is_lead
+            && !transport.is_member_waiting_approval(m)
+            && transport.is_member_idle_for_dispatch(m, pty_quiet_ms)
+    }) else {
+        return Ok((false, false));
+    };
+    if !store::try_claim_lead_kickoff(db, team_id)? {
+        return Ok((false, false));
+    }
+    let prompt = format_lead_kickoff_prompt(&detail.team, lead, &detail.members);
+    let delivery = transport.deliver_wake(lead, &prompt, pty_quiet_ms);
+    if matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued) {
+        let _ = store::record_auto_wake(db, team_id, &lead.id, None);
+    } else {
+        let bounded = dag::truncate_utf8(&prompt, dag::MAX_MAILBOX_BODY_BYTES).to_owned();
+        let _ = store::insert_mailbox(
+            db,
+            InsertMailboxParams {
+                team_id,
+                from_member_id: None,
+                to_member_id: Some(&lead.id),
+                task_id: None,
+                kind: MailboxKind::Handoff,
+                subject: &format!("Lead 任务拆解启动：{}", detail.team.name),
+                body: &bounded,
+                delivery_state: DeliveryState::Deferred,
+            },
+        );
+    }
+    Ok((true, false))
+}
+
+/// Run a full dispatch cycle: first dispatch any ready tasks to idle members;
+/// if the task board is empty, trigger the one-shot Lead kickoff when the Lead
+/// is bound and idle.
+pub fn dispatch_ready_or_kickoff(
+    db: &Database,
+    transport: &dyn WakeTransport,
+    team_id: &str,
+    pty_quiet_ms: u64,
+) -> Result<DispatchCycleResult, String> {
+    let detail_before = store::get_team_detail(db, team_id)?;
+    let was_active = detail_before.team.status == TeamStatus::Active;
+    let dispatched_tasks = try_auto_dispatch_ready_tasks(db, transport, team_id, pty_quiet_ms)?;
+    if !dispatched_tasks.is_empty() {
+        return Ok(DispatchCycleResult {
+            dispatched_tasks,
+            lead_kicked_off: false,
+            budget_tripped: false,
+        });
+    }
+    let (lead_kicked_off, budget_from_kickoff) =
+        try_kickoff_lead_if_empty(db, transport, team_id, pty_quiet_ms)?;
+    let budget_tripped = budget_from_kickoff
+        || (was_active
+            && store::get_team_detail(db, team_id)
+                .is_ok_and(|after| after.team.status == TeamStatus::WaitingHuman));
+    Ok(DispatchCycleResult {
+        dispatched_tasks,
+        lead_kicked_off,
+        budget_tripped,
+    })
 }
 
 /// Attempt to auto-claim and wake idle members for any currently `ready` tasks

@@ -19,7 +19,8 @@ pub mod mcp;
 pub mod scheduler;
 pub mod store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,12 @@ struct RuntimeState {
     db: Mutex<Option<Arc<Database>>>,
     tokens: Arc<TokenRegistry>,
     server: Mutex<Option<TeamIpcServer>>,
+    /// Active `session_id -> (team_id, member_id)` lookup table for O(1) runtime hooks
+    /// (`on_session_idle`, `on_session_usage`, `on_session_ended`) without touching SQLite
+    /// for non-team sessions.
+    bound_sessions: Mutex<HashMap<String, (String, String)>>,
+    /// Lock-free O(1) gate so non-team sessions pay a single atomic load on turn end / usage updates.
+    has_active_runtime: AtomicBool,
 }
 
 impl RuntimeState {
@@ -127,6 +134,8 @@ impl RuntimeState {
             db: Mutex::new(None),
             tokens: Arc::new(TokenRegistry::new()),
             server: Mutex::new(None),
+            bound_sessions: Mutex::new(HashMap::new()),
+            has_active_runtime: AtomicBool::new(false),
         }
     }
 }
@@ -138,6 +147,101 @@ pub(crate) static RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn runtime() -> &'static RuntimeState {
     RUNTIME.get_or_init(RuntimeState::new)
+}
+
+fn refresh_active_flag() {
+    let rt = runtime();
+    let has_server = rt
+        .server
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    let has_sessions = !rt
+        .bound_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty();
+    let active = has_server || has_sessions || !rt.tokens.is_empty();
+    rt.has_active_runtime.store(active, Ordering::Release);
+}
+
+fn register_bound_session(session_id: &str, team_id: &str, member_id: &str) {
+    let rt = runtime();
+    {
+        let mut sessions = rt.bound_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|_, (tid, mid)| !(tid == team_id && mid == member_id));
+        sessions.insert(session_id.to_owned(), (team_id.to_owned(), member_id.to_owned()));
+    }
+    rt.has_active_runtime.store(true, Ordering::Release);
+}
+
+fn unregister_bound_session(session_id: &str) -> Option<(String, String)> {
+    let removed = runtime()
+        .bound_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
+    refresh_active_flag();
+    removed
+}
+
+fn unregister_member_sessions(team_id: &str, member_id: &str) {
+    runtime()
+        .bound_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, (tid, mid)| !(tid == team_id && mid == member_id));
+    refresh_active_flag();
+}
+
+fn unregister_team_sessions(team_id: &str) {
+    runtime()
+        .bound_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, (tid, _)| tid != team_id);
+    refresh_active_flag();
+}
+
+fn lookup_bound_session(session_id: &str) -> Option<(String, String)> {
+    if session_id.is_empty() {
+        return None;
+    }
+    if let Some(found) = runtime()
+        .bound_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .cloned()
+    {
+        return Some(found);
+    }
+    runtime()
+        .tokens
+        .find_session(session_id)
+        .map(|grant| (grant.team_id, grant.member_id))
+}
+
+fn spawn_team_dispatch(db: Arc<Database>, team_id: String, session_guard: Option<(String, String)>) {
+    std::thread::spawn(move || {
+        if let Some((session_id, member_id)) = session_guard {
+            let _ = store::refresh_member_idle_if_waiting_approval(&db, &team_id, &member_id);
+            // Abort if the session disconnected before this worker thread ran.
+            if lookup_bound_session(&session_id).is_none() {
+                return;
+            }
+        }
+        if let Ok(cycle) = scheduler::dispatch_ready_or_kickoff(
+            &db,
+            &LiveWakeTransport,
+            &team_id,
+            DEFAULT_PTY_IDLE_QUIET_MS,
+        ) {
+            if !cycle.dispatched_tasks.is_empty() || cycle.lead_kicked_off || cycle.budget_tripped {
+                emit_team_updated(&team_id);
+            }
+        }
+    });
 }
 
 /// Install the desktop `AppHandle` for UI event broadcasts. Does NOT open any
@@ -174,6 +278,7 @@ pub fn ensure_ipc_running(db: &Arc<Database>) -> Result<String, String> {
     *runtime().db.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(db));
     let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = guard.as_ref() {
+        runtime().has_active_runtime.store(true, Ordering::Release);
         return Ok(existing.address().to_owned());
     }
     let handler = Arc::new(BrokerHandler {
@@ -184,6 +289,8 @@ pub fn ensure_ipc_running(db: &Arc<Database>) -> Result<String, String> {
     let server = TeamIpcServer::start(None, runtime().tokens.clone(), handler)?;
     let address = server.address().to_owned();
     *guard = Some(server);
+    drop(guard);
+    runtime().has_active_runtime.store(true, Ordering::Release);
     Ok(address)
 }
 
@@ -195,7 +302,14 @@ pub fn stop_ipc_if_idle(db: &Database) {
         if let Some(server) = guard.take() {
             server.stop();
         }
+        drop(guard);
         runtime().tokens.clear();
+        runtime()
+            .bound_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        refresh_active_flag();
     }
 }
 
@@ -209,20 +323,33 @@ pub fn recover_on_startup(db: &Arc<Database>) -> Result<StartupRecoveryReport, S
 
 /// Clean shutdown called on application exit. Revokes all tokens and removes socket.
 pub fn shutdown() {
+    runtime().has_active_runtime.store(false, Ordering::Release);
     runtime().tokens.clear();
+    runtime()
+        .bound_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = guard.take() {
         server.stop();
     }
+    drop(guard);
+    *runtime().db.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Called by `session_host` and `acp` when a session closes or exits.
-/// Instant O(1) no-op when no Agent Team is active.
+/// Instant O(1) lock-free no-op when no Agent Team is active.
 pub fn on_session_ended(session_id: &str) {
-    if runtime().tokens.is_empty() && !is_ipc_running() {
+    if !runtime().has_active_runtime.load(Ordering::Acquire) {
         return;
     }
+    let unbound = unregister_bound_session(session_id);
     let revoked = runtime().tokens.revoke_session(session_id);
+    refresh_active_flag();
+    if unbound.is_none() && revoked.is_none() && !is_ipc_running() {
+        return;
+    }
     let db = runtime()
         .db
         .lock()
@@ -233,7 +360,61 @@ pub fn on_session_ended(session_id: &str) {
             emit_team_updated(&team_id);
         } else if let Some(grant) = revoked {
             emit_team_updated(&grant.team_id);
+        } else if let Some((team_id, _)) = unbound {
+            emit_team_updated(&team_id);
         }
+    }
+}
+
+/// Called by `acp` when a session finishes a turn (or completes auth) and
+/// transitions back to `"ready"` with no pending approval/blocking prompt.
+/// Instant O(1) lock-free no-op when no Agent Team runtime is active.
+pub fn on_session_idle(session_id: &str) {
+    if !runtime().has_active_runtime.load(Ordering::Acquire) {
+        return;
+    }
+    let Some((team_id, member_id)) = lookup_bound_session(session_id) else {
+        return;
+    };
+    let db = runtime()
+        .db
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(db) = db else {
+        return;
+    };
+    spawn_team_dispatch(db, team_id, Some((session_id.to_owned(), member_id)));
+}
+
+/// Called by `acp` when a `usage_update` reports a positive token or cost delta.
+/// Instant O(1) lock-free no-op when no Agent Team runtime is active or the
+/// session does not belong to any bound team member.
+pub fn on_session_usage(session_id: &str, delta_tokens: u64, delta_cost_usd: f64) {
+    let valid_cost = if delta_cost_usd.is_finite() && delta_cost_usd > 0.0 {
+        delta_cost_usd
+    } else {
+        0.0
+    };
+    if delta_tokens == 0 && valid_cost == 0.0 {
+        return;
+    }
+    if !runtime().has_active_runtime.load(Ordering::Acquire) {
+        return;
+    }
+    let Some((team_id, member_id)) = lookup_bound_session(session_id) else {
+        return;
+    };
+    let db = runtime()
+        .db
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(db) = db else {
+        return;
+    };
+    if store::record_member_usage(&db, &team_id, &member_id, delta_tokens, valid_cost).is_ok() {
+        emit_team_updated(&team_id);
     }
 }
 
@@ -301,17 +482,26 @@ pub fn abort_member_launch(db: &Database, token: &str) {
         if let Some(server) = guard.take() {
             server.stop();
         }
+        drop(guard);
         if !has_live {
             runtime().tokens.clear();
+            runtime()
+                .bound_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
         }
     }
+    refresh_active_flag();
 }
 
 /// Bind a newly started ACP or PTY `session_id` to a team member, persist any
-/// resolved isolated `worktree_path`, and update its effective `transport_mode`
-/// (`mcp` vs `cli_fallback` when an ACP bridge does not declare `mcp.stdio`).
+/// resolved isolated `worktree_path`, update its effective `transport_mode`
+/// (`mcp` vs `cli_fallback` when an ACP bridge does not declare `mcp.stdio`),
+/// and asynchronously trigger ready-task dispatch (or one-shot Lead kickoff when
+/// the task board is empty).
 pub fn bind_member_session(
-    db: &Database,
+    db: &Arc<Database>,
     team_id: &str,
     member_id: &str,
     session_id: &str,
@@ -322,6 +512,7 @@ pub fn bind_member_session(
     if member.team_id != team_id {
         return Err("成员不属于指定团队".into());
     }
+    *runtime().db.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(db));
     if let Some(tok) = token {
         runtime().tokens.bind_session(tok, session_id);
     }
@@ -346,7 +537,13 @@ pub fn bind_member_session(
         Some(MemberStatus::Idle),
         worktree_path,
     )?;
+    register_bound_session(session_id, team_id, member_id);
     emit_team_updated(team_id);
+    spawn_team_dispatch(
+        Arc::clone(db),
+        team_id.to_owned(),
+        Some((session_id.to_owned(), member_id.to_owned())),
+    );
     Ok(updated)
 }
 
@@ -360,6 +557,7 @@ pub fn stop_member(
         return Err("成员不属于指定团队".into());
     }
     runtime().tokens.revoke_member(team_id, member_id);
+    unregister_member_sessions(team_id, member_id);
     if let Some(session_id) = member.session_id.as_deref() {
         let _ = store::mark_session_disconnected(db, session_id);
         match member.launch_mode {
@@ -390,18 +588,19 @@ pub fn pause_team(db: &Database, team_id: &str, reason: Option<&str>) -> Result<
 pub fn resume_team(db: &Arc<Database>, team_id: &str) -> Result<(TeamRecord, Vec<String>), String> {
     let _ = ensure_ipc_running(db)?;
     let updated = store::update_team_status(db, team_id, TeamStatus::Active, None)?;
-    let dispatched = scheduler::try_auto_dispatch_ready_tasks(
+    let cycle = scheduler::dispatch_ready_or_kickoff(
         db,
         &LiveWakeTransport,
         team_id,
         DEFAULT_PTY_IDLE_QUIET_MS,
     )?;
     emit_team_updated(team_id);
-    Ok((updated, dispatched))
+    Ok((updated, cycle.dispatched_tasks))
 }
 
 pub fn disband_team(db: &Database, team_id: &str) -> Result<TeamRecord, String> {
     runtime().tokens.revoke_team(team_id);
+    unregister_team_sessions(team_id);
     let detail = store::get_team_detail(db, team_id)?;
     for member in &detail.members {
         if let Some(session_id) = member.session_id.as_deref() {
@@ -428,6 +627,7 @@ pub fn disband_team(db: &Database, team_id: &str) -> Result<TeamRecord, String> 
 
 pub fn complete_team(db: &Database, team_id: &str) -> Result<TeamRecord, String> {
     runtime().tokens.revoke_team(team_id);
+    unregister_team_sessions(team_id);
     let updated = store::update_team_status(db, team_id, TeamStatus::Completed, None)?;
     stop_ipc_if_idle(db);
     emit_team_updated(team_id);
@@ -2361,6 +2561,8 @@ mod tests {
 
     #[test]
     fn bind_member_session_writes_worktree_path_and_prevents_false_lease_conflict() {
+        let _lock = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        shutdown();
         let (_dir, db) = open_test_db();
         let mut input = sample_team_input("/repo");
         input.members[1].shared_directory = false;
@@ -2442,6 +2644,7 @@ mod tests {
             store::claim_task_atomic(&db, team_id, &tasks[1].id, "worker-b").unwrap(),
             ClaimOutcome::Claimed { .. }
         ));
+        shutdown();
     }
 
     #[test]
@@ -2539,5 +2742,69 @@ mod tests {
             after_set.verification_gate,
             Some(VerificationGate::Command { .. })
         ));
+    }
+
+    #[test]
+    fn lead_kickoff_is_idempotent_and_task_prompt_includes_role_snippet() {
+        let _lock = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        shutdown();
+        let (_dir, db) = open_test_db();
+        let mut input = sample_team_input("/repo");
+        input.goal = "Ship autonomous orchestration".into();
+        input.members[0].role_prompt = "Plan minimal DAG edges and review carefully".into();
+        input.members[1].role_prompt = "Focus on backend tests and zero regressions".into();
+        let detail = store::create_team(&db, input).unwrap();
+        let team_id = &detail.team.id;
+
+        store::bind_member_session(
+            &db,
+            team_id,
+            "lead",
+            Some("sess-lead"),
+            Some(TransportMode::Mcp),
+            Some(MemberStatus::Idle),
+            None,
+        )
+        .unwrap();
+
+        let transport = MockWakeTransport::default();
+        transport.set_idle("lead");
+        let first = scheduler::dispatch_ready_or_kickoff(&db, &transport, team_id, 0).unwrap();
+        assert!(first.lead_kicked_off);
+        assert!(first.dispatched_tasks.is_empty());
+
+        // Second call must be a no-op (leadKickoffSent already claimed).
+        let second = scheduler::dispatch_ready_or_kickoff(&db, &transport, team_id, 0).unwrap();
+        assert!(!second.lead_kicked_off);
+        assert!(second.dispatched_tasks.is_empty());
+
+        let delivered = transport.wakes.lock().unwrap().clone();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].0, "lead");
+        assert!(delivered[0].1.contains("Ship autonomous orchestration"));
+        assert!(delivered[0].1.contains("Plan minimal DAG edges"));
+        assert!(delivered[0].1.contains("worker-a"));
+
+        // Task contract prompt for worker-a carries compact role_prompt snippet.
+        let worker = store::get_member(&db, "worker-a").unwrap();
+        let created = store::create_tasks_batch(
+            &db,
+            team_id,
+            &[CreateTeamTaskInput {
+                title: "Implement handler".into(),
+                goal: "Add handler logic".into(),
+                owned_paths: vec!["src/handler.rs".into()],
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let prompt = scheduler::format_task_contract_prompt(&worker, &created[0].to_contract());
+        assert!(prompt.contains("Focus on backend tests and zero regressions"));
+
+        // Inactive runtime hooks must be instant O(1) no-ops when no team runtime is active.
+        shutdown();
+        on_session_idle("sess-unrelated");
+        on_session_usage("sess-unrelated", 1234, 0.50);
+        assert!(!is_ipc_running());
     }
 }

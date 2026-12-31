@@ -24,6 +24,7 @@ pub const DEFAULT_MAX_CONCURRENCY: u32 = 4;
 pub const DEFAULT_MAX_AUTO_ROUNDS: u32 = 6;
 pub const DEFAULT_MAX_GATE_RETRIES: u32 = 2;
 pub const CONFIG_WAKE_CYCLE_BASE: &str = "wakeCycleBase";
+pub const CONFIG_LEAD_KICKOFF_SENT: &str = "leadKickoffSent";
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -65,6 +66,15 @@ impl TeamRecord {
             .get(CONFIG_WAKE_CYCLE_BASE)
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0)
+    }
+
+    /// Whether the Lead member has already been woken once to decompose the
+    /// initial DAG when the team was created without preset tasks.
+    pub fn lead_kickoff_sent(&self) -> bool {
+        self.config
+            .get(CONFIG_LEAD_KICKOFF_SENT)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
     }
 }
 
@@ -1325,6 +1335,114 @@ pub fn mark_session_disconnected(db: &Database, session_id: &str) -> Result<Opti
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Some((team_id, member_id)))
+    })
+}
+
+/// Look up the `(team_id, member_id)` currently bound to a live session ID.
+pub fn find_member_by_session(
+    db: &Database,
+    session_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    db.with_connection(|conn| {
+        conn.query_row(
+            "SELECT team_id, id FROM agent_team_members WHERE session_id = ?1",
+            [session_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// If a member was previously marked `waiting_approval` and its session is now
+/// idle with no pending approval, refresh its status to `busy` (if it still
+/// holds an active task) or `idle` (otherwise). Returns `true` if updated.
+pub fn refresh_member_idle_if_waiting_approval(
+    db: &Database,
+    team_id: &str,
+    member_id: &str,
+) -> Result<bool, String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let status: Option<String> = tx
+            .query_row(
+                "SELECT status FROM agent_team_members WHERE id = ?1 AND team_id = ?2",
+                params![member_id, team_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if status.as_deref() != Some(MemberStatus::WaitingApproval.as_str()) {
+            return Ok(false);
+        }
+        let active_tasks: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM agent_team_tasks
+                 WHERE team_id = ?1 AND claimed_by_member_id = ?2 AND status IN ('in_progress', 'verifying')",
+                params![team_id, member_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let next_status = if active_tasks > 0 {
+            MemberStatus::Busy
+        } else {
+            MemberStatus::Idle
+        };
+        tx.execute(
+            "UPDATE agent_team_members SET status = ?1, last_active_at = ?2, updated_at = ?2 WHERE id = ?3 AND team_id = ?4",
+            params![next_status.as_str(), now, member_id, team_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+}
+
+/// Atomically claim the one-shot Lead kickoff flag when the team is active,
+/// within budget, has zero tasks, and has not already kicked off the Lead.
+/// Returns `true` only once so concurrent binds or idle notifications never double-fire.
+pub fn try_claim_lead_kickoff(db: &Database, team_id: &str) -> Result<bool, String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let mut team = load_team_conn(&tx, team_id)?;
+        if team.status != TeamStatus::Active || team.lead_kickoff_sent() {
+            return Ok(false);
+        }
+        if let Some(budget) = team.cost_budget_usd {
+            if team.estimated_cost_usd >= budget {
+                return Ok(false);
+            }
+        }
+        let task_count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM agent_team_tasks WHERE team_id = ?1",
+                [team_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if task_count > 0 {
+            return Ok(false);
+        }
+        if !team.config.is_object() {
+            team.config = serde_json::json!({});
+        }
+        if let Some(obj) = team.config.as_object_mut() {
+            obj.insert(CONFIG_LEAD_KICKOFF_SENT.to_owned(), serde_json::Value::Bool(true));
+        }
+        let config_json = serde_json::to_string(&team.config).map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE agent_teams SET config_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![config_json, now, team_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
     })
 }
 
