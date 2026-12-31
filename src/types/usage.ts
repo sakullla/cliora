@@ -207,3 +207,4 @@ export interface TrayQuotaSummary {
 }
 
 export const USAGE_UPDATED_EVENT = 'cliora:usage-updated';
+export const QUOTA_ALERT_EVENT = 'cliora:quota-alert';

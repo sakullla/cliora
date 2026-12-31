@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import type { AcpSideQuestionResult } from '../../src/types/acp';
 import type { BatchExportResult, FtsBackfillProgress } from '../../src/types/history';
+import type { TrayRepairTarget } from '../../src/types/launch';
 import type {
   BatchConnectionCheckResult,
   DoctorReport,
@@ -348,6 +349,11 @@ export async function installDesktopFeatureStubs(
       };
       __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener?: () => void };
       __featureStubState?: Record<string, unknown>;
+      __acpEmit?: (name: string, payload: unknown) => void;
+      __emitEvent?: (name: string, payload: unknown) => void;
+      __emitFeatureEvent?: (name: string, payload: unknown) => void;
+      __emitQuotaAlert?: (alert: QuotaAlert) => void;
+      __emitTrayRepair?: (target: Omit<TrayRepairTarget, 'sequence'>) => void;
     };
 
     const nowMs = () => Date.now();
@@ -360,6 +366,7 @@ export async function installDesktopFeatureStubs(
     const sessionMeta = new Map<string, WorkbenchSessionMetaRecord>(
       (init.sessionMeta as WorkbenchSessionMetaRecord[]).map((m) => [m.sessionId, structuredClone(m)]),
     );
+    const quotaAlerts: QuotaAlert[] = structuredClone(init.quotaAlerts as QuotaAlert[]);
     let legacyMigrated = false;
     let onboardingCompleted = Boolean(init.onboardingCompleted);
     let idSeq = 1;
@@ -388,11 +395,45 @@ export async function installDesktopFeatureStubs(
     const teamLaunchRequests: Array<{ teamId: string; memberId: string; request: unknown }> = [];
     const teamPermissionProfiles: Array<[string, string]> = [];
     const previousInvoke = win.__TAURI_INTERNALS__?.invoke?.bind(win.__TAURI_INTERNALS__);
+    const hasUpstreamEventBus = Boolean(win.__acpEmit || win.__emitEvent);
+    const localCallbacks = new Map<number, (event: { payload: unknown }) => void>();
+    const localEventListeners = new Map<string, Set<number>>();
+    let nextLocalCallbackId = 10_000;
+    const emitFeatureEvent = (name: string, payload: unknown) => {
+      if (win.__acpEmit) {
+        win.__acpEmit(name, payload);
+        return;
+      }
+      if (win.__emitEvent) {
+        win.__emitEvent(name, payload);
+        return;
+      }
+      const ids = localEventListeners.get(name);
+      if (ids && ids.size > 0) {
+        for (const id of [...ids]) {
+          localCallbacks.get(id)?.({ payload });
+        }
+        return;
+      }
+      window.dispatchEvent(new CustomEvent(name, { detail: payload }));
+    };
+    const emitQuotaAlert = (alert: QuotaAlert) => {
+      const idx = quotaAlerts.findIndex((item) => item.key === alert.key);
+      if (idx >= 0) quotaAlerts[idx] = structuredClone(alert);
+      else quotaAlerts.unshift(structuredClone(alert));
+      emitFeatureEvent('cliora:quota-alert', alert);
+    };
+    const emitTrayRepair = (target: Omit<TrayRepairTarget, 'sequence'>) => {
+      emitFeatureEvent('cliora:tray-repair', target);
+    };
     win.isTauri = true;
+    win.__emitFeatureEvent = emitFeatureEvent;
+    win.__emitQuotaAlert = emitQuotaAlert;
+    win.__emitTrayRepair = emitTrayRepair;
     win.__TAURI_EVENT_PLUGIN_INTERNALS__ = win.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {
       unregisterListener: () => {},
     };
-    win.__featureStubState = { teams, compareGroups, sessionMeta, teamLaunchRequests, teamPermissionProfiles };
+    win.__featureStubState = { teams, compareGroups, sessionMeta, quotaAlerts, teamLaunchRequests, teamPermissionProfiles };
 
     const handleCommand = async (cmd: string, args: Record<string, unknown> = {}): Promise<{ handled: boolean; value?: unknown }> => {
       switch (cmd) {
@@ -1075,7 +1116,7 @@ export async function installDesktopFeatureStubs(
           return { handled: true, value: pkg };
         }
         case 'list_quota_alerts':
-          return { handled: true, value: structuredClone(init.quotaAlerts) };
+          return { handled: true, value: structuredClone(quotaAlerts) };
 
         // ---- History FTS5 & Batch Export ----
         case 'start_history_fts_backfill':
@@ -1149,15 +1190,50 @@ export async function installDesktopFeatureStubs(
           return { handled: true, value: structuredClone(probe) };
         }
 
+        case 'plugin:event|listen': {
+          if (!hasUpstreamEventBus) {
+            const eventName = String(args.event ?? '');
+            const handlerId = Number(args.handler);
+            if (eventName && Number.isFinite(handlerId)) {
+              let set = localEventListeners.get(eventName);
+              if (!set) {
+                set = new Set();
+                localEventListeners.set(eventName, set);
+              }
+              set.add(handlerId);
+            }
+            return { handled: true, value: handlerId };
+          }
+          return { handled: false };
+        }
+        case 'plugin:event|unlisten': {
+          if (!hasUpstreamEventBus) {
+            const eventName = String(args.event ?? '');
+            const eventId = Number(args.eventId);
+            if (eventName && Number.isFinite(eventId)) {
+              localEventListeners.get(eventName)?.delete(eventId);
+            }
+            return { handled: true, value: null };
+          }
+          return { handled: false };
+        }
+
         default:
           return { handled: false };
       }
     };
 
     const existing = win.__TAURI_INTERNALS__ ?? {};
+    const previousTransform = existing.transformCallback?.bind(existing);
     win.__TAURI_INTERNALS__ = {
       ...existing,
-      transformCallback: existing.transformCallback ?? (() => 0),
+      transformCallback: hasUpstreamEventBus && previousTransform
+        ? previousTransform
+        : (cb: (event: { payload: unknown }) => void) => {
+            const id = ++nextLocalCallbackId;
+            localCallbacks.set(id, cb);
+            return id;
+          },
       invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
         const res = await handleCommand(cmd, args);
         if (res.handled) return res.value;
@@ -1166,4 +1242,76 @@ export async function installDesktopFeatureStubs(
       },
     };
   }, seed);
+}
+
+/** Emit a synthetic Tauri/DOM event into a page running desktop feature stubs (or browser mode). */
+export async function emitSyntheticEvent(page: Page, name: string, payload: unknown): Promise<void> {
+  await page.evaluate(
+    ({ eventName, eventPayload }) => {
+      const win = window as unknown as {
+        __emitFeatureEvent?: (n: string, p: unknown) => void;
+        __acpEmit?: (n: string, p: unknown) => void;
+        __emitEvent?: (n: string, p: unknown) => void;
+      };
+      if (win.__emitFeatureEvent) {
+        win.__emitFeatureEvent(eventName, eventPayload);
+      } else if (win.__acpEmit) {
+        win.__acpEmit(eventName, eventPayload);
+      } else if (win.__emitEvent) {
+        win.__emitEvent(eventName, eventPayload);
+      } else {
+        window.dispatchEvent(new CustomEvent(eventName, { detail: eventPayload }));
+      }
+    },
+    { eventName: name, eventPayload: payload },
+  );
+}
+
+/** Emit a synthetic `cliora:quota-alert` event (R8) in Playwright tests. */
+export async function emitSyntheticQuotaAlert(page: Page, alert: QuotaAlert): Promise<void> {
+  await page.evaluate((payload) => {
+    const win = window as unknown as {
+      __emitQuotaAlert?: (a: QuotaAlert) => void;
+      __emitFeatureEvent?: (n: string, p: unknown) => void;
+      __acpEmit?: (n: string, p: unknown) => void;
+      __emitEvent?: (n: string, p: unknown) => void;
+    };
+    if (win.__emitQuotaAlert) {
+      win.__emitQuotaAlert(payload);
+    } else if (win.__emitFeatureEvent) {
+      win.__emitFeatureEvent('cliora:quota-alert', payload);
+    } else if (win.__acpEmit) {
+      win.__acpEmit('cliora:quota-alert', payload);
+    } else if (win.__emitEvent) {
+      win.__emitEvent('cliora:quota-alert', payload);
+    } else {
+      window.dispatchEvent(new CustomEvent('cliora:quota-alert', { detail: payload }));
+    }
+  }, alert);
+}
+
+/** Emit a synthetic `cliora:tray-repair` event (e.g. `resourceView: 'quota'`) in Playwright tests. */
+export async function emitSyntheticTrayRepair(
+  page: Page,
+  target: Omit<TrayRepairTarget, 'sequence'>,
+): Promise<void> {
+  await page.evaluate((payload) => {
+    const win = window as unknown as {
+      __emitTrayRepair?: (t: Omit<TrayRepairTarget, 'sequence'>) => void;
+      __emitFeatureEvent?: (n: string, p: unknown) => void;
+      __acpEmit?: (n: string, p: unknown) => void;
+      __emitEvent?: (n: string, p: unknown) => void;
+    };
+    if (win.__emitTrayRepair) {
+      win.__emitTrayRepair(payload);
+    } else if (win.__emitFeatureEvent) {
+      win.__emitFeatureEvent('cliora:tray-repair', payload);
+    } else if (win.__acpEmit) {
+      win.__acpEmit('cliora:tray-repair', payload);
+    } else if (win.__emitEvent) {
+      win.__emitEvent('cliora:tray-repair', payload);
+    } else {
+      window.dispatchEvent(new CustomEvent('cliora:tray-repair', { detail: payload }));
+    }
+  }, target);
 }

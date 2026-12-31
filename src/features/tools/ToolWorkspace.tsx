@@ -141,7 +141,11 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   // Counts the visits, so what is held for one of them is let go with it.
   const visits = useRef(0);
   const [nudge, setNudge] = useState(0);
-  const [resource, setResource] = useState<ResourceView>(repair?.resourceView ?? readStoredContexts()[tool]?.resource ?? 'config');
+  const [resource, setResource] = useState<ResourceView>(
+    (repair?.resourceView && repair.resourceView !== 'quota' ? repair.resourceView : null)
+      ?? readStoredContexts()[tool]?.resource
+      ?? 'config',
+  );
   const [frame, setFrame] = useState<EditFrame | null>(null);
   const [dirty, setDirty] = useState(false);
   const [resourceDirty, setResourceDirty] = useState({ mcp: false, skills: false, agents: false, memory: false });
@@ -681,7 +685,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   useEffect(() => {
     if (!repair || repair.page !== 'connections' || !repair.toolId || appliedRepair.current === repair.sequence) return;
     appliedRepair.current = repair.sequence;
-    void (async () => { if (!await mayLeave()) return; discard(); setTool(repair.toolId!); setScope(repair.scope ?? 'global'); setProjectPath(repair.projectPath ?? ''); setResource(repair.resourceView ?? 'config'); if (repair.profileId && !isRemote) { const value = await native.getRegisteredToolWorkspace(repair.toolId!, repair.scope ?? 'global', repair.projectPath ?? '', false, true).catch(() => null); const profile = value?.profiles.find(item => item.id === repair.profileId); if (alive.current && profile) setTimeout(() => void openFrame('profile', profile, true), 0); } })();
+    void (async () => { if (!await mayLeave()) return; discard(); setTool(repair.toolId!); setScope(repair.scope ?? 'global'); setProjectPath(repair.projectPath ?? ''); setResource(repair.resourceView && repair.resourceView !== 'quota' ? repair.resourceView : 'config'); if (repair.profileId && !isRemote) { const value = await native.getRegisteredToolWorkspace(repair.toolId!, repair.scope ?? 'global', repair.projectPath ?? '', false, true).catch(() => null); const profile = value?.profiles.find(item => item.id === repair.profileId); if (alive.current && profile) setTimeout(() => void openFrame('profile', profile, true), 0); } })();
   }, [repair]);
   async function openPendingComparison() {
     const pending = pendingComparison.current;

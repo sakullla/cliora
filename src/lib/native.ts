@@ -53,6 +53,7 @@ export const MOBILE_REMOTE_CHANGED_EVENT = 'cliora:mobile-remote-changed';
 export const TEAM_UPDATED_EVENT = 'cliora:team-updated';
 export const TEAM_MAILBOX_EVENT = 'cliora:team-mailbox';
 export const USAGE_UPDATED_EVENT = 'cliora:usage-updated';
+export const QUOTA_ALERT_EVENT = 'cliora:quota-alert';
 function notifyLaunchSettings(settings: LaunchSettings) {
   window.dispatchEvent(new CustomEvent<LaunchSettings>(LAUNCH_SETTINGS_EVENT, { detail: settings }));
 }
@@ -1657,6 +1658,47 @@ export async function onUsageUpdated(listener: (payload: unknown) => void): Prom
     listener(event.payload);
   });
   return () => { dispose(); };
+}
+
+/** Subscribe to deduplicated quota/budget alert notifications emitted by `attention::notify_quota_alert`.
+ *  Listens to Tauri `cliora:quota-alert` events in native mode and `window` CustomEvent
+ *  `cliora:quota-alert` for browser/Playwright synthetic dispatch without double-firing. */
+export async function onQuotaAlert(listener: (alert: QuotaAlert) => void): Promise<() => void> {
+  let active = true;
+  const dispatch = (payload: QuotaAlert | null | undefined) => {
+    if (active && payload && typeof payload.key === 'string') {
+      listener(payload);
+    }
+  };
+  const domHandler = (event: Event) => {
+    dispatch((event as CustomEvent<QuotaAlert>).detail);
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(QUOTA_ALERT_EVENT, domHandler);
+  }
+  let disposeNative: (() => void) | null = null;
+  if (isTauri()) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      const unlisten = await listen<QuotaAlert>(QUOTA_ALERT_EVENT, (event) => {
+        dispatch(event.payload);
+      });
+      if (active) {
+        disposeNative = unlisten;
+      } else {
+        unlisten();
+      }
+    } catch {
+      // Keep window CustomEvent fallback active when Tauri event plugin is unavailable.
+    }
+  }
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(QUOTA_ALERT_EVENT, domHandler);
+    }
+    disposeNative?.();
+  };
 }
 
 export const describeConfiguration = (toolId: string, scope: Scope) => command<ConfigurationDescriptor | null>('describe_configuration', { toolId, scope });
