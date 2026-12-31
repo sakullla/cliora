@@ -73,7 +73,9 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
   const hasPopover = menuOnly || overflow.length > 0 || !!autoApprove;
   const popoverSettings = menuOnly ? settings : overflow;
   const profileOnly = !!autoApprove && popoverSettings.length === 0;
-  const profileVisible = !!autoApprove && (autoApprove.profile === 'workspace_safe' || autoApprove.locked);
+  // R3: Always expose the 3-tier permission profile control in the composer bar
+  // (including default `manual` mode) so users never have to hunt in an overflow menu.
+  const profileVisible = !!autoApprove;
   const profileIsTrigger = profileOnly && profileVisible;
   const densePopover = popoverSettings.length >= 6;
 
@@ -420,34 +422,9 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
     </div>;
   }
 
-  /** The auto-approve switch as a pill: labelled inline, an icon on a folded row. */
-  function autoApprovePill(iconOnly: boolean) {
-    if (!autoApprove?.canAutoYolo || profileVisible) return null;
-    return <button
-      type="button"
-      className={styles.settingPill}
-      data-acp-auto-approve-pill=""
-      data-compact={iconOnly || undefined}
-      data-active={autoApprove.enabled || undefined}
-      aria-pressed={autoApprove.enabled}
-      aria-busy={autoApprove.busy || undefined}
-      aria-label={iconOnly ? t('sessions.acpAutoApprove') : undefined}
-      disabled={disabled || autoApprove.busy}
-      title={t('sessions.acpAutoApproveHint')}
-      onClick={() => {
-        void autoApprove.toggle(!autoApprove.enabled).catch((reason) => {
-          reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
-        });
-      }}
-    >
-      <Icon name="shield" size={12} />
-      {!iconOnly && <span>{t('sessions.acpAutoApprove')}</span>}
-    </button>;
-  }
-
-  /** Compact indicator pill shown whenever `workspace_safe` is active or session is YOLO-locked. */
+  /** Compact indicator pill exposing the 3-tier permission profile (R3). */
   function permissionProfilePill() {
-    if (!profileVisible) return null;
+    if (!autoApprove || !profileVisible) return null;
     const current = autoApprove.profile;
     return <button
       type="button"
@@ -457,7 +434,7 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
       aria-controls={menuOpen ? menuId : undefined}
       aria-expanded={menuOpen}
       data-acp-permission-profile-pill={current}
-      data-active="true"
+      data-active={current !== 'manual' || autoApprove.locked ? 'true' : undefined}
       data-locked={autoApprove.locked || undefined}
       disabled={disabled || autoApprove.busy}
       title={autoApprove.locked
@@ -574,11 +551,9 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
           </span>)}
         </span>}
       </button>}
-      {autoApprove?.enabled && autoApprovePill(summaryHidden)}
       {permissionProfilePill()}
     </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>
       {inline.map((setting) => trigger(setting, false))}
-      {autoApprove && autoApprovePill(false)}
       {permissionProfilePill()}
       {hasPopover && !profileIsTrigger && <button
         type="button"

@@ -398,7 +398,11 @@ export default {
     all: 'All hosts',
     pin: 'Pin host',
     unpin: 'Unpin host',
+    probe: 'Check connectivity & RTT',
+    probing: 'Checking…',
+    rttMs: '{{ms}} ms',
     status: { untested: 'Not tested', ok: 'Connected', failed: 'Failed' },
+    stage: { auth_failed: 'Auth failed', timeout: 'Timed out', unreachable: 'Unreachable' },
   },
   shell: {
     brandLatin: 'Cliora',

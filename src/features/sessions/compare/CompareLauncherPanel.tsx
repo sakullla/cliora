@@ -36,7 +36,8 @@ export type CompareLauncherPanelProps = {
   onSelectBase?: (reference: string) => void;
   onRefreshBase?: () => void;
   prompt: string;
-  attachmentsBlocked: boolean;
+  attachmentCount?: number;
+  attachmentsBusy?: boolean;
   candidates: CompareCandidateSpec[];
   launching: boolean;
   onChangeCandidates: (next: CompareCandidateSpec[]) => void;
@@ -76,7 +77,8 @@ export function CompareLauncherPanel({
   onSelectBase,
   onRefreshBase,
   prompt,
-  attachmentsBlocked,
+  attachmentCount = 0,
+  attachmentsBusy = false,
   candidates,
   launching,
   onChangeCandidates,
@@ -177,7 +179,7 @@ export function CompareLauncherPanel({
     onChangeCandidates(candidates.filter((_, idx) => idx !== index));
   }
 
-  const canLaunch = eligibility.allowed && validation.valid && !launching && !attachmentsBlocked;
+  const canLaunch = eligibility.allowed && validation.valid && !launching && !attachmentsBusy;
   const activeBaseRef = selectedBase || basePreview?.reference || '';
 
   return (
@@ -233,10 +235,10 @@ export function CompareLauncherPanel({
         )}
       </div>
 
-      {attachmentsBlocked && (
-        <div className={styles.disabledBanner} role="alert">
-          <Icon name="alert" size={14} />
-          <span>{t('sessions.compareAttachmentsBlocked')}</span>
+      {attachmentCount > 0 && (
+        <div className={styles.disabledBanner} role="status" data-compare-attachments-note="">
+          <Icon name="info" size={14} />
+          <span>{t('sessions.compareAttachmentsNote', { count: attachmentCount })}</span>
         </div>
       )}
 
@@ -346,6 +348,12 @@ export function CompareLauncherPanel({
                   />
                 </div>
               </div>
+
+              {attachmentCount > 0 && candidate.interaction === 'terminal' && (
+                <p className={styles.panelSubtitle} data-compare-candidate-attachment-skip={index}>
+                  {t('sessions.compareCandidateAttachmentSkip')}
+                </p>
+              )}
 
               {candidate.interaction === 'acp' && (() => {
                 const observedModels = modelOptionsByTool.get(candidate.toolId) ?? [];

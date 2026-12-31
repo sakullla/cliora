@@ -281,6 +281,8 @@ type RowHandlers = {
   onBranchMessage: (message: AcpMessageItem) => void;
   onRegenerateTurn: (target: AcpRegenerateTarget) => void;
   onQuoteMessage: (text: string) => void;
+  onDistillMessage?: (kind: 'prompt' | 'memory' | 'skill', text: string) => void;
+  onQuickHandoffMessage?: (text: string) => void;
   onRetryTurn: (target: AcpRetryTarget) => void;
   onLocateItem: (id: string) => void;
   onFocusActionDock: (requestId: string) => void;
@@ -375,6 +377,8 @@ const SegmentRow = memo(function SegmentRow({
           branchTitle={branchTitle}
           onBranch={handlers.onBranchMessage}
           onQuote={handlers.onQuoteMessage}
+          onDistill={handlers.onDistillMessage}
+          onQuickHandoff={handlers.onQuickHandoffMessage}
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           resolveImage={resolveImage}
@@ -863,6 +867,8 @@ export type AcpTimelineProps = {
   branchTitle?: string;
   onRegenerateTurn?: (target: AcpRegenerateTarget) => void;
   onQuoteMessage?: (text: string) => void;
+  onDistillMessage?: (kind: 'prompt' | 'memory' | 'skill', text: string) => void;
+  onQuickHandoffMessage?: (text: string) => void;
   onRetryTurn?: (target: AcpRetryTarget) => void;
   onQuickTrigger?: (prefix: '/' | '@') => void;
   onOpenPromptPicker?: () => void;
@@ -917,6 +923,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
   branchTitle,
   onRegenerateTurn,
   onQuoteMessage,
+  onDistillMessage,
+  onQuickHandoffMessage,
   onRetryTurn,
   onQuickTrigger,
   onOpenPromptPicker,
@@ -1357,13 +1365,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onOpenExternal,
     onOpenDiff, onInspectProcess, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation,
     onLoadSubagentHistory, onInspectSubagent, onReuseMessage, onBranchMessage, onRegenerateTurn,
-    onQuoteMessage, onRetryTurn, onFocusActionDock, scrollToItem,
+    onQuoteMessage, onDistillMessage, onQuickHandoffMessage, onRetryTurn, onFocusActionDock, scrollToItem,
   });
   handlersRef.current = {
     onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onOpenExternal,
     onOpenDiff, onInspectProcess, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation,
     onLoadSubagentHistory, onInspectSubagent, onReuseMessage, onBranchMessage, onRegenerateTurn,
-    onQuoteMessage, onRetryTurn, onFocusActionDock, scrollToItem,
+    onQuoteMessage, onDistillMessage, onQuickHandoffMessage, onRetryTurn, onFocusActionDock, scrollToItem,
   };
 
   const [handlers] = useState<RowHandlers>(() => ({
@@ -1390,6 +1398,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
     onBranchMessage: (msg) => handlersRef.current.onBranchMessage?.(msg),
     onRegenerateTurn: (target) => handlersRef.current.onRegenerateTurn?.(target),
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
+    onDistillMessage: (kind, text) => handlersRef.current.onDistillMessage?.(kind, text),
+    onQuickHandoffMessage: (text) => handlersRef.current.onQuickHandoffMessage?.(text),
     onRetryTurn: (target) => handlersRef.current.onRetryTurn?.(target),
     onLocateItem: (itemId) => handlersRef.current.scrollToItem(itemId),
     onFocusActionDock: (reqId) => handlersRef.current.onFocusActionDock?.(reqId),

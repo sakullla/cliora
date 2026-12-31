@@ -9,7 +9,16 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
-import { acp, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
+import { acp, agentTeam, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, onTeamUpdated, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT, workbenchMeta } from '../../lib/native';
+import type { TeamDetail, TeamRecord } from '../../types/team';
+import type { WorkbenchCompareGroupRecord, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../../types/workbenchMeta';
+import { TeamLaunchDialog } from '../team/TeamLaunchDialog';
+import { TeamMissionControl } from '../team/TeamMissionControl';
+import { isTeamActive } from '../team/teamModel';
+import { SessionDistillDialog, type SessionDistillKind, type SessionDistillRequest } from './SessionDistillDialog';
+import { QuickHandoffDialog, type QuickHandoffLaunchPayload, type QuickHandoffSource } from './QuickHandoffDialog';
+import { WorkbenchQuotaHint } from './WorkbenchQuotaHint';
+import { buildAcpConversationSummary } from './acp/acpSummary';
 import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
@@ -1068,6 +1077,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [compareCandidates, setCompareCandidates] = useState<CompareCandidateSpec[]>([]);
   const [compareLaunching, setCompareLaunching] = useState(false);
   const [compareSummaryGroupId, setCompareSummaryGroupId] = useState<string | null>(null);
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [teamLaunchOpen, setTeamLaunchOpen] = useState(false);
+  const [teamMissionOpen, setTeamMissionOpen] = useState(false);
+  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const [sessionMetaById, setSessionMetaById] = useState<ReadonlyMap<string, WorkbenchSessionMetaRecord>>(() => new Map());
+  const [distillRequest, setDistillRequest] = useState<SessionDistillRequest | null>(null);
+  const [quickHandoffSource, setQuickHandoffSource] = useState<QuickHandoffSource | null>(null);
+  const [quickHandoffLaunching, setQuickHandoffLaunching] = useState(false);
+  const [lineageMenuOpen, setLineageMenuOpen] = useState(false);
+  const metaHydratedRef = useRef(false);
+  const savedCompareIdsRef = useRef<Set<string>>(new Set());
   const gridHydratedRef = useRef(false);
   const switchableSessionIdsRef = useRef<string[]>([]);
   const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
@@ -1946,10 +1966,224 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => watch.forEach(unsubscribe => unsubscribe());
   }, [compareGroups, sessions, acpStore]);
 
-  // Persist Compare Groups cleanly to localStorage.
+  const persistSessionMeta = useCallback((patch: WorkbenchSessionMetaPatch) => {
+    setSessionMetaById((current) => {
+      const prev = current.get(patch.sessionId);
+      const nextRecord: WorkbenchSessionMetaRecord = {
+        sessionId: patch.sessionId,
+        starred: patch.starred !== undefined ? patch.starred : (prev?.starred ?? false),
+        pinned: patch.pinned !== undefined ? patch.pinned : (prev?.pinned ?? false),
+        sortOrder: patch.sortOrder !== undefined ? patch.sortOrder : (prev?.sortOrder ?? null),
+        archived: patch.archived !== undefined ? patch.archived : (prev?.archived ?? false),
+        customName: patch.customName !== undefined ? patch.customName : (prev?.customName ?? null),
+        parentSessionId: patch.parentSessionId !== undefined ? patch.parentSessionId : (prev?.parentSessionId ?? null),
+        forkAnchorId: patch.forkAnchorId !== undefined ? patch.forkAnchorId : (prev?.forkAnchorId ?? null),
+        handoffSourceId: patch.handoffSourceId !== undefined ? patch.handoffSourceId : (prev?.handoffSourceId ?? null),
+        meta: patch.meta !== undefined ? patch.meta : (prev?.meta ?? {}),
+        updatedAt: Date.now(),
+      };
+      const next = new Map(current);
+      next.set(patch.sessionId, nextRecord);
+      return next;
+    });
+    if (nativeAvailable) {
+      void workbenchMeta.upsertSessionMeta(patch).catch(() => {});
+    }
+  }, []);
+
+  // Hydrate Compare groups and session organization metadata from SQLite on mount,
+  // performing a one-time idempotent migration from legacy localStorage if SQLite is empty (R2).
+  useEffect(() => {
+    if (!nativeAvailable) {
+      metaHydratedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    const applyHydrated = (
+      groups: WorkbenchCompareGroupRecord[],
+      metaList: WorkbenchSessionMetaRecord[],
+    ) => {
+      if (cancelled) return;
+      const hydratedGroups: CompareGroup[] = [];
+      for (const rec of groups) {
+        const data = rec.data as Partial<CompareGroup> | null;
+        if (data && Array.isArray(data.candidates)) {
+          hydratedGroups.push({
+            id: rec.id,
+            title: rec.title || data.title || 'Compare',
+            prompt: typeof data.prompt === 'string' ? data.prompt : '',
+            repositoryRoot: rec.repositoryRoot || data.repositoryRoot || '',
+            baseRef: typeof data.baseRef === 'string' ? data.baseRef : '',
+            baseCommit: typeof data.baseCommit === 'string' ? data.baseCommit : null,
+            createdAt: rec.createdAt,
+            adoptedCandidateId: rec.adoptedCandidateId ?? data.adoptedCandidateId ?? null,
+            candidates: data.candidates,
+          });
+        }
+      }
+      if (hydratedGroups.length > 0) {
+        savedCompareIdsRef.current = new Set(hydratedGroups.map((g) => g.id));
+        setCompareGroups(hydratedGroups);
+      }
+      if (metaList.length > 0) {
+        const nextMap = new Map<string, WorkbenchSessionMetaRecord>();
+        const nextNames: Record<string, string> = {};
+        const nextPinned: string[] = [];
+        const nextArchived = new Set<string>();
+        const nextStars = new Set<string>();
+        for (const item of metaList) {
+          nextMap.set(item.sessionId, item);
+          if (item.customName) nextNames[item.sessionId] = item.customName;
+          if (item.pinned) nextPinned.push(item.sessionId);
+          if (item.archived) nextArchived.add(item.sessionId);
+          if (item.starred) nextStars.add(JSON.stringify(['local', item.sessionId]));
+        }
+        setSessionMetaById(nextMap);
+        if (Object.keys(nextNames).length > 0) {
+          setCustomSessionNames((prev) => ({ ...prev, ...nextNames }));
+        }
+        if (nextPinned.length > 0) {
+          setArrangement((prev) => ({
+            ...prev,
+            pinned: [...new Set([...prev.pinned, ...nextPinned])],
+          }));
+        }
+        if (nextArchived.size > 0) {
+          setArchivedIds((prev) => new Set([...prev, ...nextArchived]));
+        }
+        if (nextStars.size > 0) {
+          setStarredKeys((prev) => new Set([...prev, ...nextStars]));
+        }
+      }
+      metaHydratedRef.current = true;
+    };
+
+    void Promise.all([
+      workbenchMeta.listCompareGroups().catch(() => [] as WorkbenchCompareGroupRecord[]),
+      workbenchMeta.listSessionMeta().catch(() => [] as WorkbenchSessionMetaRecord[]),
+    ]).then(async ([dbGroups, dbMeta]) => {
+      if (cancelled) return;
+      if (dbGroups.length === 0 && dbMeta.length === 0) {
+        const legacyGroups = readStoredCompareGroups();
+        const legacyNames = readStoredSessionNames();
+        const legacyArchived = readStoredArchivedSessions();
+        const legacyArrange = readRailArrangement();
+        const legacyStars = readTaskStars();
+        const starIds = new Set<string>();
+        for (const key of legacyStars) {
+          try {
+            const parsed = JSON.parse(key) as unknown;
+            if (Array.isArray(parsed) && typeof parsed[1] === 'string') starIds.add(parsed[1]);
+          } catch { /* ignore malformed legacy key */ }
+        }
+        const allIds = new Set<string>([
+          ...Object.keys(legacyNames),
+          ...legacyArchived,
+          ...legacyArrange.pinned,
+          ...legacyArrange.order,
+          ...starIds,
+        ]);
+        const now = Date.now();
+        const migratedMeta: WorkbenchSessionMetaRecord[] = [...allIds].map((sessionId) => {
+          const idx = legacyArrange.order.indexOf(sessionId);
+          return {
+            sessionId,
+            starred: starIds.has(sessionId),
+            pinned: legacyArrange.pinned.includes(sessionId),
+            sortOrder: idx >= 0 ? idx : null,
+            archived: legacyArchived.has(sessionId),
+            customName: legacyNames[sessionId] ?? null,
+            parentSessionId: null,
+            forkAnchorId: null,
+            handoffSourceId: null,
+            meta: {},
+            updatedAt: now,
+          };
+        });
+        const migratedGroups: WorkbenchCompareGroupRecord[] = legacyGroups.map((g) => ({
+          id: g.id,
+          title: g.title,
+          repositoryRoot: g.repositoryRoot,
+          adoptedCandidateId: g.adoptedCandidateId,
+          data: g as unknown as Record<string, unknown>,
+          createdAt: g.createdAt,
+          updatedAt: now,
+        }));
+        if (migratedGroups.length > 0 || migratedMeta.length > 0) {
+          try {
+            await workbenchMeta.migrateFromLegacy({
+              compareGroups: migratedGroups,
+              sessionMeta: migratedMeta,
+            });
+            const [freshGroups, freshMeta] = await Promise.all([
+              workbenchMeta.listCompareGroups().catch(() => migratedGroups),
+              workbenchMeta.listSessionMeta().catch(() => migratedMeta),
+            ]);
+            applyHydrated(freshGroups, freshMeta);
+            return;
+          } catch { /* fall through to existing state */ }
+        }
+      }
+      applyHydrated(dbGroups, dbMeta);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  // Persist Compare Groups to SQLite (primary) and localStorage (browser preview fallback).
   useEffect(() => {
     writeStoredCompareGroups(compareGroups);
+    if (!nativeAvailable || !metaHydratedRef.current) return;
+    const currentIds = new Set(compareGroups.map((g) => g.id));
+    for (const oldId of savedCompareIdsRef.current) {
+      if (!currentIds.has(oldId)) {
+        void workbenchMeta.deleteCompareGroup(oldId).catch(() => {});
+      }
+    }
+    const now = Date.now();
+    for (const group of compareGroups) {
+      void workbenchMeta.saveCompareGroup({
+        id: group.id,
+        title: group.title,
+        repositoryRoot: group.repositoryRoot,
+        adoptedCandidateId: group.adoptedCandidateId,
+        data: group as unknown as Record<string, unknown>,
+        createdAt: group.createdAt,
+        updatedAt: now,
+      }).catch(() => {});
+    }
+    savedCompareIdsRef.current = currentIds;
   }, [compareGroups]);
+
+  // Passive Agent Team listing: zero background polling, subscribes to events only when teams exist (R1 / R2).
+  const reloadTeams = useCallback(async () => {
+    if (!nativeAvailable) return;
+    try {
+      const list = await agentTeam.list();
+      if (Array.isArray(list)) setTeams(list);
+    } catch { /* keep last known list */ }
+  }, []);
+
+  useEffect(() => {
+    if (!active || !nativeAvailable) return;
+    void reloadTeams();
+  }, [active, reloadTeams]);
+
+  const hasTeams = teams.length > 0;
+  useEffect(() => {
+    if (!hasTeams || !nativeAvailable) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onTeamUpdated(() => {
+      if (!disposed) void reloadTeams();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [hasTeams, reloadTeams]);
 
   // Multi-pane grid keeps panes in fixed slots. Selecting a session that is not on screen
   // replaces the previously focused pane slot; selecting another visible pane only moves focus.
@@ -2845,6 +3079,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       else if (action === 'zoomOut') updateFontSize(fontSize - 1);
       else if (action === 'zoomReset') updateFontSize(TERMINAL_FONT_SIZE_DEFAULT);
       else if (action === 'newSession') { if (terminalTools.length) openNewSessionDialog(); }
+      else if (action.startsWith('slot')) {
+        const slot = Number(action.slice(4));
+        if (slot >= 1 && slot <= 9) switchWorkbenchSlot(slot - 1);
+      }
       else stepSession(action === 'nextSession' ? 1 : -1);
     },
     canSwitch: () => {
@@ -2942,6 +3180,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // (ADR-4); nothing is prefilled then.
       const forked = await acp.forkSession(id, sourceNativeId, messageId, options?.initialPrompt ?? null);
       if (forked) {
+        persistSessionMeta({
+          sessionId: forked.id,
+          parentSessionId: id,
+          forkAnchorId: messageId ?? null,
+        });
         const prefill = options?.initialPrompt ? '' : options?.prefillDraft ?? '';
         if (prefill.trim()) writeAcpDraft(forked.id, prefill);
         registerConversation(forked);
@@ -3007,6 +3250,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!row || row.projectId?.startsWith('remote:') || snap?.transport?.target === 'endpoint') return;
       selectSession(id, false);
       setCompanionOpen(true);
+    },
+    distillMessage: (id, kind, text) => {
+      const row = acpSessionRow(id);
+      const snap = acpStore.get(id)?.snapshot;
+      setDistillRequest({
+        kind,
+        title: row ? stableTitle(taskTitle(row)) : (snap?.info?.title ?? ''),
+        content: text,
+        sourceToolId: row?.toolId ?? snap?.toolId ?? null,
+        projectPath: row?.directory ?? snap?.directory ?? null,
+      });
+    },
+    quickHandoffMessage: (id, text) => {
+      const row = acpSessionRow(id);
+      if (row) void openQuickHandoff(row, text);
     },
     openLibrary: onOpenLibrary,
   };
@@ -3501,6 +3759,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return { ...current, [id]: trimmed };
     });
     setRenamingSessionId((current) => (current === id ? null : current));
+    persistSessionMeta({ sessionId: id, customName: trimmed || null });
   }
 
   function remapSessionMetadata(restored: Record<string, string>) {
@@ -4359,10 +4618,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // A repository chosen last time keeps its project scope (prompts, worktree base).
     setBusinessSelection(dialogTarget === 'local' ? businessRepositoryOptions.find((option) => option.value === inheritedValue)?.selection ?? null : null);
     // Each opening starts from the saved preference; the dialog decides this launch.
-    // An entry that asked for a worktree is an explicit choice, not the preference.
-    dialogPlaceTouched.current = !!prefill?.place;
+    // An entry that asked for a worktree (or Compare mode) is an explicit choice, not the preference.
+    dialogPlaceTouched.current = !!prefill?.place || !!prefill?.compare;
     const placeOf = (settings: LaunchSettings | null) => settings?.worktreeLaunchError ? 'direct' : settings?.worktreeLaunch === 'worktree' ? 'worktree' : 'direct';
-    setDialogPlace(prefill?.place ?? placeOf(launchSettings));
+    setDialogPlace(prefill?.compare ? 'worktree' : (prefill?.place ?? placeOf(launchSettings)));
     // An untouched choice follows the settings. When they cannot be read it falls back to normal mode.
     const settled = !nativeAvailable ? Promise.resolve() : launchSettingsReady().then(({ settings, unread }) => {
       if (unread) setNotice(t('home.launcher.settingsUnreadDefault'));
@@ -5910,6 +6169,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   function toggleStarSession(session: WorkbenchSession) {
     const key = sessionStarKey(session);
+    const willStar = !starredKeys.has(key);
     setStarredKeys((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
@@ -5917,6 +6177,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       writeTaskStars(next);
       return next;
     });
+    persistSessionMeta({ sessionId: session.id, starred: willStar });
   }
 
   function batchArchiveSessions(targets: WorkbenchSession[], archive: boolean) {
@@ -5928,6 +6189,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (archive) nextArchived.add(key);
         else nextArchived.delete(key);
       }
+      persistSessionMeta({ sessionId: session.id, archived: archive });
     }
     setArchivedIds(nextArchived);
     writeStoredArchivedSessions(nextArchived);
@@ -5943,9 +6205,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function togglePinSession(id: string) {
+    const willPin = !arrangement.pinned.includes(id);
     setArrangement((current) => current.pinned.includes(id)
       ? { ...current, pinned: current.pinned.filter((item) => item !== id) }
       : { ...current, pinned: [...current.pinned, id], order: current.order.filter((item) => item !== id) });
+    persistSessionMeta({ sessionId: id, pinned: willPin });
   }
 
   function toggleArchiveSession(session: WorkbenchSession) {
@@ -5961,6 +6225,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     setArchivedIds(nextArchived);
     writeStoredArchivedSessions(nextArchived);
+    persistSessionMeta({ sessionId: session.id, archived: !currentlyArchived });
     if (!currentlyArchived && selectedIdRef.current === session.id) {
       const unarchived = scopedSessions.filter((item) => item.id !== session.id && !isSessionArchived(item, nextArchived));
       if (unarchived.length > 0) {
@@ -6738,7 +7003,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             badge: activeProfile === 'manual' ? t('sessions.acpPermissionProfileActiveBadge') : undefined,
             badgeTone: activeProfile === 'manual' ? 'accent' : 'neutral',
             contextBoost: 6,
-            searchOnly: true,
             run: () => { void acp.setPermissionProfile(currentId, 'manual').catch(() => {}); },
           });
           items.push({
@@ -6751,7 +7015,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             badge: activeProfile === 'workspace_safe' ? t('sessions.acpPermissionProfileActiveBadge') : undefined,
             badgeTone: activeProfile === 'workspace_safe' ? 'accent' : 'neutral',
             contextBoost: 6,
-            searchOnly: true,
             run: () => { void acp.setPermissionProfile(currentId, 'workspace_safe').catch(() => {}); },
           });
           if (currentAcpSnap.autoApproveToggle) {
@@ -6765,11 +7028,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               badge: activeProfile === 'auto_yolo' ? t('sessions.acpPermissionProfileActiveBadge') : undefined,
               badgeTone: activeProfile === 'auto_yolo' ? 'accent' : 'neutral',
               contextBoost: 5,
-              searchOnly: true,
               run: () => { void acp.setPermissionProfile(currentId, 'auto_yolo').catch(() => {}); },
             });
           }
         }
+        items.push({
+          id: 'action:acp-btw',
+          group: actionGroup,
+          category: 'actions',
+          label: t('sessions.btwMenuItem'),
+          keywords: 'btw side question ask 旁路 提问 只读',
+          icon: 'sparkle',
+          contextBoost: 6,
+          run: () => acpHandles.current.get(currentId)?.openSideQuestion?.(),
+        });
       }
     }
     if (currentRow && !currentRow.projectId?.startsWith('remote:')) {
@@ -6871,6 +7143,43 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       contextBoost: 8,
       run: () => setHandoffSourceId(currentIsAcp && currentId ? currentId : null),
     });
+    if (currentRow && terminalTools.length > 0) {
+      items.push({
+        id: 'action:quick-handoff',
+        group: actionGroup,
+        category: 'actions',
+        label: t('sessions.quickHandoffAction'),
+        keywords: 'review handoff cli another 审查 续做 接力',
+        icon: 'migration',
+        contextBoost: 7,
+        run: () => { void openQuickHandoff(currentRow); },
+      });
+    }
+    if (nativeAvailable && terminalTools.length > 0) {
+      items.push({
+        id: 'action:team-create',
+        group: actionGroup,
+        category: 'actions',
+        label: t('sessions.teamCreateTitle'),
+        keywords: 'agent team orchestrate dag mailbox 团队 编排 协作',
+        icon: 'user',
+        contextBoost: 6,
+        run: () => setTeamLaunchOpen(true),
+      });
+    }
+    if (teams.length > 0) {
+      items.push({
+        id: 'action:team-mission-control',
+        group: actionGroup,
+        category: 'actions',
+        label: t('sessions.teamMissionTitle'),
+        keywords: 'team mission control dag mailbox 团队 总览 任务板',
+        icon: 'sliders',
+        badge: String(teams.filter(isTeamActive).length || teams.length),
+        contextBoost: 8,
+        run: () => setTeamMissionOpen(true),
+      });
+    }
     items.push({
       id: 'action:inbox',
       group: actionGroup,
@@ -7018,11 +7327,38 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onRegisterPaletteCommandsRef.current?.(EMPTY_COMMAND_ITEMS);
   }, []);
 
+  function switchWorkbenchSlot(slotIndex: number) {
+    if (slotIndex < 0 || slotIndex > 8) return;
+    const grid = effectiveGridRef.current;
+    if (grid.multiPane && grid.visiblePanes.length > 1) {
+      const targetId = grid.visiblePanes[slotIndex];
+      if (targetId) selectSession(targetId, !acpStore.has(targetId));
+      return;
+    }
+    const targetId = switchableSessionIdsRef.current[slotIndex];
+    if (targetId) selectSession(targetId, !acpStore.has(targetId));
+  }
+
   useEffect(() => {
     if (!active || launcherOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return;
       const mod = MAC ? event.metaKey : event.ctrlKey;
+      // R3: Mod+1..9 focuses pane 1..9 in split mode or switches visible rail session 1..9 in single-pane mode.
+      // On Win/Linux, never hijack Ctrl+1..9 while a terminal (xterm) holds focus.
+      if (mod && !event.shiftKey && !event.altKey && (MAC ? !event.ctrlKey : !event.metaKey)) {
+        const digit = /^[1-9]$/.test(event.key) ? event.key : /^Digit([1-9])$/.exec(event.code)?.[1];
+        if (digit) {
+          const targetEl = event.target instanceof HTMLElement ? event.target : null;
+          const insideDialog = Boolean(targetEl?.closest('dialog[open]'));
+          const insideWinLinuxTerm = !MAC && Boolean(targetEl?.closest('.xterm'));
+          if (!insideDialog && !insideWinLinuxTerm && !isEditableTarget(targetEl)) {
+            event.preventDefault();
+            switchWorkbenchSlot(Number(digit) - 1);
+            return;
+          }
+        }
+      }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' && selectedIdRef.current) {
         event.preventDefault();
         openFind();
@@ -7646,6 +7982,179 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }, [jumpToSessionAcrossHosts]);
 
+  // R3: Inline Approve / Deny for non-redline permission & access items without leaving the active session.
+  const respondInboxInline = useCallback(async (item: GlobalInboxItem, decision: 'approve' | 'deny') => {
+    const req = item.request;
+    if (!req || !req.id || req.redline) {
+      throw new Error(t('sessions.inboxInlineBlocked'));
+    }
+    if (req.actionKind === 'permission') {
+      const optionId = decision === 'approve' ? req.allowOptionId : req.rejectOptionId;
+      if (!optionId) throw new Error(t('sessions.inboxInlineBlocked'));
+      await acp.respondPermission(item.sessionId, req.id, optionId);
+      return;
+    }
+    if (req.actionKind === 'access') {
+      await acp.respondAccess(item.sessionId, req.id, decision === 'approve' ? 'once' : 'deny');
+      return;
+    }
+    throw new Error(t('sessions.inboxInlineBlocked'));
+  }, [t]);
+
+  async function extractSessionExcerpt(session: WorkbenchSession, explicitText?: string): Promise<string> {
+    if (explicitText?.trim()) return explicitText.trim();
+    const snap = acpStore.get(session.id)?.snapshot;
+    if (snap) {
+      return buildAcpConversationSummary(snap, {
+        locale: i18n.language || 'zh',
+        maxChars: 3500,
+      });
+    }
+    try {
+      const replay = await native.replayWorkbenchSession(session.id);
+      const raw = typeof replay === 'string'
+        ? replay
+        : replay?.dataBase64
+          ? new TextDecoder().decode(Uint8Array.from(atob(replay.dataBase64), (ch) => ch.charCodeAt(0)))
+          : '';
+      const plain = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
+      const lines = plain.split('\n').map((l: string) => l.trimEnd()).filter(Boolean);
+      return lines.slice(-60).join('\n').slice(0, 3500);
+    } catch {
+      return '';
+    }
+  }
+
+  async function openSessionDistill(session: WorkbenchSession, kind: SessionDistillKind, explicitText?: string) {
+    const content = await extractSessionExcerpt(session, explicitText);
+    setDistillRequest({
+      kind,
+      title: stableTitle(taskTitle(session)),
+      content: content || stableTitle(taskTitle(session)),
+      sourceToolId: session.toolId,
+      projectPath: session.directory || null,
+    });
+  }
+
+  async function openQuickHandoff(session: WorkbenchSession, explicitText?: string) {
+    const [summary, changes] = await Promise.all([
+      extractSessionExcerpt(session, explicitText),
+      acpStore.has(session.id)
+        ? acp.worktreeChanges(session.id).catch(() => null)
+        : (session.directory && !session.projectId?.startsWith('remote:')
+            ? native.workspaceGitChanges(session.directory).catch(() => null)
+            : Promise.resolve(null)),
+    ]);
+    setQuickHandoffSource({
+      sessionId: session.id,
+      title: stableTitle(taskTitle(session)),
+      toolId: session.toolId,
+      toolName: toolName(session),
+      directory: session.directory,
+      projectId: session.projectId ?? null,
+      summary,
+      changedFiles: changes?.available ? changes.files.map((f: { path: string }) => f.path) : [],
+    });
+  }
+
+  async function launchQuickHandoff(payload: QuickHandoffLaunchPayload) {
+    setQuickHandoffLaunching(true);
+    try {
+      const result = await native.launchCli({
+        toolId: payload.targetToolId,
+        projectId: payload.projectId,
+        sessionId: null,
+        directory: payload.directory || null,
+        mode: 'normal',
+        interaction: payload.interaction,
+        initialPrompt: payload.prompt,
+        taskText: payload.prompt.slice(0, 80),
+      });
+      if (result.sessionId) {
+        persistSessionMeta({
+          sessionId: result.sessionId,
+          handoffSourceId: payload.sourceSessionId,
+        });
+        if (payload.interaction === 'acp') {
+          const snap = await acp.session(result.sessionId).catch(() => null);
+          if (snap) registerConversation(snap);
+        }
+        setReload((value) => value + 1);
+        selectPendingSession(result.sessionId, payload.projectId);
+        setNotice(t('sessions.quickHandoffLaunched'));
+      }
+    } finally {
+      setQuickHandoffLaunching(false);
+    }
+  }
+
+  async function handleTeamCreated(detail: TeamDetail, autoLaunchMembers: boolean) {
+    setSelectedTeamId(detail.team.id);
+    setTeams((prev) => [detail.team, ...prev.filter((item) => item.id !== detail.team.id)]);
+    if (autoLaunchMembers && nativeAvailable) {
+      for (const member of detail.members) {
+        try {
+          const launched = await agentTeam.launchMember(detail.team.id, member.id, {
+            toolId: member.toolId,
+            projectId: detail.team.projectId,
+            sessionId: null,
+            directory: member.worktreePath || detail.team.workspaceDir || null,
+            mode: member.permissionProfile === 'auto_yolo' ? 'yolo' : 'normal',
+            interaction: member.launchMode,
+            worktreeIntent: member.sharedDirectory ? 'given' : 'explicit',
+            taskText: `${detail.team.name} · ${member.name}`,
+          });
+          if (launched.launch.sessionId && member.launchMode === 'acp') {
+            const snap = await acp.session(launched.launch.sessionId).catch(() => null);
+            if (snap) registerConversation(snap);
+          }
+        } catch { /* individual member launch failure is recorded in team detail */ }
+      }
+      setReload((value) => value + 1);
+    }
+    setTeamMissionOpen(true);
+    void reloadTeams();
+  }
+
+  async function broadcastCompareFollowup(
+    group: CompareGroup,
+    candidateIds: string[],
+    message: string,
+  ): Promise<{ sent: number; failed: Array<{ label: string; reason: string }> }> {
+    let sent = 0;
+    const failed: Array<{ label: string; reason: string }> = [];
+    for (const candidateId of candidateIds) {
+      const candidate = group.candidates.find((c) => c.id === candidateId);
+      if (!candidate?.sessionId) continue;
+      try {
+        if (acpStore.has(candidate.sessionId)) {
+          const handle = acpHandles.current.get(candidate.sessionId);
+          if (handle) {
+            await handle.submitText(message);
+          } else {
+            const snap = acpStore.get(candidate.sessionId)?.snapshot;
+            if (snap && (snap.state === 'running' || snap.state === 'waiting_permission')) {
+              await acp.queue(candidate.sessionId, { op: 'add', text: message, attachments: [], labels: [], immediate: false });
+            } else {
+              await acp.prompt(candidate.sessionId, message, []);
+            }
+          }
+        } else {
+          const session = scopedSessions.find((s) => s.id === candidate.sessionId);
+          if (!session || !session.running) throw new Error(t('sessions.compareBroadcastSessionEnded'));
+          await native.writeWorkbenchSession(candidate.sessionId, encodeBase64(new TextEncoder().encode(`${message}\r`)));
+        }
+        sent += 1;
+      } catch (err) {
+        failed.push({
+          label: candidate.label,
+          reason: formatFailure(err, t('sessions.compareBroadcastFailed'), ''),
+        });
+      }
+    }
+    return { sent, failed };
+  }
+
   // Cross-session in-memory ACP search across all open conversations (R2).
   const crossSessionSearch = useMemo(() => {
     if (!findOpen || findMode !== 'all' || !findQuery.trim()) return null;
@@ -7818,10 +8327,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   async function launchCompareGroup() {
     if (compareLaunching || launchingNew || dialogPrefillDraftOnly.current) return;
-    if (initialAttachments.length) {
-      setDialogError(t('sessions.compareAttachmentsBlocked'));
-      return;
-    }
     const validation = validateCompareLaunch(initialPrompt, compareCandidates);
     if (!validation.valid) {
       setDialogError(t('sessions.compareNeedPrompt'));
@@ -7835,6 +8340,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const resolvedBase: WorktreeBase = baseChoice ?? (basePreview.reference ? { kind: 'reference', reference: basePreview.reference } : { kind: 'default' });
     const baseRefLabel = basePreview.reference ?? (resolvedBase.kind === 'reference' ? resolvedBase.reference : 'HEAD');
     const sharedPrompt = initialPrompt.trim();
+    const payloadAttachments = attachmentPayload(initialAttachments);
+    const composedAcpPrompt = initialAttachments.length > 0
+      ? composePromptWithContexts(submittedAttachmentText(sharedPrompt, initialAttachments), initialAttachments, { zh: !i18n.language?.startsWith('en') })
+      : sharedPrompt;
     const projectId = workspaceValue.startsWith('project:') ? workspaceValue.slice('project:'.length) : null;
     const groupId = `compare-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -7861,7 +8370,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             worktree: {
               base: resolvedBase,
             },
-            initialPrompt: sharedPrompt,
+            initialPrompt: candidate.interaction === 'acp' ? composedAcpPrompt : sharedPrompt,
+            ...(candidate.interaction === 'acp' && payloadAttachments.length > 0 ? { initialAttachments: payloadAttachments } : {}),
             ...(compareEnv ? { environment: compareEnv } : {}),
             ...(candidate.interaction === 'acp' && candidate.model?.trim()
               ? {
@@ -8448,7 +8958,30 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
     }
   }
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const activeTeamsCount = useMemo(() => teams.filter(isTeamActive).length, [teams]);
+  const railFooterSlot = (
+    <div className={styles.railAuxFooter}>
+      {teams.length > 0 && (
+        <button
+          type="button"
+          className={styles.railTeamBtn}
+          data-workbench-team-trigger=""
+          onClick={() => setTeamMissionOpen(true)}
+        >
+          <Icon name="user" size={13} />
+          <span>{t('sessions.teamMissionShort')}</span>
+          <span className={styles.railTeamCount}>{activeTeamsCount || teams.length}</span>
+        </button>
+      )}
+      <WorkbenchQuotaHint
+        activeToolId={selected?.toolId ?? null}
+        tools={tools}
+        active={active}
+        onOpenTool={onOpenTool ? (toolId) => onOpenTool(toolId) : undefined}
+      />
+    </div>
+  );
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   return <div ref={rootRef} className={styles.root} data-focus-mode={focusMode || undefined} data-empty={(showEmpty && !listError) || undefined} data-launcher-open={launcherOpen || undefined} data-narrow={narrowFrame || undefined} data-compact={compactFrame || undefined} data-tight={tightFrame || undefined} data-rail-docked={railDocked || undefined} data-rail-slim={(railDocked && railSlim) || undefined}>
@@ -8866,6 +9399,73 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       return !split && current.mode === 'yolo' && <span className={styles.modeChip} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(current.mode)}</span>;
                     })()}
                     {!current.running && current.exitCode != null && current.exitCode !== 0 && !remoteSessionMayExist(current) && <span className={styles.exitCode} data-failed>{t('sessions.exitCode', { code: current.exitCode })}</span>}
+                    {(() => {
+                      const meta = sessionMetaById.get(current.id);
+                      const handoffSrc = meta?.handoffSourceId
+                        ? scopedSessions.find((s) => s.id === meta.handoffSourceId) ?? null
+                        : null;
+                      const rootId = meta?.parentSessionId ?? current.id;
+                      const familyIds = new Set<string>([rootId]);
+                      for (const rec of sessionMetaById.values()) {
+                        if (rec.parentSessionId === rootId || rec.parentSessionId === current.id) {
+                          familyIds.add(rec.sessionId);
+                        }
+                      }
+                      const family = [...familyIds]
+                        .map((id) => scopedSessions.find((s) => s.id === id))
+                        .filter((item): item is WorkbenchSession => Boolean(item));
+                      return (
+                        <>
+                          {handoffSrc && (
+                            <button
+                              type="button"
+                              className={styles.lineageChip}
+                              data-handoff-source-jump={handoffSrc.id}
+                              title={t('sessions.quickHandoffBackTitle', { title: stableTitle(taskTitle(handoffSrc)) })}
+                              onClick={() => selectSession(handoffSrc.id, !acpStore.has(handoffSrc.id))}
+                            >
+                              <Icon name="arrowLeft" size={11} />
+                              <span>{t('sessions.quickHandoffBack')}</span>
+                            </button>
+                          )}
+                          {family.length > 1 && (
+                            <span className={styles.lineageWrap}>
+                              <button
+                                type="button"
+                                className={styles.lineageChip}
+                                data-branch-lineage-trigger=""
+                                aria-haspopup="menu"
+                                aria-expanded={lineageMenuOpen}
+                                onClick={() => setLineageMenuOpen((v) => !v)}
+                              >
+                                <Icon name="branch" size={11} />
+                                <span>{t('sessions.branchLineageLabel', { count: family.length })}</span>
+                              </button>
+                              {lineageMenuOpen && (
+                                <div className={styles.lineageMenu} role="menu" data-branch-lineage-menu="">
+                                  {family.map((item) => (
+                                    <button
+                                      key={item.id}
+                                      type="button"
+                                      role="menuitemradio"
+                                      aria-checked={item.id === current.id}
+                                      data-lineage-item={item.id}
+                                      onClick={() => {
+                                        setLineageMenuOpen(false);
+                                        if (item.id !== current.id) selectSession(item.id, !acpStore.has(item.id));
+                                      }}
+                                    >
+                                      <Icon name={item.id === rootId ? 'home' : 'branch'} size={12} />
+                                      <span>{stableTitle(taskTitle(item))}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                     {sshAbnormal && <span className={styles.sshTag} data-tone={current.connectionState === 'disconnected' || current.connectionState === 'unknown' ? 'warning' : 'neutral'} title={[current.exitReason === 'connection_lost' ? t('sessions.sshConnectionLostHint') : t('sessions.sshRemoteSession'), current.connectionState === 'unknown' ? t('sessions.sshUnknown') : '', current.remoteSessionId ? t('sessions.sshRemoteSessionId', { id: current.remoteSessionId }) : ''].filter(Boolean).join('\n')}>SSH · {t(current.connectionState === 'connecting' ? 'sessions.sshConnecting' : current.connectionState === 'disconnected' ? 'sessions.sshDisconnectedReattachable' : current.connectionState === 'remote_ended' ? 'sessions.sshEnded' : 'sessions.sshUnknownShort')}</span>}
                   </div>
                 </div>
@@ -9485,6 +10085,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           }}
           onFocusGrid={focusCompareGroupInGrid}
           onAdoptCandidate={handleAdoptCompareCandidate}
+          onBroadcastFollowup={(candidateIds, message) => {
+            const activeGroup = compareGroups.find((item) => item.id === compareSummaryGroupId);
+            if (!activeGroup) return Promise.resolve({ sent: 0, failed: [] });
+            return broadcastCompareFollowup(activeGroup, candidateIds, message);
+          }}
+          onReviewAdoptedTwiglane={(sessionId) => {
+            const targetSession = scopedSessions.find((item) => item.id === sessionId);
+            if (targetSession) void startStageReview(targetSession);
+          }}
           onCandidatesCleaned={handleCompareCandidatesCleaned}
           onClose={() => setCompareSummaryGroupId(null)}
         />
@@ -9886,6 +10495,83 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onClose: () => { void endSession(session); },
           },
         });
+        // Integrate R1/R2/R3/R9 workflow actions inside the existing 2 submenus so the top-level
+        // stage More menu stays strictly within the paper-white <= 9 item / 2 submenu budget.
+        const createExtra: WorkbenchMenuNode[] = [];
+        if (terminalTools.length > 0) {
+          createExtra.push({
+            kind: 'action',
+            id: 'stage-quick-handoff',
+            label: t('sessions.quickHandoffAction'),
+            icon: 'migration',
+            dataAttrs: { 'data-stage-quick-handoff': '' },
+            onSelect: () => { void openQuickHandoff(session); },
+          });
+        }
+        if (nativeAvailable && terminalTools.length > 0) {
+          createExtra.push({
+            kind: 'action',
+            id: 'stage-agent-team',
+            label: teams.length > 0 ? t('sessions.teamMissionTitle') : t('sessions.teamCreateTitle'),
+            icon: 'user',
+            dataAttrs: { 'data-stage-agent-team': '' },
+            onSelect: () => {
+              if (teams.length > 0) setTeamMissionOpen(true);
+              else setTeamLaunchOpen(true);
+            },
+          });
+        }
+        const moreExtra: WorkbenchMenuNode[] = [];
+        if (conversation && acpIsLive(conversation)) {
+          moreExtra.push({
+            kind: 'action',
+            id: 'stage-btw-side-question',
+            label: t('sessions.btwMenuItem'),
+            icon: 'chat',
+            shortcut: '/btw',
+            dataAttrs: { 'data-stage-btw': '' },
+            onSelect: () => {
+              selectSession(session.id, false);
+              acpHandles.current.get(session.id)?.openSideQuestion?.();
+            },
+          });
+        }
+        moreExtra.push(
+          { kind: 'divider', id: 'stage-distill-divider' },
+          {
+            kind: 'action',
+            id: 'stage-distill-prompt',
+            label: t('records.reader.distillPrompt'),
+            icon: 'file',
+            dataAttrs: { 'data-stage-distill': 'prompt' },
+            onSelect: () => { void openSessionDistill(session, 'prompt'); },
+          },
+          {
+            kind: 'action',
+            id: 'stage-distill-memory',
+            label: t('records.reader.distillMemory'),
+            icon: 'archive',
+            dataAttrs: { 'data-stage-distill': 'memory' },
+            onSelect: () => { void openSessionDistill(session, 'memory'); },
+          },
+          {
+            kind: 'action',
+            id: 'stage-distill-skill',
+            label: t('records.reader.distillSkill'),
+            icon: 'package',
+            dataAttrs: { 'data-stage-distill': 'skill' },
+            onSelect: () => { void openSessionDistill(session, 'skill'); },
+          },
+        );
+        nodes = nodes.map((node) => {
+          if (node.kind === 'submenu' && node.id === 'stage-create-submenu' && createExtra.length > 0) {
+            return { ...node, items: [...node.items, { kind: 'divider', id: 'stage-create-extra-divider' }, ...createExtra] };
+          }
+          if (node.kind === 'submenu' && node.id === 'stage-more-submenu' && moreExtra.length > 0) {
+            return { ...node, items: [...moreExtra, { kind: 'divider', id: 'stage-more-extra-divider' }, ...node.items] };
+          }
+          return node;
+        });
       } else {
         const besideTarget = splitRoom && menu.besideId
           ? scopedSessions.find((item) => item.id === menu.besideId) ?? null
@@ -10122,8 +10808,53 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       items={globalInboxItems}
       onClose={() => setInboxOpen(false)}
       onSelectItem={selectInboxItem}
+      onRespondInline={respondInboxInline}
       onMarkDoneRead={markInboxDoneRead}
       onMarkAllDoneRead={markAllInboxDoneRead}
+    />
+    <TeamLaunchDialog
+      open={teamLaunchOpen}
+      tools={tools}
+      defaultWorkspaceDir={selected?.directory ?? null}
+      defaultProjectId={selected?.projectId && !selected.projectId.startsWith('remote:') ? selected.projectId : null}
+      preferredToolId={selected?.toolId ?? null}
+      onCreated={handleTeamCreated}
+      onClose={() => setTeamLaunchOpen(false)}
+    />
+    <TeamMissionControl
+      open={teamMissionOpen}
+      teams={teams}
+      selectedTeamId={selectedTeamId}
+      tools={tools}
+      inboxItems={globalInboxItems}
+      onSelectTeam={setSelectedTeamId}
+      onOpenCreateTeam={() => setTeamLaunchOpen(true)}
+      onTeamsChanged={() => void reloadTeams()}
+      onFocusSession={(sessionId) => selectSession(sessionId, !acpStore.has(sessionId))}
+      onInspectDiff={(sessionId) => {
+        selectSession(sessionId, false);
+        requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
+      }}
+      onReviewTwiglane={(sessionId) => {
+        const targetSession = scopedSessions.find((item) => item.id === sessionId);
+        if (targetSession) void startStageReview(targetSession);
+      }}
+      onRespondInboxInline={respondInboxInline}
+      onSelectInboxItem={selectInboxItem}
+      onClose={() => setTeamMissionOpen(false)}
+    />
+    <SessionDistillDialog
+      request={distillRequest}
+      tools={tools}
+      onSaved={(message) => setNotice(message)}
+      onClose={() => setDistillRequest(null)}
+    />
+    <QuickHandoffDialog
+      source={quickHandoffSource}
+      tools={tools}
+      launching={quickHandoffLaunching}
+      onLaunch={launchQuickHandoff}
+      onClose={() => setQuickHandoffSource(null)}
     />
     {remotePicker.element}
     <GuideDialog open={hostManagerOpen} title={t('sessions.manageHosts')} hint={t('settings.remoteSsh.description')} onClose={() => { setHostManagerOpen(false); setReload((value) => value + 1); }}>{hostManagerOpen && <Suspense fallback={null}><RemoteSshSettings enabled={remoteSshEnabled} busy={false} onChange={() => {}} showHosts showToggle={false} /></Suspense>}</GuideDialog>

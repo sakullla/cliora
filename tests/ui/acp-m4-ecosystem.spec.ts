@@ -71,9 +71,9 @@ test('R14: switches tiered permission profiles, shows Workspace Safe timeline ba
   });
   await openWorkbench(page);
 
-  // Open settings popover and switch to Workspace Safe.
+  // R3: Permission profile control is directly exposed in default manual mode; click it and switch to Workspace Safe.
   const bodyA1 = page.locator('[data-acp-body="a1"]');
-  await bodyA1.locator('[data-acp-settings-more]').click();
+  await bodyA1.locator('[data-acp-permission-profile-pill="manual"]').click();
   const group = bodyA1.locator('[data-acp-permission-profile-group]');
   await expect(group).toBeVisible();
   await group.locator('[data-profile-option="workspace_safe"]').click();

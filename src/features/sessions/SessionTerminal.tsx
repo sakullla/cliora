@@ -283,7 +283,29 @@ export async function encodePastedImagePng(file: File): Promise<Uint8Array> {
   }
 }
 
-export type ShortcutAction = 'find' | 'composer' | 'split' | 'rail' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'newSession' | 'prevSession' | 'nextSession' | 'companionTerminal' | 'inbox' | 'palette';
+export type ShortcutAction =
+  | 'find'
+  | 'composer'
+  | 'split'
+  | 'rail'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'zoomReset'
+  | 'newSession'
+  | 'prevSession'
+  | 'nextSession'
+  | 'companionTerminal'
+  | 'inbox'
+  | 'palette'
+  | 'slot1'
+  | 'slot2'
+  | 'slot3'
+  | 'slot4'
+  | 'slot5'
+  | 'slot6'
+  | 'slot7'
+  | 'slot8'
+  | 'slot9';
 
 /** Keys the workbench owns before xterm sees them. Null lets xterm encode the key. */
 export function terminalKeyAction(event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>, options: { hasSelection: boolean; canSwitch: boolean; mac: boolean }):
@@ -319,6 +341,11 @@ export function terminalKeyAction(event: Pick<KeyboardEvent, 'key' | 'code' | 'c
   if (ctrlKey && !altKey && !metaKey && key === 'Tab') {
     if (!options.canSwitch) return null;
     return { kind: 'shortcut', action: shiftKey ? 'prevSession' : 'nextSession' };
+  }
+  // R3: Mod+1..9 quick switch respects terminal focus on Win/Linux (only macOS Cmd+1..9 is intercepted inside focused PTY).
+  if (options.mac && metaKey && !ctrlKey && !altKey && !shiftKey) {
+    const digit = /^[1-9]$/.test(key) ? key : /^Digit([1-9])$/.exec(event.code)?.[1];
+    if (digit) return { kind: 'shortcut', action: `slot${digit}` as ShortcutAction };
   }
   if (mod && !altKey && (key === '=' || key === '+')) return { kind: 'shortcut', action: 'zoomIn' };
   if (mod && !altKey && !shiftKey && (key === '-' || key === '_')) return { kind: 'shortcut', action: 'zoomOut' };

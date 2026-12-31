@@ -21,6 +21,7 @@ import { UsageTrend } from './UsageTrend';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { Button, FilterChip, Segmented, StatePanel } from '../../components/ui';
 import { DateRangeFilter, type RangeKey } from './DateRangeFilter';
+import { QuotaOverview } from '../tools/QuotaOverview';
 import i18n from '../../i18n';
 import styles from './UsageDashboard.module.css';
 
@@ -454,6 +455,15 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
         <Button variant="ghost" size="sm" onClick={() => { setToolId(''); setModel(''); setProjectId(''); onClearSearch(); onClearFavoriteOnly(); }}>{t('records.usage.clearFilters')}</Button>
       </span>}
     </div>
+
+    {nativeAvailable && (
+      <QuotaOverview
+        tools={tools}
+        collapsible
+        defaultExpanded
+        onSelectTool={onOpenConnections ? (selectedToolId) => onOpenConnections(selectedToolId) : undefined}
+      />
+    )}
 
     {report && totals && showBoundary && <div className={styles.boundary} role="group" aria-label={t('records.usage.boundaryAria')}>
       <span className={styles.boundaryLead}><Icon name="info" size={14} />{t('records.usage.boundaryLead')}</span>

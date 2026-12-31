@@ -41,6 +41,7 @@ type PanelProps = {
   items: readonly GlobalInboxItem[];
   onClose: () => void;
   onSelectItem: (item: GlobalInboxItem) => void;
+  onRespondInline?: (item: GlobalInboxItem, decision: 'approve' | 'deny') => Promise<void>;
   onMarkDoneRead: (sessionId: string) => void;
   onMarkAllDoneRead: () => void;
 };
@@ -51,6 +52,7 @@ type Props = {
   onToggle: () => void;
   onClose: () => void;
   onSelectItem: (item: GlobalInboxItem) => void;
+  onRespondInline?: (item: GlobalInboxItem, decision: 'approve' | 'deny') => Promise<void>;
   onMarkDoneRead: (sessionId: string) => void;
   onMarkAllDoneRead: () => void;
   compact?: boolean;
@@ -119,12 +121,16 @@ export function GlobalInboxPanel({
   items,
   onClose,
   onSelectItem,
+  onRespondInline,
   onMarkDoneRead,
   onMarkAllDoneRead,
 }: PanelProps) {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [inlineError, setInlineError] = useState<{ id: string; message: string } | null>(null);
 
   const grouped = useMemo(() => {
     const map: Record<InboxSectionKind, GlobalInboxItem[]> = {
@@ -216,6 +222,64 @@ export function GlobalInboxPanel({
     }
   };
 
+  function toggleExpanded(id: string) {
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function inlineAllowed(item: GlobalInboxItem): { approve: boolean; deny: boolean } {
+    const req = item.request;
+    if (!onRespondInline || item.section !== 'blocking' || !req || !req.id || req.redline) {
+      return { approve: false, deny: false };
+    }
+    if (req.actionKind === 'access') return { approve: true, deny: true };
+    if (req.actionKind === 'permission') {
+      return {
+        approve: Boolean(req.allowOptionId),
+        deny: Boolean(req.rejectOptionId),
+      };
+    }
+    return { approve: false, deny: false };
+  }
+
+  async function handleInlineDecision(item: GlobalInboxItem, decision: 'approve' | 'deny') {
+    if (!onRespondInline || busyId) return;
+    setBusyId(item.id);
+    setInlineError(null);
+    try {
+      await onRespondInline(item, decision);
+      // Advance focus smoothly to the next actionable item in the popover without leaving the current session.
+      requestAnimationFrame(() => {
+        const nextBtn = panelRef.current?.querySelector<HTMLButtonElement>(
+          '[data-inbox-inline-approve]:not(:disabled), [data-inbox-item] button',
+        );
+        if (nextBtn) nextBtn.focus({ preventScroll: true });
+        else panelRef.current?.focus({ preventScroll: true });
+      });
+    } catch (err) {
+      const message = err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message ?? '')
+        : String(err ?? '');
+      setInlineError({ id: item.id, message: message || t('sessions.inboxInlineFailed') });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function redlineHint(item: GlobalInboxItem): string {
+    const reason = item.request?.redlineReason;
+    if (reason === 'prompt_secret_redline') return t('sessions.inboxJumpOnlySecret');
+    if (reason === 'question') return t('sessions.inboxJumpOnlyQuestion');
+    if (reason === 'elicitation') return t('sessions.inboxJumpOnlyElicitation');
+    if (reason === 'auth') return t('sessions.inboxJumpOnlyAuth');
+    if (reason === 'ambiguous_options') return t('sessions.inboxJumpOnlyComplex');
+    return '';
+  }
+
   if (!open) return null;
 
   return createPortal(
@@ -280,65 +344,141 @@ export function GlobalInboxPanel({
                   <em>{list.length}</em>
                 </header>
                 <ul className={styles.list}>
-                  {list.map((item) => (
+                  {list.map((item) => {
+                    const eligible = inlineAllowed(item);
+                    const hasInline = eligible.approve || eligible.deny;
+                    const expanded = expandedIds.has(item.id);
+                    const summary = item.request?.summary;
+                    const jumpOnlyNote = section === 'blocking' && item.request && !hasInline ? redlineHint(item) : '';
+                    const isBusy = busyId === item.id;
+                    return (
                     <li key={item.id} className={styles.row} data-inbox-item={item.sessionId} data-section={section}
-                      data-inbox-request={item.request?.id} data-inbox-kind={item.request?.kind}>
-                      <button
-                        type="button"
-                        className={styles.rowBtn}
-                        title={`${item.title} · ${item.hostLabel}${item.branch ? ` · ${item.branch}` : ''}\n${t('sessions.inboxJumpHint')}`}
-                        onClick={() => {
-                          onSelectItem(item);
-                          onClose();
-                        }}
-                      >
-                        <span className={styles.rowIcon} aria-hidden="true">
-                          <ToolIcon toolId={item.toolId} size={16} />
-                        </span>
-                        <span className={styles.rowCopy}>
-                          <span className={styles.rowTop}>
-                            <strong className={styles.rowTitle}>{item.title}</strong>
-                            {item.waitingElapsed && (
-                              <span className={styles.rowElapsed} data-inbox-elapsed="">
-                                {item.waitingElapsed}
+                      data-inbox-request={item.request?.id} data-inbox-kind={item.request?.kind}
+                      data-inbox-action-kind={item.request?.actionKind}
+                      data-inbox-redline={item.request?.redline ? 'true' : undefined}>
+                      <div className={styles.rowMain}>
+                        <button
+                          type="button"
+                          className={styles.rowBtn}
+                          title={`${item.title} · ${item.hostLabel}${item.branch ? ` · ${item.branch}` : ''}\n${t('sessions.inboxJumpHint')}`}
+                          onClick={() => {
+                            onSelectItem(item);
+                            onClose();
+                          }}
+                        >
+                          <span className={styles.rowIcon} aria-hidden="true">
+                            <ToolIcon toolId={item.toolId} size={16} />
+                          </span>
+                          <span className={styles.rowCopy}>
+                            <span className={styles.rowTop}>
+                              <strong className={styles.rowTitle}>{item.title}</strong>
+                              {item.waitingElapsed && (
+                                <span className={styles.rowElapsed} data-inbox-elapsed="">
+                                  {item.waitingElapsed}
+                                </span>
+                              )}
+                              <span
+                                className={styles.hostTag}
+                                data-remote={item.targetId !== 'local' || undefined}
+                              >
+                                {item.targetId !== 'local' && <Icon name="server" size={10} />}
+                                <span>{item.hostLabel}</span>
                               </span>
-                            )}
-                            <span
-                              className={styles.hostTag}
-                              data-remote={item.targetId !== 'local' || undefined}
-                            >
-                              {item.targetId !== 'local' && <Icon name="server" size={10} />}
-                              <span>{item.hostLabel}</span>
+                            </span>
+                            <span className={styles.rowSub}>
+                              <span className={styles.rowDetail} data-section={section}>{item.detail}</span>
+                              {item.branch && (
+                                <span className={styles.rowBranch} data-inbox-branch="" title={item.branch}>
+                                  <Icon name="branch" size={10} />
+                                  <span>{item.branch}</span>
+                                </span>
+                              )}
+                              {item.place && <span className={styles.rowPlace}>{item.place}</span>}
                             </span>
                           </span>
-                          <span className={styles.rowSub}>
-                            <span className={styles.rowDetail} data-section={section}>{item.detail}</span>
-                            {item.branch && (
-                              <span className={styles.rowBranch} data-inbox-branch="" title={item.branch}>
-                                <Icon name="branch" size={10} />
-                                <span>{item.branch}</span>
+                        </button>
+                        {(section === 'done' || section === 'failed') && (
+                          <IconButton
+                            size="sm"
+                            className={styles.markReadBtn}
+                            data-inbox-mark-read={item.sessionId}
+                            aria-label={t('sessions.inboxMarkRead')}
+                            title={t('sessions.inboxMarkRead')}
+                            icon={<Icon name="check" size={12} />}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onMarkDoneRead(item.sessionId);
+                            }}
+                          />
+                        )}
+                      </div>
+                      {(hasInline || jumpOnlyNote) && (
+                        <div className={styles.inlineArea}>
+                          {summary && expanded && (
+                            <pre className={styles.inlineSummary} data-inbox-summary="">{summary}</pre>
+                          )}
+                          <div className={styles.inlineControls}>
+                            {summary && (
+                              <button
+                                type="button"
+                                className={styles.summaryToggle}
+                                data-inbox-toggle-summary=""
+                                aria-expanded={expanded}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  toggleExpanded(item.id);
+                                }}
+                              >
+                                <Icon name={expanded ? 'chevronUp' : 'chevronDown'} size={11} />
+                                <span>{t(expanded ? 'sessions.inboxHideSummary' : 'sessions.inboxShowSummary')}</span>
+                              </button>
+                            )}
+                            {hasInline ? (
+                              <div className={styles.inlineButtons}>
+                                {eligible.deny && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={isBusy}
+                                    data-inbox-inline-deny=""
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void handleInlineDecision(item, 'deny');
+                                    }}
+                                  >
+                                    {t('sessions.inboxInlineDeny')}
+                                  </Button>
+                                )}
+                                {eligible.approve && (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={isBusy}
+                                    loading={isBusy}
+                                    data-inbox-inline-approve=""
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void handleInlineDecision(item, 'approve');
+                                    }}
+                                  >
+                                    {t('sessions.inboxInlineApprove')}
+                                  </Button>
+                                )}
+                              </div>
+                            ) : (
+                              <span className={styles.redlineNote} data-inbox-jump-only="">
+                                <Icon name={item.request?.redlineReason === 'prompt_secret_redline' ? 'lock' : 'arrowUpRight'} size={11} />
+                                <span>{jumpOnlyNote}</span>
                               </span>
                             )}
-                            {item.place && <span className={styles.rowPlace}>{item.place}</span>}
-                          </span>
-                        </span>
-                      </button>
-                      {(section === 'done' || section === 'failed') && (
-                        <IconButton
-                          size="sm"
-                          className={styles.markReadBtn}
-                          data-inbox-mark-read={item.sessionId}
-                          aria-label={t('sessions.inboxMarkRead')}
-                          title={t('sessions.inboxMarkRead')}
-                          icon={<Icon name="check" size={12} />}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onMarkDoneRead(item.sessionId);
-                          }}
-                        />
+                          </div>
+                          {inlineError?.id === item.id && (
+                            <p className={styles.inlineError} role="alert">{inlineError.message}</p>
+                          )}
+                        </div>
                       )}
                     </li>
-                  ))}
+                  );})}
                 </ul>
               </section>
             );
@@ -356,6 +496,7 @@ export function GlobalInboxPopover({
   onToggle,
   onClose,
   onSelectItem,
+  onRespondInline,
   onMarkDoneRead,
   onMarkAllDoneRead,
   compact = false,
@@ -378,6 +519,7 @@ export function GlobalInboxPopover({
         items={items}
         onClose={onClose}
         onSelectItem={onSelectItem}
+        onRespondInline={onRespondInline}
         onMarkDoneRead={onMarkDoneRead}
         onMarkAllDoneRead={onMarkAllDoneRead}
       />

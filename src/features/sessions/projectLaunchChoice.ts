@@ -60,4 +60,6 @@ export type LauncherPrefillRequest = {
   shownMode?: LaunchMode;
   /** Start at once. The launcher stays open with everything in it when that fails. */
   submit?: boolean;
+  /** Open the launcher directly in multi-CLI Compare mode (R2). */
+  compare?: boolean;
 };

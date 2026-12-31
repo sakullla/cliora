@@ -7,6 +7,8 @@ import { useRemoteIdentity } from '../../lib/remoteReads';
 import type { AcpWorktreeChanges } from '../../types/acp';
 import type { PromptContext, PromptSummary } from '../../types/prompts';
 import { notifyPromptsChanged, promptContextKey } from '../prompts/usePromptQuery';
+import { hasPromptTemplateVariables } from '../prompts/promptTemplate';
+import { PromptTemplateDialog } from '../prompts/PromptTemplateDialog';
 import { insertMention, mentionQuery, removeMentionToken, slashQuery } from './acp/composerModel';
 import { useImeGuard } from '../../lib/useImeGuard';
 import { useTaskMentions, type TaskMention } from './useTaskMentions';
@@ -49,6 +51,14 @@ export function TaskInput({
   const [manual, setManual] = useState<'@' | '/' | null>(null);
   const [selected, setSelected] = useState('');
   const [read, setRead] = useState<{ prompt: PromptSummary; failed: boolean } | null>(null);
+  const [pendingTemplate, setPendingTemplate] = useState<{
+    promptId: string;
+    title: string;
+    body: string;
+    before: string;
+    after: string;
+    context: PromptContext;
+  } | null>(null);
   const controller = useRef<AbortController | null>(null);
   const pendingCaret = useRef<number | null>(null);
   const host = useRemoteIdentity(context?.targetId);
@@ -181,8 +191,20 @@ export function TaskInput({
       // Keep both sides of the mention intact. Secret references stay opaque text.
       const before = value.slice(0, mention.start);
       const after = manual ? value.slice(caret) : value.slice(caret).replace(/^\S*/, '');
-      insert({ text: before + doc.body + after, caret: before.length + doc.body.length });
-      void native.recordPromptUsage(context, prompt.id, null, true).then(notifyPromptsChanged).catch(() => {});
+      if (hasPromptTemplateVariables(doc.body)) {
+        setDismissed(true);
+        setPendingTemplate({
+          promptId: prompt.id,
+          title: doc.title || prompt.title,
+          body: doc.body,
+          before,
+          after,
+          context,
+        });
+      } else {
+        insert({ text: before + doc.body + after, caret: before.length + doc.body.length });
+        void native.recordPromptUsage(context, prompt.id, null, true).then(notifyPromptsChanged).catch(() => {});
+      }
     } catch {
       if (!request.signal.aborted) setRead({ prompt, failed: true });
     } finally {
@@ -300,5 +322,22 @@ export function TaskInput({
         }}>{t('prompts.retry')}</Button>
       </div> : (loading || !items.length) && <p className={styles.message} role="status">{loading || mentions.empty}</p>}
     </div>}
+    {pendingTemplate && (
+      <PromptTemplateDialog
+        open
+        title={pendingTemplate.title}
+        template={pendingTemplate.body}
+        onCancel={() => {
+          setPendingTemplate(null);
+          field.current?.focus({ preventScroll: true });
+        }}
+        onConfirm={(rendered) => {
+          const item = pendingTemplate;
+          setPendingTemplate(null);
+          insert({ text: item.before + rendered + item.after, caret: item.before.length + rendered.length });
+          void native.recordPromptUsage(item.context, item.promptId, null, true).then(notifyPromptsChanged).catch(() => {});
+        }}
+      />
+    )}
   </>;
 }

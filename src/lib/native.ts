@@ -138,15 +138,53 @@ const hostUnreachable = new Set([
  * is probed to fill the map, and a host without an entry has not been checked.
  */
 export type RemoteHostResult = 'ok' | 'failed';
+export type RemoteHostHealth = {
+  status: RemoteHostResult;
+  rttMs?: number | null;
+  stage?: string | null;
+  detail?: string | null;
+  probedAt?: number;
+};
 let remoteHostResults: ReadonlyMap<string, RemoteHostResult> = new Map();
+let remoteHostHealthMap: ReadonlyMap<string, RemoteHostHealth> = new Map();
 const remoteHostResultListeners = new Set<() => void>();
 export const getRemoteHostResults = () => remoteHostResults;
+export const getRemoteHostHealth = () => remoteHostHealthMap;
 export const subscribeRemoteHostResults = (listener: () => void) => { remoteHostResultListeners.add(listener); return () => { remoteHostResultListeners.delete(listener); }; };
-function setRemoteHostResult(targetId: string, result: RemoteHostResult | null) {
-  if ((remoteHostResults.get(targetId) ?? null) === result) return;
+export const subscribeRemoteHostHealth = subscribeRemoteHostResults;
+function setRemoteHostResult(
+  targetId: string,
+  result: RemoteHostResult | null,
+  meta?: { rttMs?: number | null; stage?: string | null; detail?: string | null },
+) {
+  const prevResult = remoteHostResults.get(targetId) ?? null;
+  const prevHealth = remoteHostHealthMap.get(targetId) ?? null;
+  const nextHealth: RemoteHostHealth | null = result
+    ? {
+        status: result,
+        rttMs: meta && 'rttMs' in meta ? (meta.rttMs ?? null) : (result === 'ok' ? (prevHealth?.rttMs ?? null) : null),
+        stage: meta && 'stage' in meta ? (meta.stage ?? null) : (prevHealth?.stage ?? null),
+        detail: meta && 'detail' in meta ? (meta.detail ?? null) : (prevHealth?.detail ?? null),
+        probedAt: Date.now(),
+      }
+    : null;
+  const healthChanged =
+    (prevHealth?.status ?? null) !== (nextHealth?.status ?? null)
+    || (prevHealth?.rttMs ?? null) !== (nextHealth?.rttMs ?? null)
+    || (prevHealth?.stage ?? null) !== (nextHealth?.stage ?? null)
+    || (prevHealth?.detail ?? null) !== (nextHealth?.detail ?? null);
+  if (prevResult === result && !healthChanged) return;
   const next = new Map(remoteHostResults);
-  if (result) next.set(targetId, result); else next.delete(targetId);
+  const nextMap = new Map(remoteHostHealthMap);
+  if (result && nextHealth) {
+    next.set(targetId, result);
+    nextMap.set(targetId, nextHealth);
+  } else {
+    next.delete(targetId);
+    nextMap.delete(targetId);
+  }
   remoteHostResults = next;
+  remoteHostHealthMap = nextMap;
   for (const listener of remoteHostResultListeners) listener();
 }
 function remoteTransport<T>(name: string, args: Record<string, unknown>): Promise<T> {
@@ -157,9 +195,28 @@ function remoteTransport<T>(name: string, args: Record<string, unknown>): Promis
   if (!targetId || !(test || name === 'list_remote_sessions' || cachedRemoteReads.has(name))) return result;
   // An edited draft or a host saved again meanwhile is not the host this result describes.
   const current = () => remoteRevisions.has(targetId) && remoteRevisions.get(targetId) === operation.targetRevision;
-  void result.then(() => { if (current()) setRemoteHostResult(targetId, 'ok'); }, (error) => {
-    const reason = (error as { remote?: { reason?: string } } | null)?.remote?.reason ?? '';
-    if (current() && (hostUnreachable.has(reason) || (test && reason !== 'cancelled'))) setRemoteHostResult(targetId, 'failed');
+  void result.then((payload) => {
+    if (!current()) return;
+    if (test && payload && typeof payload === 'object') {
+      const probe = payload as Partial<RemoteProbe>;
+      setRemoteHostResult(targetId, 'ok', {
+        rttMs: typeof probe.rttMs === 'number' ? probe.rttMs : null,
+        stage: probe.stage ?? null,
+        detail: probe.detail ?? null,
+      });
+    } else {
+      setRemoteHostResult(targetId, 'ok');
+    }
+  }, (error) => {
+    const err = error as { message?: string; remote?: { reason?: string; stage?: string; message?: string } } | null;
+    const reason = err?.remote?.reason ?? '';
+    if (current() && (hostUnreachable.has(reason) || (test && reason !== 'cancelled'))) {
+      setRemoteHostResult(targetId, 'failed', {
+        rttMs: null,
+        stage: reason || err?.remote?.stage || null,
+        detail: err?.remote?.message || err?.message || null,
+      });
+    }
   });
   return result;
 }
@@ -1137,12 +1194,30 @@ export const native = {
     }),
   probeRemoteTargetHealth: (targetId: string) =>
     command<RemoteProbe>('probe_remote_target_health', { targetId }).then((probe) => {
-      if (probe.reachable || probe.stage === 'remote_path') {
-        setRemoteHostResult(targetId, 'ok');
-      } else if (hostUnreachable.has(probe.stage)) {
-        setRemoteHostResult(targetId, 'failed');
+      if (probe && typeof probe === 'object' && !Array.isArray(probe)) {
+        if (probe.reachable || probe.stage === 'remote_path') {
+          setRemoteHostResult(targetId, 'ok', {
+            rttMs: typeof probe.rttMs === 'number' ? probe.rttMs : null,
+            stage: probe.stage ?? null,
+            detail: probe.detail ?? null,
+          });
+        } else if (hostUnreachable.has(probe.stage)) {
+          setRemoteHostResult(targetId, 'failed', {
+            rttMs: typeof probe.rttMs === 'number' ? probe.rttMs : null,
+            stage: probe.stage ?? null,
+            detail: probe.detail ?? null,
+          });
+        }
       }
       return probe;
+    }, (error) => {
+      const err = error as { message?: string; remote?: { reason?: string; stage?: string; message?: string } } | null;
+      setRemoteHostResult(targetId, 'failed', {
+        rttMs: null,
+        stage: err?.remote?.reason || err?.remote?.stage || 'unreachable',
+        detail: err?.remote?.message || err?.message || null,
+      });
+      throw error;
     }),
 };
 

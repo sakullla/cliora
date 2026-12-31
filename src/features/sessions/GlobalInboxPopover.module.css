@@ -224,9 +224,14 @@
 
 .row {
   display: flex;
+  flex-direction: column;
+  border-radius: var(--radius);
+}
+
+.rowMain {
+  display: flex;
   align-items: center;
   gap: var(--space-1);
-  border-radius: var(--radius);
 }
 
 .row:hover {
@@ -361,4 +366,73 @@
 .markReadBtn {
   flex: none;
   margin-right: var(--space-1);
+}
+
+.inlineArea {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  padding: 0 var(--space-2) var(--space-2) var(--space-8);
+}
+
+.inlineSummary {
+  margin: 0;
+  padding: var(--space-1_5) var(--space-2);
+  max-height: 112px;
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.inlineControls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  flex-wrap: wrap;
+}
+
+.summaryToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_75);
+  padding: var(--space-0_5) var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+
+.summaryToggle:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.inlineButtons {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.redlineNote {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+
+.inlineError {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-micro);
 }

@@ -1,0 +1,196 @@
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: min(640px, calc(100vw - var(--space-10)));
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-2_5);
+}
+
+.guardrailGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: var(--space-2);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+}
+
+.field > input,
+.textarea,
+.memberName,
+.memberRole,
+.taskTitle,
+.taskCard input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--control-h);
+  padding: var(--space-1_5) var(--space-2_5);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-control);
+}
+
+.textarea {
+  resize: vertical;
+  font-family: var(--font-sans);
+}
+
+.pathRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.pathRow > input {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-h);
+  padding: 0 var(--space-2_5);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-control);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-body);
+  color: var(--text);
+}
+
+.memberList,
+.taskList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.memberCard,
+.taskCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.memberRow,
+.taskTop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.memberName {
+  flex: 1 1 160px;
+}
+
+.memberRole {
+  flex: 1 1 140px;
+}
+
+.memberControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.leadToggle,
+.inlineCheck,
+.footerCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.taskKey {
+  flex: none;
+  padding: var(--space-0_5) var(--space-1_5);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+
+.taskTitle {
+  flex: 1 1 auto;
+}
+
+.depRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.depChip {
+  padding: var(--space-0_5) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+
+.depChip[data-active] {
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.mutedHint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.zeroResidueNote {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
+.error {
+  margin: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--fs-caption);
+}

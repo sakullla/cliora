@@ -17,6 +17,9 @@ import type { PromptContext, PromptSummary } from '../../../types/prompts';
 import type { PromptSecret, PromptSecretStatus } from '../../../types/secrets';
 import type { BusinessWorkspace } from '../../../types/workspaces';
 import { PromptPicker, type PromptPickerHandle } from '../PromptPicker';
+import { hasPromptTemplateVariables } from '../../prompts/promptTemplate';
+import { PromptTemplateDialog } from '../../prompts/PromptTemplateDialog';
+import { AcpSideQuestionOverlay } from './AcpSideQuestionOverlay';
 import { AcpContextRing } from './AcpContextRing';
 import { AcpImagePreview } from './AcpImagePreview';
 // acpQueue.ts and AcpQueue.tsx differ only in case: their extensions keep a
@@ -151,6 +154,8 @@ export type AcpComposerHandle = {
   triggerPrefix: (prefix: '/' | '@') => void;
   /** Open the compact prompt library picker dialog. */
   openPromptPicker: () => void;
+  /** Open the read-only `/btw` side-question overlay (R3). */
+  openSideQuestion?: (initialQuestion?: string | null) => void;
   /** What the input still holds, for a surface that has to show it while the input is hidden. */
   draftText: () => string;
   focus: () => void;
@@ -327,6 +332,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Where the pointer stood when a hover last took the selection. */
   const hoverPointRef = useRef<{ x: number; y: number } | null>(null);
   const promptPickerRef = useRef<PromptPickerHandle | null>(null);
+  const [sideQuestionState, setSideQuestionState] = useState<{ open: boolean; question: string | null }>({ open: false, question: null });
+  const [pendingInlineTemplate, setPendingInlineTemplate] = useState<{
+    promptId: string;
+    title: string;
+    body: string;
+    insertAt: number | undefined;
+    context: PromptContext;
+  } | null>(null);
   const ime = useImeGuard();
   const [draft, setDraft] = useState(() => readAcpDraft(snapshot.id));
   const draftRef = useRef(draft);
@@ -2261,12 +2274,21 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   }
 
   function submit(now = false) {
+    const trimmed = draftRef.current.trim();
+    // Intercept `/btw <question>` before `canSend` / `turnBusy` so read-only side questions
+    // never interrupt or queue behind a running turn and never pollute the main timeline (R3).
+    const btwMatch = live && !hidden ? /^\/btw(?:\s+([\s\S]*))?$/i.exec(trimmed) : null;
+    if (btwMatch) {
+      const question = (btwMatch[1] ?? '').trim();
+      setText('', 0);
+      setSideQuestionState({ open: true, question: question || null });
+      return;
+    }
     if (!canSend || unresolved || pickerPending) return;
     if (imagesBusyNow()) {
       setBlocked('reading');
       return;
     }
-    const trimmed = draftRef.current.trim();
     if (turnBusy) {
       const choice = now && delivery.alternative ? delivery.alternative : delivery.selected;
       delivery.request(choice, (action) => void enqueue(trimmed, true, action));
@@ -2292,6 +2314,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     quoteIntoDraft,
     triggerPrefix,
     openPromptPicker: () => { promptPickerRef.current?.open(); },
+    openSideQuestion: (initialQuestion) => {
+      setSideQuestionState({ open: true, question: initialQuestion?.trim() || null });
+    },
     draftText: () => expandedDraft(),
     focus: () => inputRef.current?.focus(),
   }));
@@ -2398,8 +2423,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           // Insert raw prompt body preserving `{{cliora-secret:<uuid>}}` verbatim (never resolve secrets).
           if (document && typeof document.body === 'string' && document.body) {
             const insertAt = draftRef.current === cleaned.text ? cleaned.caret : undefined;
-            insertPromptBody(document.body, insertAt);
-            void native.recordPromptUsage(targetContext, document.id, null, true).catch(() => {});
+            if (hasPromptTemplateVariables(document.body)) {
+              setPendingInlineTemplate({
+                promptId: document.id,
+                title: document.title,
+                body: document.body,
+                insertAt,
+                context: targetContext,
+              });
+            } else {
+              insertPromptBody(document.body, insertAt);
+              void native.recordPromptUsage(targetContext, document.id, null, true).catch(() => {});
+            }
           }
         }).catch((value) => {
           if (sessionIdRef.current !== capturedSessionId) return;
@@ -2893,6 +2928,17 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     </p>}
     {/* What the last submit did, for whoever cannot see it happen. */}
     <p className={styles.srOnly} role="status" aria-live="polite" data-acp-send-status="">{announcement}</p>
+    {live && sideQuestionState.open && (
+      <AcpSideQuestionOverlay
+        open={sideQuestionState.open}
+        sessionId={sessionId}
+        initialQuestion={sideQuestionState.question}
+        onClose={() => {
+          setSideQuestionState({ open: false, question: null });
+          inputRef.current?.focus({ preventScroll: true });
+        }}
+      />
+    )}
     {delivery.prompt}
     {live && <AcpQueue
       hidden={hidden}
@@ -3345,6 +3391,23 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                     {terminalCount > 0 ? terminalCount : t('sessions.acpContextTerminalEmpty')}
                   </span>
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-context-item="btw"
+                  title={t('sessions.btwHint')}
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    setSideQuestionState({ open: true, question: null });
+                  }}
+                >
+                  <Icon name="sparkle" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>{t('sessions.btwMenuItem')}</span>
+                  </span>
+                  <kbd className={styles.contextMenuKbd}>/btw</kbd>
+                </button>
                 {promptContext && <button
                   type="button"
                   role="menuitem"
@@ -3565,6 +3628,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         {settingError && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{settingError}</p>}
       </div>
     </div>
+    {pendingInlineTemplate && createPortal(
+      <PromptTemplateDialog
+        open
+        title={pendingInlineTemplate.title}
+        template={pendingInlineTemplate.body}
+        onCancel={() => {
+          setPendingInlineTemplate(null);
+          inputRef.current?.focus({ preventScroll: true });
+        }}
+        onConfirm={(rendered) => {
+          const item = pendingInlineTemplate;
+          setPendingInlineTemplate(null);
+          insertPromptBody(rendered, item.insertAt);
+          void native.recordPromptUsage(item.context, item.promptId, null, true).catch(() => {});
+        }}
+      />,
+      document.body,
+    )}
     {(() => {
       if (!previewImageId) return null;
       const gallery = attachments.filter(

@@ -281,6 +281,8 @@ export type AcpConversationBridge = {
   loadSubagentHistory?: (sessionId: string, childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
   openCompanionTerminal?: (sessionId: string) => void | Promise<void>;
   openLibrary?: () => void;
+  distillMessage?: (sessionId: string, kind: 'prompt' | 'memory' | 'skill', text: string) => void;
+  quickHandoffMessage?: (sessionId: string, text: string) => void;
 };
 
 type AcpConversationProps = {
@@ -1654,6 +1656,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     quoteIntoDraft: (text) => composerRef.current?.quoteIntoDraft(text),
     triggerPrefix: (prefix) => composerRef.current?.triggerPrefix(prefix),
     openPromptPicker: () => composerRef.current?.openPromptPicker(),
+    openSideQuestion: (question?: string | null) => composerRef.current?.openSideQuestion?.(question),
     draftText: () => composerRef.current?.draftText() ?? '',
     focus: () => {
       const current = snapshotRef.current;
@@ -2103,6 +2106,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           branchTitle={branchTitle}
           onRegenerateTurn={canSend && !turnBusy && canProtocolForkNow ? handleRegenerateTurn : undefined}
           onQuoteMessage={canSend ? (text) => composerRef.current?.quoteIntoDraft(text) : undefined}
+          onDistillMessage={bridge.current.distillMessage ? (kind, text) => bridge.current.distillMessage?.(sessionId, kind, text) : undefined}
+          onQuickHandoffMessage={bridge.current.quickHandoffMessage ? (text) => bridge.current.quickHandoffMessage?.(sessionId, text) : undefined}
           onRetryTurn={canSend && !turnBusy ? (target) => { void composerRef.current?.retry(target); } : undefined}
           onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
           onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}

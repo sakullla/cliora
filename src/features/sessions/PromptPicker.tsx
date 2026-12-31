@@ -16,6 +16,8 @@ import type { BusinessWorkspace } from '../../types/workspaces';
 import type { PromptContext, PromptDocument, PromptSummary } from '../../types/prompts';
 import { notifyPromptsChanged, promptContextKey, usePromptQuery } from '../prompts/usePromptQuery';
 import { scopeLabel, scopeTone } from '../prompts/promptScope';
+import { hasPromptTemplateVariables } from '../prompts/promptTemplate';
+import { PromptTemplateDialog } from '../prompts/PromptTemplateDialog';
 import styles from '../prompts/Prompts.module.css';
 
 export type PromptPickerHandle = {
@@ -68,6 +70,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
   const [includeOther, setIncludeOther] = useState(false);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<PromptDocument | null>(null);
+  const [pendingTemplate, setPendingTemplate] = useState<{ document: PromptDocument; identity: string } | null>(null);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
   const [actionAgentError, setActionAgentError] = useState<unknown>(null);
@@ -113,11 +116,22 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
     }
     finally { if (request === readSequence.current && latest.current === identity) setReading(false); }
   }
-  function insertDocument(document: PromptDocument, identity = key) {
+  function commitInsertDocument(document: PromptDocument, renderedBody: string, identity = key) {
     if (!context || identity !== latest.current) return;
     // The receiving editor owns focus after insertion; cancellation still restores the trigger.
-    setRestoreFocus(false); pickCallback.current(document); close();
+    setRestoreFocus(false);
+    pickCallback.current(renderedBody === document.body ? document : { ...document, body: renderedBody });
+    close();
     void native.recordPromptUsage(context, document.id, null, true).then(notifyPromptsChanged).catch(() => { if (latest.current === identity) setNotice(t('prompts.usageFailed')); });
+  }
+  function insertDocument(document: PromptDocument, identity = key) {
+    if (!context || identity !== latest.current) return;
+    if (hasPromptTemplateVariables(document.body)) {
+      close();
+      setPendingTemplate({ document, identity });
+      return;
+    }
+    commitInsertDocument(document, document.body, identity);
   }
   async function favorite(item: PromptSummary) {
     if (!context) return; const identity = key; setActionAgentError(null);
@@ -253,6 +267,20 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
       </div>
     </GuideDialog>;
 
+  const templateDialog = pendingTemplate ? (
+    <PromptTemplateDialog
+      open
+      title={pendingTemplate.document.title}
+      template={pendingTemplate.document.body}
+      onCancel={() => setPendingTemplate(null)}
+      onConfirm={(rendered) => {
+        const current = pendingTemplate;
+        setPendingTemplate(null);
+        commitInsertDocument(current.document, rendered, current.identity);
+      }}
+    />
+  ) : null;
+
   if (compact) {
     const label = triggerLabel ?? t('sessions.acpInsertPrompt');
     const title = !context ? t('prompts.unknownHost') : (triggerTitle ?? t('sessions.acpInsertPromptHint'));
@@ -274,6 +302,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
       </button>
       {notice && <span role="status" className={styles.pickerNoticeSr}>{notice}</span>}
       {createPortal(dialog, document.body)}
+      {templateDialog && createPortal(templateDialog, document.body)}
     </span>;
   }
 
@@ -306,5 +335,6 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
     <RemoteRevalidatingNotice active={quick.revalidating && !quick.stale} />
     {fit ? statusHost && createPortal(status, statusHost) : status}
     {dialog}
+    {templateDialog && createPortal(templateDialog, document.body)}
   </div>;
 });

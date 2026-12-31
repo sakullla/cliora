@@ -2436,3 +2436,120 @@
 .stageChangesBtn[data-has-changes='true'] > span { display: inline-flex; align-items: center; gap: var(--space-1); }
 .stageChangesBtn[data-inspector-warning='true'] .stageChangesCount { color: var(--warning); }
 
+.railAuxFooter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  padding: var(--space-2) var(--space-2_5);
+  border-top: 1px solid var(--line-subtle);
+}
+
+.railAuxFooter:empty {
+  display: none;
+}
+
+.railTeamBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.railTeamBtn:hover {
+  border-color: var(--control-line-hover);
+  background: var(--surface);
+}
+
+.railTeamCount {
+  margin-left: auto;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: var(--live-soft);
+  color: var(--success);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.lineageWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lineageChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-1_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lineageChip:hover {
+  border-color: var(--control-line-hover);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.lineageMenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  max-width: 280px;
+  padding: var(--space-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
+}
+
+.lineageMenu > button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  width: 100%;
+  padding: var(--space-1_5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lineageMenu > button:hover {
+  background: var(--row-hover);
+}
+
+.lineageMenu > button[aria-checked='true'] {
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-weight: var(--fw-medium);
+}
+
+.lineageMenu > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+

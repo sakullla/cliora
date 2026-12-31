@@ -1,6 +1,7 @@
 import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
 import { acpLivePendingCount, acpPendingAttentionKind, applyAcpEvents, type AcpConversation } from './acpSession.ts';
 import { acpRunPhase, isAskUserItem, pendingRequest, type AcpRunPhase } from './acp/acpView.ts';
+import { findOnceAllowOption, findOnceRejectOption } from './acp/acpBatchApproval.ts';
 import { migrateAcpImagesOnTimelineChange, releaseAcpImages } from './acp/acpImageCache.ts';
 import { clearAcpRenderCache } from './acp/acpRenderCache.ts';
 
@@ -128,25 +129,142 @@ export const FOLD_SLICE_MS = 8;
  *  than what arrived meanwhile. What is dropped beyond this is read again. */
 const EARLY_EVENTS = 4_096;
 
+export type AcpInboxActionKind = 'permission' | 'access' | 'question' | 'elicitation' | 'auth';
+
+export type AcpInboxRedlineReason =
+  | 'prompt_secret_redline'
+  | 'question'
+  | 'elicitation'
+  | 'auth'
+  | 'ambiguous_options';
+
 export type AcpInboxRequest = {
   kind: 'approval' | 'question' | 'login';
+  actionKind: AcpInboxActionKind;
   id?: string;
   label: string;
+  /** Compact command/path/argument summary for expandable review before inline approval. */
+  summary?: string;
+  /** Explicit one-time allow option id (only populated when safe inline approval is permitted). */
+  allowOptionId?: string | null;
+  /** Explicit one-time reject option id (only populated when safe inline rejection is permitted). */
+  rejectOptionId?: string | null;
+  /** Whether inline blind approval is strictly prohibited (must jump to full context). */
+  redline?: boolean;
+  /** Reason inline approval is disallowed. */
+  redlineReason?: AcpInboxRedlineReason;
 };
+
+const SECRET_REDLINE_RE = /cliora[-_]?secret|secret[-_]?(?:read|exec|broker|approve)|read[-_]?secret|prompt[-_]?secret|--cliora-internal-secret/i;
+
+function isPromptSecretRedline(...texts: Array<string | null | undefined>): boolean {
+  for (const text of texts) {
+    if (text && SECRET_REDLINE_RE.test(text)) return true;
+  }
+  return false;
+}
+
+function compactInboxSummary(raw: string | null | undefined, maxLen = 280): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1)}…` : trimmed;
+}
 
 /** Only IDs still attached to live cards can be deep-linked. */
 export function acpInboxRequests(snapshot?: AcpSessionSnapshot): AcpInboxRequest[] {
   if (!snapshot || snapshot.state === 'closed' || snapshot.state === 'failed') return [];
-  if (snapshot.state === 'auth_required') return [{ kind: 'login', label: '' }];
+  if (snapshot.state === 'auth_required') {
+    return [{
+      kind: 'login',
+      actionKind: 'auth',
+      label: '',
+      redline: true,
+      redlineReason: 'auth',
+    }];
+  }
   if (!snapshot.pending.length) return [];
   const pending = new Set(snapshot.pending);
   const result: AcpInboxRequest[] = [];
   for (const item of snapshot.timeline ?? []) {
     const id = pendingRequest(item);
     if (!id || !pending.delete(id)) continue;
-    const label = item.kind === 'tool' ? item.title : item.kind === 'access' ? item.path :
-      item.kind === 'elicitation' ? item.message : '';
-    result.push({ id, kind: isAskUserItem(item) ? 'question' : 'approval', label });
+    if (item.kind === 'elicitation') {
+      result.push({
+        id,
+        kind: 'question',
+        actionKind: 'elicitation',
+        label: item.message,
+        summary: compactInboxSummary(item.message),
+        redline: true,
+        redlineReason: 'elicitation',
+      });
+      continue;
+    }
+    if (item.kind === 'access') {
+      const secretRedline = isPromptSecretRedline(item.path, item.detail, item.userPath);
+      const summary = compactInboxSummary(
+        [item.accessKind.toUpperCase(), item.path, item.detail].filter(Boolean).join(' · '),
+      );
+      result.push({
+        id,
+        kind: 'approval',
+        actionKind: 'access',
+        label: item.path,
+        summary,
+        redline: secretRedline,
+        ...(secretRedline ? { redlineReason: 'prompt_secret_redline' as const } : {}),
+      });
+      continue;
+    }
+    if (item.kind === 'tool' && item.permission) {
+      if (isAskUserItem(item)) {
+        result.push({
+          id,
+          kind: 'question',
+          actionKind: 'question',
+          label: item.title,
+          summary: compactInboxSummary(item.permission.description ?? item.rawInput ?? item.title),
+          redline: true,
+          redlineReason: 'question',
+        });
+        continue;
+      }
+      const locationPaths = (item.locations ?? []).map((loc) => loc.path).join(', ');
+      const secretRedline = isPromptSecretRedline(
+        item.title,
+        item.callId,
+        item.rawInput,
+        item.permission.description,
+        item.permission.subject,
+        locationPaths,
+      );
+      const allowOpt = secretRedline ? null : findOnceAllowOption(item.permission.options);
+      const rejectOpt = secretRedline ? null : findOnceRejectOption(item.permission.options);
+      const summaryParts = [
+        item.permission.description,
+        item.permission.subject,
+        locationPaths ? `Paths: ${locationPaths}` : '',
+        item.rawInput,
+      ].filter(Boolean);
+      const summary = compactInboxSummary(summaryParts.join('\n'));
+      const ambiguous = !secretRedline && !allowOpt && !rejectOpt;
+      result.push({
+        id,
+        kind: 'approval',
+        actionKind: 'permission',
+        label: item.title,
+        summary,
+        allowOptionId: allowOpt?.optionId ?? null,
+        rejectOptionId: rejectOpt?.optionId ?? null,
+        redline: secretRedline || ambiguous,
+        ...(secretRedline
+          ? { redlineReason: 'prompt_secret_redline' as const }
+          : ambiguous
+            ? { redlineReason: 'ambiguous_options' as const }
+            : {}),
+      });
+    }
   }
   return result;
 }

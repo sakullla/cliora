@@ -72,6 +72,7 @@ export function WorkbenchShortcuts({ open, hideTrigger = false, onToggle, onClos
       // Alt+Arrow is not a workbench shortcut: inside a conversation it walks the outline, and in
       // a terminal it belongs to the CLI. Ctrl+Tab is the chord that cycles sessions everywhere.
       { keys: [['Ctrl', 'Tab']], label: t('sessions.kbCycle') },
+      { keys: [[modLabel, '1–9']], label: t('sessions.kbQuickSwitchSlot') },
       { keys: [[altLabel, 'Shift', '↑'], [altLabel, 'Shift', '↓']], label: t('sessions.kbReorder') },
       { keys: [[modLabel, 'Shift', 'I']], label: t('sessions.inboxShortcutLabel') },
       { keys: [['Ctrl', '`']], label: t('sessions.companionShortcutLabel') },

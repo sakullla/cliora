@@ -52,6 +52,8 @@ export default {
     fromBase: 'Starts from {{base}}',
     more: 'More options',
     moreHint: 'Open the full launcher with what you entered: attachments, permissions, model, worktree and comparing several CLIs',
+    compare: 'Compare',
+    compareHint: 'Open multi-CLI parallel compare with this folder and prompt',
     start: 'Start',
     startHint: 'Start (Enter); Shift+Enter for a new line',
     notInstalled: 'Not installed',

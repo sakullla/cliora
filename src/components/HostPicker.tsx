@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { MatchedText } from './MatchedText';
 import { RECENTS_SHOWN, hostAddress, hostQuery, keepHosts, noteRecentHost, togglePinnedHost, useHostOrder } from '../lib/hostList';
 import { DENSITY_METRICS, useInterfaceDensity, type InterfaceDensity } from '../lib/interfaceDensity';
-import { getRemoteHostResults, subscribeRemoteHostResults, type RemoteHostResult } from '../lib/native';
+import { getRemoteHostHealth, getRemoteHostResults, native, nativeAvailable, subscribeRemoteHostResults, type RemoteHostResult } from '../lib/native';
 import { rowWindow } from '../lib/rowWindow';
 import { Icon } from './Icon';
 import type { RemoteTarget } from '../types/remote';
@@ -67,9 +67,11 @@ export function HostPicker({ targets, value, onChange, onManage, label, anchor, 
   const { t } = useTranslation();
   const { density } = useInterfaceDensity();
   const results = useSyncExternalStore(subscribeRemoteHostResults, getRemoteHostResults);
+  const healthMap = useSyncExternalStore(subscribeRemoteHostResults, getRemoteHostHealth);
   const { pinned, recent } = useHostOrder();
   const [query, setQuery] = useState('');
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [probingIds, setProbingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [scrollTop, setScrollTop] = useState(0);
   const [box, setBox] = useState<{ top?: number; bottom?: number; left: number; width: number; list: number } | null>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -211,6 +213,20 @@ export function HostPicker({ targets, value, onChange, onManage, label, anchor, 
     reveal.current = true;
     togglePinnedHost(row.target.id);
   }
+  function probeHost(target: RemoteTarget) {
+    if (!nativeAvailable || probingIds.has(target.id)) return;
+    setProbingIds((current) => new Set([...current, target.id]));
+    void native.probeRemoteTargetHealth(target.id)
+      .catch(() => undefined)
+      .finally(() => {
+        setProbingIds((current) => {
+          if (!current.has(target.id)) return current;
+          const next = new Set(current);
+          next.delete(target.id);
+          return next;
+        });
+      });
+  }
   /** Tab and the pointer are handled elsewhere, so the focus only leaves here because the app moved it. */
   function onBlur(event: FocusEvent<HTMLDivElement>) {
     const next = event.relatedTarget;
@@ -271,17 +287,30 @@ export function HostPicker({ targets, value, onChange, onManage, label, anchor, 
           const label = target ? target.name : localName;
           const detail = target ? hostAddress(target) : localDetail;
           const state = target && status(target);
-          const stateText = state && t(`common.host.status.${state}`);
+          const health = target ? healthMap.get(target.id) : undefined;
+          const probing = !!target && probingIds.has(target.id);
+          const rttText = state === 'ok' && typeof health?.rttMs === 'number'
+            ? t('common.host.rttMs', { ms: Math.round(health.rttMs) })
+            : '';
+          const stageKey = health?.stage && ['auth_failed', 'timeout', 'unreachable'].includes(health.stage)
+            ? `common.host.stage.${health.stage}`
+            : '';
+          const stageText = state === 'failed' && stageKey ? t(stageKey) : '';
+          const stateText = state
+            ? [t(`common.host.status.${state}`), rttText || stageText].filter(Boolean).join(' · ')
+            : '';
           const isPinned = !!target && pinned.includes(target.id);
           const pinText = t(isPinned ? 'common.host.unpin' : 'common.host.pin');
+          const probeText = probing ? t('common.host.probing') : t('common.host.probe');
           return <div key={row.key} id={`${listId}-${index}`} className={styles.row} role="option" aria-selected={selected} aria-setsize={choices.length} aria-posinset={choices.indexOf(index) + 1} data-host-id={id} data-section={row.key.slice(0, row.key.indexOf(':'))} data-active={index === activeIndex || undefined}
-            title={[label, detail, stateText].filter(Boolean).join('\n')} style={{ top: offsets[index], height: rowHeight }}
+            title={[label, detail, stateText, health?.detail].filter(Boolean).join('\n')} style={{ top: offsets[index], height: rowHeight }}
             onMouseDown={(event) => event.preventDefault()} onMouseMove={() => { if (index !== activeIndex) setActiveKey(row.key); }} onClick={() => choose(index)}>
             <Icon name={target ? 'server' : 'laptop'} size={15} />
             <strong>{text(label)}</strong>
             <span className={styles.detail}>{text(detail)}</span>
             {selected && <Icon name="check" size={14} />}
-            {state && <span className={styles.state} data-state={state}>{stateText}</span>}
+            {state && <span className={styles.state} data-state={state} data-host-rtt={health?.rttMs ?? undefined}>{probing ? t('common.host.probing') : stateText}</span>}
+            {target && nativeAvailable && <button type="button" tabIndex={-1} className={styles.icon} data-host-probe={target.id} disabled={probing} aria-label={probeText} title={probeText} onClick={(event) => { event.stopPropagation(); probeHost(target); }}><Icon name="refresh" size={12} className={probing ? styles.spin : undefined} /></button>}
             {target && <button type="button" tabIndex={-1} className={styles.icon} data-pinned={isPinned || undefined} aria-label={pinText} title={`${pinText} (Alt+Enter)`} onClick={(event) => { event.stopPropagation(); togglePin(row); }}><Icon name="pin" size={13} /></button>}
           </div>;
         })}

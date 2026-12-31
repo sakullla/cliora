@@ -202,7 +202,7 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
     return list;
   }, [places, t]);
 
-  function request(submit: boolean): LauncherPrefillRequest {
+  function request(submit: boolean, compare = false): LauncherPrefillRequest {
     const worktree = branchValue.startsWith(NEW_WORKTREE);
     const base = worktree ? branchValue.slice(NEW_WORKTREE.length) : '';
     const checkout = worktree || !branchValue ? directory : branchValue;
@@ -220,16 +220,17 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
       ...(base ? { base } : {}),
       ...(text.trim() ? { initialPrompt: text } : {}),
       ...(environment ? { environment: pickedEnv } : {}),
+      ...(compare ? { compare: true } : {}),
       ...(submit ? { submit, shownMode: yolo ? 'yolo' as const : 'normal' as const } : {}),
     };
   }
-  function start(submit: boolean) {
+  function start(submit: boolean, compare = false) {
     if (disabled) return;
     // The task stays here for when the user comes back.
     if (submit && missing) { onInstall(toolId); return; }
     if (submit && chatUnavailable) return;
     started.current = true;
-    onLaunch(request(submit));
+    onLaunch(request(submit, compare));
   }
   function onKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -276,6 +277,21 @@ export function HomeComposer({ ref, tools, targets, settings, remoteTargetId, re
         context={place.kind === 'repository' ? { workspaceId: place.workspace.id, repositoryId: place.repository.id } : null}
         disabled={disabled}
       />
+      {!remote && canBranch && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className={styles.more}
+          data-home-compare=""
+          icon={<Icon name="migration" size={14} />}
+          disabled={disabled}
+          aria-label={t('home.composer.compare')}
+          title={t('home.composer.compareHint')}
+          onClick={() => start(false, true)}
+        >
+          <span>{t('home.composer.compare')}</span>
+        </Button>
+      )}
       <Button size="sm" variant="ghost" className={styles.more} icon={<Icon name="more" size={16} strokeWidth={3} />} disabled={disabled} aria-label={t('home.composer.more')} title={t('home.composer.moreHint')} onClick={() => start(false)}><span>{t('home.composer.more')}</span></Button>
       <span className={styles.end}>
         {!disabled && !chatUnavailable && yolo && !missing && <span className={styles.mode} title={t('home.composer.yoloHint')} data-composer-mode="yolo">YOLO</span>}

@@ -398,7 +398,11 @@ export default {
     all: '全部主机',
     pin: '置顶主机',
     unpin: '取消置顶',
+    probe: '检测连通与延迟',
+    probing: '检测中…',
+    rttMs: '{{ms}} ms',
     status: { untested: '未测试', ok: '连接正常', failed: '连接失败' },
+    stage: { auth_failed: '认证失败', timeout: '网络超时', unreachable: '不可达' },
   },
   shell: {
     brandLatin: 'Cliora',

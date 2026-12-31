@@ -84,6 +84,8 @@ export type SessionRailProps = {
   total: number;
   /** Optional cross-host Global Inbox trigger docked in the rail header (R3, R5). */
   inboxSlot?: ReactNode;
+  /** Optional non-intrusive auxiliary footer slot (active Agent Team pill / passive quota hint). */
+  footerSlot?: ReactNode;
   /** Lightweight status filter integrated into the rail (R5). */
   statusFilter?: RailStatusFilter;
   onStatusFilterChange?: (filter: RailStatusFilter) => void;
@@ -135,7 +137,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, compareGroups = [], onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, footerSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, compareGroups = [], onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -860,6 +862,8 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
         )}
       </div>}
     </div>
+
+    {!compact && !narrow && footerSlot}
 
     {!narrow && !docked && !drawer && <div className={styles.railFoot}>
       <IconButton size="sm" className={styles.railIconBtn} aria-label={toggleLabel} title={toggleTitle} onClick={onToggleSlim} icon={<Icon name={compact ? 'sidebarOpen' : 'sidebarClose'} size={16} />} />

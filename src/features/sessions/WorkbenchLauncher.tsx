@@ -597,8 +597,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const worktreeMissingFolder = !endpointId && showPlace && dialogPlace === 'worktree' && !prepareDirectory;
   const worktreeBaseBlocked = worktreeOptions && ((!!basePreview && !basePreview.available) || !!baseError);
   const editable = active && open && !launching && !compareLaunching && !quickBusyId;
-  const canAttach = !!onChangeInitialAttachments && editable && !comparing && !endpointId;
-  const canPickFiles = canAttach && attachmentTarget !== 'custom';
+  const canAttach = !!onChangeInitialAttachments && editable && !endpointId;
+  const canPickFiles = canAttach && (comparing || attachmentTarget !== 'custom');
   const attachments = useLauncherAttachments({
     scope: attachmentScope, items: initialAttachments, onChange: onChangeInitialAttachments,
     enabled: canAttach, draft: initialPrompt,
@@ -614,7 +614,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const composingTask = !!initialPrompt.trim() || initialAttachments.length > 0 || attachments.busy;
   const canSubmit = ready && !comparing && !attachmentBlock && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
   const canSubmitCompare = ready && comparing
-    && initialAttachments.length === 0
     && activeTargetId === 'local'
     && Boolean(prepareDirectory && basePreview?.available)
     && Boolean(initialPrompt.trim())
@@ -658,8 +657,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   }, []);
 
   function explainUnsupported() {
-    if (editable) attachments.warn(t(comparing ? 'sessions.compareAttachmentsBlocked'
-      : endpointId ? 'sessions.launcherAttachmentsEndpointBlocked'
+    if (editable) attachments.warn(t(endpointId ? 'sessions.launcherAttachmentsEndpointBlocked'
       : draftOnly ? 'sessions.launchDraftOnly' : 'sessions.launcherAttachmentsCustomBlocked'));
   }
   function receiveFiles(files: File[]) {
@@ -1423,7 +1421,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   onRefreshBase={() => onUpdateBase()}
                   prompt={initialPrompt}
                   candidates={compareCandidates}
-                  attachmentsBlocked={initialAttachments.length > 0 || attachments.busy}
+                  attachmentCount={initialAttachments.length}
+                  attachmentsBusy={attachments.busy}
                   launching={compareLaunching || launching}
                   onChangeCandidates={onChangeCompareCandidates}
                   onLaunchCompare={() => { if (canSubmitCompare) onLaunchCompare(); }}

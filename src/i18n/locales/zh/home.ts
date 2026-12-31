@@ -52,6 +52,8 @@ export default {
     fromBase: '从 {{base}} 开始',
     more: '更多设置',
     moreHint: '带着已填的内容打开完整的启动页：附件、权限、模型、工作树与多个 CLI 对比',
+    compare: '对比',
+    compareHint: '以当前目录和提示词进入多 CLI 并行对比模式',
     start: '开始',
     startHint: '开始（Enter）；Shift+Enter 换行',
     notInstalled: '未安装',

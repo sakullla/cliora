@@ -83,6 +83,8 @@
 .row > .icon { opacity: 0; }
 .row[data-active="true"] > .icon, .row > .icon[data-pinned] { opacity: 1; }
 .icon[data-pinned] { color: var(--accent); }
+.spin { animation: host-probe-spin 900ms linear infinite; }
+@keyframes host-probe-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @media (hover: none) { .row > .icon { opacity: 1; } }
 
 .manage, .manage:hover:not(:disabled) {

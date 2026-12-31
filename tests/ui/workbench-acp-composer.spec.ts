@@ -165,11 +165,12 @@ test('core controls update mode, model, auto-approve, and context usage ring ope
   await expect(page.locator('[data-acp-rate]')).toHaveCount(0);
   await expect(page.locator('[data-acp-context-notice]')).toHaveCount(0);
 
-  // Toggle auto-approve directly from core controls.
-  const autoPill = page.locator('[data-acp-auto-approve-pill]');
-  await expect(autoPill).toBeVisible();
-  await autoPill.click();
-  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.autoApproveChanges)).toContainEqual(['a1', true]);
+  // R3: 3-tier permission profile is always exposed in core controls (even in default manual mode).
+  const profilePill = page.locator('[data-acp-permission-profile-pill="manual"]');
+  await expect(profilePill).toBeVisible();
+  await profilePill.click();
+  await page.locator('[data-profile-option="auto_yolo"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.permissionProfileChanges)).toContainEqual(['a1', 'auto_yolo']);
 
   // Switch mode and model via composer settings.
   const modeControl = page.locator('[data-acp-settings] [data-setting="mode"]');

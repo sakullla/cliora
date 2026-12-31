@@ -844,7 +844,7 @@ export default function App() {
         setPaletteOpen(true);
         return;
       }
-      if (withMod(event) && !event.shiftKey && !event.altKey && (event.key === ',' || event.code === 'Comma' || event.key === '6') && !event.repeat) {
+      if (withMod(event) && !event.shiftKey && !event.altKey && (event.key === ',' || event.code === 'Comma' || (event.key === '6' && (activePage.current !== 'sessions' || onlySettingsOpen))) && !event.repeat) {
         if (anyDialogOpen && !onlySettingsOpen) return;
         event.preventDefault();
         openSettingsRef.current();
@@ -907,6 +907,8 @@ export default function App() {
         return;
       }
       if (!withMod(event)) return;
+      // R3: When the Workbench is active with sessions open, Mod+1..9 switches panes/sessions instead of top-level pages.
+      if (activePage.current === 'sessions' && !onlySettingsOpen && !document.querySelector('[data-workbench-launcher]')) return;
       const index = Number(event.key) - 1;
       if (!Number.isInteger(index) || index < 0 || index >= pages.length || (anyDialogOpen && !onlySettingsOpen)) return;
       event.preventDefault();

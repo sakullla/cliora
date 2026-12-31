@@ -242,6 +242,8 @@ export const AcpMessage = memo(function AcpMessage({
   branchTitle,
   onBranch,
   onQuote,
+  onDistill,
+  onQuickHandoff,
   onOpenPath,
   onOpenExternal,
   resolveImage,
@@ -271,6 +273,10 @@ export const AcpMessage = memo(function AcpMessage({
   onBranch?: (message: Message) => void;
   /** Quote an agent reply directly into the composer draft. */
   onQuote?: (text: string) => void;
+  /** Distill selected excerpt or message text into prompt / memory / skill draft (R9). */
+  onDistill?: (kind: 'prompt' | 'memory' | 'skill', text: string) => void;
+  /** Hand off this message/conversation to another CLI for review or follow-up (R2). */
+  onQuickHandoff?: (text: string) => void;
   /** Open a local file link or inline-code path in the reply, similar to terminal links. */
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   /** Open an external http(s) URL from the reply in the default browser. */
@@ -811,7 +817,56 @@ export const AcpMessage = memo(function AcpMessage({
     data-acp-agent-fold=""
     onClick={() => setAgentFolded(!effectiveAgentFolded)}
   >{t(effectiveAgentFolded ? 'sessions.acpMessageExpand' : 'sessions.acpMessageCollapse')}</FoldButton> : null;
-  const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
+  const showDistill = role === 'agent' && !streaming && message.text.trim().length > 0 && Boolean(onDistill);
+  const distillButtons = showDistill ? <>
+    <button
+      type="button"
+      className={styles.iconAction}
+      data-acp-distill="prompt"
+      aria-label={t('records.reader.distillPrompt')}
+      title={t('records.reader.distillPrompt')}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => onDistill?.('prompt', selectedMessageExcerpt())}
+    >
+      <Icon name="file" size={12} />
+    </button>
+    <button
+      type="button"
+      className={styles.iconAction}
+      data-acp-distill="memory"
+      aria-label={t('records.reader.distillMemory')}
+      title={t('records.reader.distillMemory')}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => onDistill?.('memory', selectedMessageExcerpt())}
+    >
+      <Icon name="archive" size={12} />
+    </button>
+    <button
+      type="button"
+      className={styles.iconAction}
+      data-acp-distill="skill"
+      aria-label={t('records.reader.distillSkill')}
+      title={t('records.reader.distillSkill')}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => onDistill?.('skill', selectedMessageExcerpt())}
+    >
+      <Icon name="package" size={12} />
+    </button>
+  </> : null;
+  const handoffButton = role === 'agent' && !streaming && message.text.trim().length > 0 && onQuickHandoff ? (
+    <button
+      type="button"
+      className={styles.iconAction}
+      data-acp-handoff-message=""
+      aria-label={t('sessions.quickHandoffAction')}
+      title={t('sessions.quickHandoffAction')}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => onQuickHandoff(selectedMessageExcerpt())}
+    >
+      <Icon name="arrowRight" size={12} />
+    </button>
+  ) : null;
+  const replyTools = (copy || quote || distillButtons || handoffButton) ? <>{quote}{distillButtons}{handoffButton}{copy}</> : null;
   const showTime = role === 'agent' && !streaming && turnMeta;
 
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;

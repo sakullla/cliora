@@ -32,8 +32,15 @@ export type CompareSummaryDrawerProps = {
   onCleanupWorktree: (worktreePath: string, confirm: boolean) => Promise<WorktreeCleanupReport>;
   onInspectDiff: (sessionId: string) => void;
   onFocusGrid: (group: CompareGroup) => void;
-  /** Clean handoff hook to adopt a candidate (and hand off to R1 Git merge/commit/PR). */
+  /** Clean handoff hook to adopt a candidate (and hand off to Twiglane review). */
   onAdoptCandidate: (handoff: CompareAdoptHandoff) => void;
+  /** Sends a broadcast follow-up message to selected compare candidates (R2). */
+  onBroadcastFollowup?: (
+    candidateIds: string[],
+    message: string,
+  ) => Promise<{ sent: number; failed: Array<{ label: string; reason: string }> }>;
+  /** Launches Twiglane review for the adopted candidate's worktree (R2 / R13). */
+  onReviewAdoptedTwiglane?: (sessionId: string) => void;
   onCandidatesCleaned: (groupId: string, candidateIds: ReadonlySet<string>) => void;
   onClose: () => void;
 };
@@ -64,6 +71,8 @@ export function CompareSummaryDrawer({
   onInspectDiff,
   onFocusGrid,
   onAdoptCandidate,
+  onBroadcastFollowup,
+  onReviewAdoptedTwiglane,
   onCandidatesCleaned,
   onClose,
 }: CompareSummaryDrawerProps) {
@@ -84,6 +93,13 @@ export function CompareSummaryDrawer({
   const checkGeneration = useRef(0);
   const [cleanupFeedback, setCleanupFeedback] = useState('');
   const [cleanupError, setCleanupError] = useState('');
+  // Broadcast follow-up state (R2).
+  const [broadcastSelectedIds, setBroadcastSelectedIds] = useState<Set<string>>(() => new Set());
+  const [broadcastText, setBroadcastText] = useState('');
+  const [broadcasting, setBroadcasting] = useState(false);
+  const [broadcastStatus, setBroadcastStatus] = useState('');
+  const [broadcastError, setBroadcastError] = useState('');
+  const cleanupSectionRef = useRef<HTMLElement>(null);
   // Candidate A vs B file diff comparison state (R3).
   const [abOpen, setAbOpen] = useState(false);
   const [abLeftId, setAbLeftId] = useState<string>('');
@@ -151,6 +167,16 @@ export function CompareSummaryDrawer({
     setCleanupFeedback('');
     setCleanupError('');
     setFailedCleanupByCandidate({});
+    setBroadcastText('');
+    setBroadcastStatus('');
+    setBroadcastError('');
+    setBroadcastSelectedIds(
+      new Set(
+        (group?.candidates ?? [])
+          .filter((item) => Boolean(item.sessionId && !item.launchError && !item.cleanedUp))
+          .map((item) => item.id),
+      ),
+    );
     setPromptExpanded(false);
     setAbOpen(false);
     setAbDiff(null);
@@ -464,6 +490,41 @@ export function CompareSummaryDrawer({
   };
 
   const promptLong = group.prompt.length > 96 || group.prompt.includes('\n');
+  const adoptedCandidate = group.adoptedCandidateId
+    ? group.candidates.find((c) => c.id === group.adoptedCandidateId) ?? null
+    : null;
+  const broadcastCandidates = group.candidates.filter((item) =>
+    Boolean(item.sessionId && !item.launchError && !item.cleanedUp),
+  );
+
+  async function handleBroadcastSubmit() {
+    if (!onBroadcastFollowup || broadcasting || !broadcastText.trim()) return;
+    const targets = broadcastCandidates
+      .filter((item) => broadcastSelectedIds.has(item.id))
+      .map((item) => item.id);
+    if (!targets.length) return;
+    setBroadcasting(true);
+    setBroadcastStatus('');
+    setBroadcastError('');
+    try {
+      const outcome = await onBroadcastFollowup(targets, broadcastText.trim());
+      if (outcome.sent > 0) {
+        setBroadcastText('');
+        setBroadcastStatus(t('sessions.compareBroadcastSent', { count: outcome.sent }));
+      }
+      if (outcome.failed.length > 0) {
+        setBroadcastError(
+          t('sessions.compareBroadcastPartialFail', {
+            items: outcome.failed.map((f) => `${f.label}: ${f.reason}`).join(' · '),
+          }),
+        );
+      }
+    } catch (err) {
+      setBroadcastError(err instanceof Error ? err.message : String(err ?? t('sessions.compareBroadcastFailed')));
+    } finally {
+      setBroadcasting(false);
+    }
+  }
 
   return (
     <dialog
@@ -603,6 +664,104 @@ export function CompareSummaryDrawer({
             })}
           </div>
 
+          {onBroadcastFollowup && broadcastCandidates.length > 0 && (
+            <section className={styles.broadcastSection} data-compare-broadcast="">
+              <div className={styles.broadcastHead}>
+                <h4>{t('sessions.compareBroadcastTitle')}</h4>
+                <div className={styles.broadcastTargets}>
+                  {broadcastCandidates.map((cand) => {
+                    const checked = broadcastSelectedIds.has(cand.id);
+                    return (
+                      <label key={cand.id} className={styles.broadcastTargetCheck}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={broadcasting}
+                          data-compare-broadcast-target={cand.id}
+                          onChange={(event) => {
+                            setBroadcastSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (event.target.checked) next.add(cand.id);
+                              else next.delete(cand.id);
+                              return next;
+                            });
+                          }}
+                        />
+                        <span>{cand.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className={styles.broadcastRow}>
+                <input
+                  type="text"
+                  className={styles.broadcastInput}
+                  data-compare-broadcast-input=""
+                  value={broadcastText}
+                  disabled={broadcasting}
+                  placeholder={t('sessions.compareBroadcastPlaceholder')}
+                  aria-label={t('sessions.compareBroadcastTitle')}
+                  onChange={(event) => setBroadcastText(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      void handleBroadcastSubmit();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  data-compare-broadcast-send=""
+                  disabled={broadcasting || !broadcastText.trim() || !broadcastCandidates.some((c) => broadcastSelectedIds.has(c.id))}
+                  onClick={() => void handleBroadcastSubmit()}
+                >
+                  <Icon name="arrowUp" size={12} />
+                  <span>{broadcasting ? t('sessions.compareBroadcasting') : t('sessions.compareBroadcastSend')}</span>
+                </button>
+              </div>
+              {broadcastStatus && <div className={styles.cleanupDone} role="status" data-compare-broadcast-status="">{broadcastStatus}</div>}
+              {broadcastError && <div className={styles.cleanupItemError} role="alert" data-compare-broadcast-error="">{broadcastError}</div>}
+            </section>
+          )}
+
+          {adoptedCandidate && (
+            <section className={styles.adoptedChain} data-compare-adopted-chain="">
+              <div className={styles.adoptedChainCopy}>
+                <strong>{t('sessions.compareAdoptedNextTitle', { label: adoptedCandidate.label })}</strong>
+                <span>{t('sessions.compareAdoptedNextHint')}</span>
+              </div>
+              <div className={styles.adoptedChainActions}>
+                {adoptedCandidate.sessionId && onReviewAdoptedTwiglane && (
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    data-compare-adopted-twiglane=""
+                    onClick={() => {
+                      onReviewAdoptedTwiglane(adoptedCandidate.sessionId!);
+                      onClose();
+                    }}
+                  >
+                    <Icon name="arrowUpRight" size={12} />
+                    <span>{t('sessions.compareAdoptedTwiglane')}</span>
+                  </button>
+                )}
+                {cleanupPlan.length > 0 && (
+                  <button
+                    type="button"
+                    className={styles.secondaryBtn}
+                    data-compare-adopted-jump-cleanup=""
+                    onClick={() => cleanupSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+                  >
+                    <Icon name="trash" size={12} />
+                    <span>{t('sessions.compareAdoptedCleanup', { count: cleanupPlan.length })}</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
           {comparableCandidates.length >= 2 && onCompareFileDiff && (
             <section className={styles.abSection} data-compare-ab-section="">
               <div className={styles.abHeader}>
@@ -716,7 +875,7 @@ export function CompareSummaryDrawer({
           )}
 
           {group.adoptedCandidateId && cleanupPlan.length > 0 && (
-            <section className={styles.cleanupSection} data-compare-cleanup-section="">
+            <section ref={cleanupSectionRef} className={styles.cleanupSection} data-compare-cleanup-section="">
               <h4>{t('sessions.compareCleanupTitle')}</h4>
               <div className={styles.panelSubtitle}>{t('sessions.compareCleanupDesc')}</div>
               {cleanupPlan.map((item) => {
