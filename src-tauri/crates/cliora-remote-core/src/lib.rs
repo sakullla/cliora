@@ -20,6 +20,7 @@ pub mod operations;
 pub mod password;
 pub mod proxy;
 pub mod read_cache;
+pub mod ssh_config;
 pub mod transaction_types;
 pub mod twiglane_config;
 pub mod twiglane_peer;
@@ -71,6 +72,8 @@ pub struct RemoteProbe {
     pub drives: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -512,5 +515,34 @@ pub fn kill_owned_process_group(child_id: u32) {
     }
     unsafe {
         kill(-group, 9);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RemoteProbe;
+
+    #[test]
+    fn remote_probe_serializes_optional_rtt_ms() {
+        let mut probe = RemoteProbe {
+            target_id: "t1".into(),
+            stage: "ready".into(),
+            reachable: true,
+            identity: Some("ops@host".into()),
+            system: Some("Linux".into()),
+            home: Some("/home/ops".into()),
+            detail: None,
+            os: Some("linux".into()),
+            path_sep: Some("/".into()),
+            drives: None,
+            agent_version: Some("1.0.0".into()),
+            rtt_ms: None,
+        };
+        let without_rtt = serde_json::to_string(&probe).unwrap();
+        assert!(!without_rtt.contains("rttMs"));
+
+        probe.rtt_ms = Some(37);
+        let with_rtt = serde_json::to_string(&probe).unwrap();
+        assert!(with_rtt.contains("\"rttMs\":37"));
     }
 }

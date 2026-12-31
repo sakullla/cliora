@@ -70,9 +70,13 @@ fn default_shortcut() -> String {
     "CmdOrCtrl+Shift+U".to_owned()
 }
 
+fn default_quota_low_threshold_pct() -> u8 {
+    20
+}
+
 /// Saved notification policy. Every field has a default so an older preferences
 /// record opens without a migration; the wire type keeps unknown fields out.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationPreferences {
     #[serde(default = "default_true")]
@@ -95,6 +99,16 @@ pub struct NotificationPreferences {
     pub shortcut_enabled: bool,
     #[serde(default = "default_shortcut")]
     pub shortcut: String,
+    #[serde(default = "default_true")]
+    pub quota_alerts_enabled: bool,
+    #[serde(default = "default_quota_low_threshold_pct")]
+    pub quota_low_threshold_pct: u8,
+    #[serde(default = "default_true")]
+    pub quota_depletion_alert: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_cost_budget_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_cost_budget_usd: Option<f64>,
 }
 
 impl Default for NotificationPreferences {
@@ -110,6 +124,11 @@ impl Default for NotificationPreferences {
             dnd_end: default_dnd_end(),
             shortcut_enabled: true,
             shortcut: default_shortcut(),
+            quota_alerts_enabled: true,
+            quota_low_threshold_pct: default_quota_low_threshold_pct(),
+            quota_depletion_alert: true,
+            daily_cost_budget_usd: None,
+            monthly_cost_budget_usd: None,
         }
     }
 }
@@ -127,6 +146,19 @@ impl NotificationPreferences {
         if self.shortcut.len() > 80 {
             return Err("全局快捷键过长".to_owned());
         }
+        if self.quota_low_threshold_pct > 100 {
+            return Err("低余量提醒阈值应在 0 到 100 之间".to_owned());
+        }
+        if let Some(budget) = self.daily_cost_budget_usd {
+            if !budget.is_finite() || budget <= 0.0 {
+                return Err("日估算预算上限必须为大于 0 的有限数值".to_owned());
+            }
+        }
+        if let Some(budget) = self.monthly_cost_budget_usd {
+            if !budget.is_finite() || budget <= 0.0 {
+                return Err("月估算预算上限必须为大于 0 的有限数值".to_owned());
+            }
+        }
         Ok(())
     }
 }
@@ -140,7 +172,7 @@ fn valid_hhmm(value: &str) -> bool {
         && minute.parse::<u32>().is_ok_and(|minute| minute < 60)
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "PreferencesWire", into = "PreferencesWire")]
 pub struct Preferences {
     pub schema_version: u32,
@@ -158,6 +190,10 @@ pub struct Preferences {
     /// Keep the system from idle sleep while an ACP turn is generating
     /// (`power`). On unless the user turns it off.
     pub keep_awake_while_generating: bool,
+    /// Whether the user has completed or dismissed first-run onboarding.
+    /// Legacy records without this field deserialize as `true` so existing
+    /// users are not interrupted; brand-new databases default to `false`.
+    pub onboarding_completed: bool,
     /// Future/absent adapters remain in the saved setting without entering
     /// the current five-tool UI or being silently dropped by another update.
     unknown_managed_tools: Vec<String>,
@@ -178,6 +214,8 @@ struct PreferencesWire {
     notifications: NotificationPreferences,
     #[serde(default = "default_true")]
     keep_awake_while_generating: bool,
+    #[serde(default = "default_true")]
+    onboarding_completed: bool,
 }
 
 impl From<PreferencesWire> for Preferences {
@@ -204,6 +242,7 @@ impl From<PreferencesWire> for Preferences {
             remote_ssh_enabled: wire.remote_ssh_enabled,
             notifications: wire.notifications,
             keep_awake_while_generating: wire.keep_awake_while_generating,
+            onboarding_completed: wire.onboarding_completed,
             unknown_managed_tools,
         }
     }
@@ -226,6 +265,7 @@ impl From<Preferences> for PreferencesWire {
             remote_ssh_enabled: preferences.remote_ssh_enabled,
             notifications: preferences.notifications,
             keep_awake_while_generating: preferences.keep_awake_while_generating,
+            onboarding_completed: preferences.onboarding_completed,
         }
     }
 }
@@ -241,6 +281,7 @@ impl Default for Preferences {
             remote_ssh_enabled: false,
             notifications: NotificationPreferences::default(),
             keep_awake_while_generating: true,
+            onboarding_completed: false,
             unknown_managed_tools: Vec::new(),
         }
     }
@@ -420,9 +461,70 @@ mod tests {
         assert!(preferences.set_registered_managed(&["missing_cli".into()], registered).is_err());
 
         let mut p = Preferences::default();
+        assert!(!p.onboarding_completed);
         p.set_managed(&[CliId::Grok, CliId::Codex, CliId::Grok]);
         assert_eq!(p.managed_tools, vec![CliId::Codex, CliId::Grok]);
         p.set_managed(&[]);
         assert!(p.managed_tools.is_empty());
+    }
+
+    #[test]
+    fn quota_alert_preferences_and_onboarding_completed_backward_compatibility() {
+        // Legacy JSON missing all new notification fields and onboarding_completed.
+        let legacy: Preferences = serde_json::from_str(
+            r#"{"schema_version":1,"managed_tools":["codex"],"theme":"light","notifications":{"enabled":true,"needsYou":false}}"#,
+        )
+        .unwrap();
+        assert!(legacy.onboarding_completed, "legacy records default onboarding_completed to true");
+        assert!(legacy.notifications.quota_alerts_enabled);
+        assert_eq!(legacy.notifications.quota_low_threshold_pct, 20);
+        assert!(legacy.notifications.quota_depletion_alert);
+        assert_eq!(legacy.notifications.daily_cost_budget_usd, None);
+        assert_eq!(legacy.notifications.monthly_cost_budget_usd, None);
+        assert!(!legacy.notifications.needs_you);
+
+        // Fresh Preferences defaults onboarding_completed to false and round-trips it.
+        let mut fresh = Preferences::default();
+        assert!(!fresh.onboarding_completed);
+        fresh.notifications.quota_alerts_enabled = false;
+        fresh.notifications.quota_low_threshold_pct = 15;
+        fresh.notifications.quota_depletion_alert = false;
+        fresh.notifications.daily_cost_budget_usd = Some(12.5);
+        fresh.notifications.monthly_cost_budget_usd = Some(200.0);
+        assert!(fresh.notifications.validate().is_ok());
+
+        let json = serde_json::to_string(&fresh).unwrap();
+        assert!(json.contains("\"quotaAlertsEnabled\":false"));
+        assert!(json.contains("\"quotaLowThresholdPct\":15"));
+        assert!(json.contains("\"quotaDepletionAlert\":false"));
+        assert!(json.contains("\"dailyCostBudgetUsd\":12.5"));
+        assert!(json.contains("\"monthlyCostBudgetUsd\":200.0"));
+        assert!(json.contains("\"onboarding_completed\":false"));
+
+        let decoded: Preferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, fresh);
+
+        // Validation rejects out-of-range thresholds and non-positive/non-finite budgets.
+        let mut bad = NotificationPreferences {
+            quota_low_threshold_pct: 101,
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
+        bad.quota_low_threshold_pct = 100;
+        assert!(bad.validate().is_ok());
+
+        for invalid_budget in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let p = NotificationPreferences {
+                daily_cost_budget_usd: Some(invalid_budget),
+                ..Default::default()
+            };
+            assert!(p.validate().is_err(), "expected invalid daily budget {invalid_budget}");
+
+            let p = NotificationPreferences {
+                monthly_cost_budget_usd: Some(invalid_budget),
+                ..Default::default()
+            };
+            assert!(p.validate().is_err(), "expected invalid monthly budget {invalid_budget}");
+        }
     }
 }

@@ -3570,6 +3570,7 @@ fn probe_target_inner(
         path_sep: (!probed.path_sep.is_empty()).then_some(probed.path_sep),
         drives: Some(probed.drives),
         agent_version: (!probed.agent_version.is_empty()).then_some(probed.agent_version),
+        rtt_ms: None,
     })
 }
 

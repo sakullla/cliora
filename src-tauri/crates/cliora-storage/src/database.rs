@@ -28,7 +28,7 @@ pub const WRITE_SLICE: Duration = Duration::from_millis(50);
 /// Background work goes on after this long even when requests keep arriving.
 const YIELD_LIMIT: Duration = Duration::from_millis(250);
 
-pub const LATEST_VERSION: u32 = 46;
+pub const LATEST_VERSION: u32 = 47;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -1110,6 +1110,222 @@ impl Database {
             tx.execute_batch("PRAGMA user_version = 46;")?;
             tx.commit()?;
         }
+        if version < 47 {
+            // Strictly local-only v47 evolution: Agent Team state machine tables,
+            // workbench compare/session metadata, FTS5 full-text index for local
+            // history sessions, and additive upstream tracking columns on
+            // skill_packages. No sync_outbox triggers are attached to any new table.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS agent_teams (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   goal TEXT NOT NULL DEFAULT '',
+                   status TEXT NOT NULL DEFAULT 'active'
+                     CHECK(status IN ('active', 'paused', 'waiting_human', 'completed', 'failed', 'disbanded')),
+                   project_id TEXT,
+                   workspace_dir TEXT NOT NULL DEFAULT '',
+                   max_concurrency INTEGER NOT NULL DEFAULT 4 CHECK(max_concurrency >= 1),
+                   max_auto_rounds INTEGER NOT NULL DEFAULT 6 CHECK(max_auto_rounds >= 1),
+                   max_gate_retries INTEGER NOT NULL DEFAULT 2 CHECK(max_gate_retries >= 0),
+                   cost_budget_usd REAL CHECK(cost_budget_usd IS NULL OR cost_budget_usd >= 0),
+                   auto_wake_count INTEGER NOT NULL DEFAULT 0,
+                   mailbox_count INTEGER NOT NULL DEFAULT 0,
+                   retry_count INTEGER NOT NULL DEFAULT 0,
+                   estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                   pause_reason TEXT,
+                   config_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(config_json)),
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_teams_status_updated
+                   ON agent_teams(status, updated_at DESC);
+
+                 CREATE TABLE IF NOT EXISTS agent_team_members (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   team_id TEXT NOT NULL REFERENCES agent_teams(id) ON DELETE CASCADE,
+                   name TEXT NOT NULL,
+                   role TEXT NOT NULL DEFAULT 'worker',
+                   role_prompt TEXT NOT NULL DEFAULT '',
+                   is_lead INTEGER NOT NULL DEFAULT 0,
+                   tool_id TEXT NOT NULL,
+                   launch_mode TEXT NOT NULL DEFAULT 'acp'
+                     CHECK(launch_mode IN ('acp', 'terminal')),
+                   model TEXT,
+                   permission_profile TEXT NOT NULL DEFAULT 'manual',
+                   session_id TEXT,
+                   worktree_path TEXT,
+                   shared_directory INTEGER NOT NULL DEFAULT 0,
+                   status TEXT NOT NULL DEFAULT 'idle'
+                     CHECK(status IN ('idle', 'busy', 'waiting_approval', 'paused', 'stopped', 'failed')),
+                   transport_mode TEXT NOT NULL DEFAULT 'mcp'
+                     CHECK(transport_mode IN ('mcp', 'cli_fallback')),
+                   auto_wake_count INTEGER NOT NULL DEFAULT 0,
+                   tokens_used INTEGER NOT NULL DEFAULT 0,
+                   estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                   last_active_at INTEGER,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_members_team
+                   ON agent_team_members(team_id, is_lead DESC, created_at ASC);
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_members_session
+                   ON agent_team_members(session_id) WHERE session_id IS NOT NULL;
+
+                 CREATE TABLE IF NOT EXISTS agent_team_tasks (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   team_id TEXT NOT NULL REFERENCES agent_teams(id) ON DELETE CASCADE,
+                   title TEXT NOT NULL,
+                   goal TEXT NOT NULL DEFAULT '',
+                   status TEXT NOT NULL DEFAULT 'pending'
+                     CHECK(status IN (
+                       'pending', 'blocked', 'ready', 'in_progress', 'verifying',
+                       'waiting_human', 'paused', 'completed', 'failed', 'cancelled'
+                     )),
+                   priority INTEGER NOT NULL DEFAULT 0,
+                   assigned_member_id TEXT REFERENCES agent_team_members(id) ON DELETE SET NULL,
+                   claimed_by_member_id TEXT REFERENCES agent_team_members(id) ON DELETE SET NULL,
+                   owned_paths_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(owned_paths_json)),
+                   acceptance_criteria_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(acceptance_criteria_json)),
+                   verification_gate_json TEXT CHECK(verification_gate_json IS NULL OR json_valid(verification_gate_json)),
+                   upstream_summary TEXT NOT NULL DEFAULT '',
+                   result_summary TEXT NOT NULL DEFAULT '',
+                   last_gate_diagnostic TEXT,
+                   status_reason TEXT,
+                   auto_rounds INTEGER NOT NULL DEFAULT 0,
+                   gate_retries INTEGER NOT NULL DEFAULT 0,
+                   max_retries INTEGER NOT NULL DEFAULT 2,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL,
+                   started_at INTEGER,
+                   completed_at INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_tasks_team_status
+                   ON agent_team_tasks(team_id, status, priority DESC, created_at ASC);
+
+                 CREATE TABLE IF NOT EXISTS agent_team_task_deps (
+                   team_id TEXT NOT NULL REFERENCES agent_teams(id) ON DELETE CASCADE,
+                   task_id TEXT NOT NULL REFERENCES agent_team_tasks(id) ON DELETE CASCADE,
+                   depends_on_task_id TEXT NOT NULL REFERENCES agent_team_tasks(id) ON DELETE CASCADE,
+                   PRIMARY KEY(task_id, depends_on_task_id),
+                   CHECK(task_id <> depends_on_task_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_task_deps_upstream
+                   ON agent_team_task_deps(depends_on_task_id);
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_task_deps_team
+                   ON agent_team_task_deps(team_id);
+
+                 CREATE TABLE IF NOT EXISTS agent_team_mailbox (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   team_id TEXT NOT NULL REFERENCES agent_teams(id) ON DELETE CASCADE,
+                   from_member_id TEXT REFERENCES agent_team_members(id) ON DELETE SET NULL,
+                   to_member_id TEXT REFERENCES agent_team_members(id) ON DELETE SET NULL,
+                   task_id TEXT REFERENCES agent_team_tasks(id) ON DELETE SET NULL,
+                   kind TEXT NOT NULL DEFAULT 'direct'
+                     CHECK(kind IN ('direct', 'broadcast', 'system', 'gate_feedback', 'handoff')),
+                   subject TEXT NOT NULL DEFAULT '',
+                   body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) <= 8192),
+                   delivery_state TEXT NOT NULL DEFAULT 'pending'
+                     CHECK(delivery_state IN ('pending', 'delivered', 'deferred', 'read')),
+                   read_at INTEGER,
+                   created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_mailbox_team_time
+                   ON agent_team_mailbox(team_id, created_at ASC, id ASC);
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_mailbox_recipient
+                   ON agent_team_mailbox(team_id, to_member_id, delivery_state, created_at ASC);
+
+                 CREATE TABLE IF NOT EXISTS agent_team_leases (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   team_id TEXT NOT NULL REFERENCES agent_teams(id) ON DELETE CASCADE,
+                   task_id TEXT NOT NULL REFERENCES agent_team_tasks(id) ON DELETE CASCADE,
+                   member_id TEXT NOT NULL REFERENCES agent_team_members(id) ON DELETE CASCADE,
+                   worktree_root TEXT NOT NULL,
+                   path_pattern TEXT NOT NULL,
+                   access_mode TEXT NOT NULL DEFAULT 'write'
+                     CHECK(access_mode IN ('read', 'write')),
+                   active INTEGER NOT NULL DEFAULT 1,
+                   acquired_at INTEGER NOT NULL,
+                   released_at INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_leases_active
+                   ON agent_team_leases(team_id, worktree_root, active);
+                 CREATE INDEX IF NOT EXISTS idx_agent_team_leases_task
+                   ON agent_team_leases(task_id, active);
+
+                 CREATE TABLE IF NOT EXISTS workbench_compare_groups (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   title TEXT NOT NULL DEFAULT '',
+                   repository_root TEXT NOT NULL DEFAULT '',
+                   adopted_candidate_id TEXT,
+                   data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_workbench_compare_groups_updated
+                   ON workbench_compare_groups(updated_at DESC, created_at DESC, id);
+
+                 CREATE TABLE IF NOT EXISTS workbench_session_meta (
+                   session_id TEXT PRIMARY KEY NOT NULL,
+                   starred INTEGER NOT NULL DEFAULT 0,
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   sort_order INTEGER,
+                   archived INTEGER NOT NULL DEFAULT 0,
+                   custom_name TEXT,
+                   parent_session_id TEXT,
+                   fork_anchor_id TEXT,
+                   handoff_source_id TEXT,
+                   meta_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(meta_json)),
+                   updated_at INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_workbench_session_meta_parent
+                   ON workbench_session_meta(parent_session_id) WHERE parent_session_id IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS idx_workbench_session_meta_handoff
+                   ON workbench_session_meta(handoff_source_id) WHERE handoff_source_id IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS idx_workbench_session_meta_org
+                   ON workbench_session_meta(archived, pinned DESC, sort_order ASC, updated_at DESC);
+
+                 CREATE VIRTUAL TABLE IF NOT EXISTS history_sessions_fts USING fts5(
+                   session_id UNINDEXED,
+                   title,
+                   body,
+                   tools,
+                   file_paths,
+                   tokenize = 'unicode61'
+                 );",
+            )?;
+            let existing_skill_cols = {
+                let mut statement = tx.prepare("PRAGMA table_info(skill_packages)")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<Result<std::collections::HashSet<_>, _>>()?
+            };
+            for (name, definition) in [
+                ("source_kind", "TEXT NOT NULL DEFAULT 'local'"),
+                ("upstream_repo", "TEXT"),
+                ("upstream_ref", "TEXT"),
+                ("upstream_subpath", "TEXT"),
+                ("upstream_etag", "TEXT"),
+                ("last_checked_at", "INTEGER"),
+            ] {
+                if !existing_skill_cols.contains(name) {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE skill_packages ADD COLUMN {name} {definition};"
+                    ))?;
+                }
+            }
+            // Existing databases upgrading from v1..v46 without a saved preferences row
+            // should still treat onboarding as completed so existing users are not
+            // interrupted. Because key != 'preferences', this never queues sync_outbox.
+            if version > 0 {
+                tx.execute(
+                    "INSERT OR IGNORE INTO app_settings (key, value)
+                     VALUES ('onboarding_upgraded_from_legacy', '1')",
+                    [],
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 47;")?;
+            tx.commit()?;
+        }
         let now = timestamp_secs();
         prune_secret_audit(&connection, now)?;
         prune_mobile_remote_audit(&connection, i64::try_from(now).unwrap_or(0))?;
@@ -1198,7 +1414,20 @@ impl Database {
                 }
                 Ok(preferences)
             }
-            None => Ok(Preferences::default()),
+            None => {
+                let mut preferences = Preferences::default();
+                let upgraded_legacy: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM app_settings WHERE key = 'onboarding_upgraded_from_legacy')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+                if upgraded_legacy {
+                    preferences.onboarding_completed = true;
+                }
+                Ok(preferences)
+            }
         }
     }
 
@@ -1240,7 +1469,9 @@ fn test_template() -> &'static TestTemplate {
                 let mut stmt = conn
                     .prepare(
                         "SELECT sql FROM sqlite_master
-                         WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                         WHERE sql IS NOT NULL
+                           AND name NOT LIKE 'sqlite_%'
+                           AND name NOT LIKE 'history_sessions_fts_%'
                          ORDER BY CASE type
                            WHEN 'table' THEN 0
                            WHEN 'index' THEN 1
@@ -1338,6 +1569,42 @@ pub fn prune_mobile_remote_audit(conn: &Connection, now: i64) -> rusqlite::Resul
 }
 
 pub fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version < 47 {
+        for table in [
+            "history_sessions_fts",
+            "workbench_session_meta",
+            "workbench_compare_groups",
+            "agent_team_leases",
+            "agent_team_mailbox",
+            "agent_team_task_deps",
+            "agent_team_tasks",
+            "agent_team_members",
+            "agent_teams",
+        ] {
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+        }
+        let skill_cols = {
+            let mut stmt = conn.prepare("PRAGMA table_info(skill_packages)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<Result<std::collections::HashSet<_>, _>>()?
+        };
+        for col in [
+            "last_checked_at",
+            "upstream_etag",
+            "upstream_subpath",
+            "upstream_ref",
+            "upstream_repo",
+            "source_kind",
+        ] {
+            if skill_cols.contains(col) {
+                conn.execute_batch(&format!("ALTER TABLE skill_packages DROP COLUMN {col};"))?;
+            }
+        }
+        conn.execute(
+            "DELETE FROM app_settings WHERE key = 'onboarding_upgraded_from_legacy'",
+            [],
+        )?;
+    }
     if target_version == 45 {
         let has_column: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('env_groups') WHERE name = 'auto_attach')",
@@ -2030,5 +2297,176 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn v46_database_migrates_to_v47_with_local_only_tables_fts5_skill_columns_and_onboarding_compat() {
+        let directory = tempfile::tempdir().unwrap();
+        let fresh_path = directory.path().join("fresh-v47.db");
+        let fresh_db = Database::open(&fresh_path).unwrap();
+        assert!(
+            !fresh_db.preferences().unwrap().onboarding_completed,
+            "brand-new database must default onboarding_completed to false"
+        );
+
+        let path = directory.path().join("cliora-v46.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                super::remove_later_fixture_tables(conn, 46)
+                    .map_err(|error| error.to_string())?;
+                conn.execute(
+                    "INSERT INTO skill_packages (id, name, description, source, digest, files_json, updated_at, in_library)
+                     VALUES ('skill-v46', 'legacy-skill', 'Legacy skill', '/tmp/legacy', 'sha256:abc', '[]', 100, 1)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                // Clear sync_outbox triggered by the fixture insert above so we can verify
+                // v46 -> v47 migration itself queues nothing.
+                conn.execute("DELETE FROM sync_outbox", [])
+                    .map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 46;")
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        assert!(
+            db.preferences().unwrap().onboarding_completed,
+            "upgraded v46 database without saved preferences must default onboarding_completed to true"
+        );
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+
+            // Migration must not queue any sync_outbox rows.
+            let queued: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(queued, 0, "v46 -> v47 migration must not trigger sync_outbox");
+
+            // Existing skill_packages row survives with default source_kind and NULL upstream columns.
+            type SkillUpstreamRow = (
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<i64>,
+            );
+            let (source_kind, upstream_repo, upstream_ref, upstream_subpath, upstream_etag, last_checked_at): SkillUpstreamRow = conn
+                .query_row(
+                    "SELECT source_kind, upstream_repo, upstream_ref, upstream_subpath, upstream_etag, last_checked_at
+                     FROM skill_packages WHERE id = 'skill-v46'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(source_kind, "local");
+            assert_eq!(upstream_repo, None);
+            assert_eq!(upstream_ref, None);
+            assert_eq!(upstream_subpath, None);
+            assert_eq!(upstream_etag, None);
+            assert_eq!(last_checked_at, None);
+
+            // All 9 new tables exist and have zero sync_outbox triggers (strictly local-only).
+            for table in [
+                "agent_teams",
+                "agent_team_members",
+                "agent_team_tasks",
+                "agent_team_task_deps",
+                "agent_team_mailbox",
+                "agent_team_leases",
+                "workbench_compare_groups",
+                "workbench_session_meta",
+                "history_sessions_fts",
+            ] {
+                let count: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(count, 0);
+
+                let triggers: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1",
+                        params![table],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(triggers, 0, "table {table} must remain local-only without sync triggers");
+            }
+
+            // FTS5 unicode61 virtual table supports MATCH, bm25, and snippet.
+            conn.execute(
+                "INSERT INTO history_sessions_fts (session_id, title, body, tools, file_paths)
+                 VALUES ('hist-1', 'Fix Auth Token', 'Updated refresh logic for oauth', 'bash edit', 'src/auth/token.rs')",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            let (matched_id, snippet, score): (String, String, f64) = conn
+                .query_row(
+                    "SELECT session_id, snippet(history_sessions_fts, 2, '[', ']', '...', 8), bm25(history_sessions_fts)
+                     FROM history_sessions_fts WHERE history_sessions_fts MATCH 'oauth'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(matched_id, "hist-1");
+            assert!(snippet.contains("[oauth]"), "unexpected snippet: {snippet}");
+            assert!(score.is_finite());
+
+            // Mailbox body size guard rejects payloads > 8 KiB.
+            conn.execute(
+                "INSERT INTO agent_teams (id, name, created_at, updated_at) VALUES ('t1', 'Team 1', 1, 1)",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            let oversized = "x".repeat(8193);
+            assert!(
+                conn.execute(
+                    "INSERT INTO agent_team_mailbox (id, team_id, body, created_at) VALUES ('m1', 't1', ?1, 1)",
+                    params![oversized],
+                )
+                .is_err(),
+                "mailbox body > 8 KiB must be rejected"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        // Reopening an already-migrated v47 database is a no-op.
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+
+        // Version downgrade protection: opening a newer DB fails closed without rewriting it.
+        let future_version = LATEST_VERSION + 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&format!("PRAGMA user_version = {future_version};"))
+                .unwrap();
+        }
+        let snapshot_bytes = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Database::open(&path),
+            Err(OpenError::UnsupportedVersion(v)) if v == future_version
+        ));
+        assert!(matches!(
+            Database::open_read_only(&path),
+            Err(OpenError::UnsupportedVersion(v)) if v == future_version
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot_bytes);
     }
 }
