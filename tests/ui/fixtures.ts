@@ -1041,6 +1041,22 @@ export async function installDesktopFeatureStubs(
         }
 
         // ---- Quota Alerts ----
+        case 'save_skill_draft': {
+          const name = String(args.name ?? 'draft-skill').trim() || 'draft-skill';
+          const pkg: SkillPackage = {
+            id: nextId('skill'),
+            name,
+            description: String(args.content ?? '').slice(0, 80),
+            compatibility: null,
+            source: `draft:${name}`,
+            digest: `sha256:${nextId('digest')}`,
+            fileCount: 1,
+            updatedAt: Math.floor(Date.now() / 1000),
+            inLibrary: true,
+            sourceKind: 'draft',
+          };
+          return { handled: true, value: pkg };
+        }
         case 'list_quota_alerts':
           return { handled: true, value: structuredClone(init.quotaAlerts) };
 

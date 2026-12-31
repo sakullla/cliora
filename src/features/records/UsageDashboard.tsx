@@ -2,7 +2,8 @@ import { NativeUsageSummary } from './NativeUsageSummary';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { native, nativeAvailable } from '../../lib/native';
+import { save } from '@tauri-apps/plugin-dialog';
+import { acp, native, nativeAvailable } from '../../lib/native';
 import type { AdapterDescriptor } from '../../types/native';
 import type { Project } from '../../types/launch';
 import type { HistoryFilter, HistoryPrice, UsageBucket, UsageGroup, UsageReport, UsageTotals } from '../../types/history';
@@ -15,6 +16,7 @@ import {
   nativeUnitLabel, knownTokens, formatTotalTokens, usageSummary, usageDetail, DAY_MS, clockTime, exactMoney, formatMoney,
   formatPercent, formatTokens, periodValue, ratio, shortDate, tokenParts, type TokenPart, type UsageMetric,
 } from './usageFormat';
+import { buildUsageCsvExport, buildUsageJsonExport, suggestedUsageExportFilename } from './usageExport';
 import { UsageTrend } from './UsageTrend';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { Button, FilterChip, Segmented, StatePanel } from '../../components/ui';
@@ -203,6 +205,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   const [retry, setRetry] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [priceTarget, setPriceTarget] = useState<PriceTarget | null>(null);
+  const [exporting, setExporting] = useState<'' | 'csv' | 'json'>('');
   const request = useRef(0);
   const loaded = useRef(false);
   // Filter key and value of the last report that was read successfully.
@@ -342,6 +345,61 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   const filterNote = search.trim() || favoriteOnly ? t('records.usage.filtered', { parts: [search.trim() ? t('records.usage.filterSearch', { query: search.trim() }) : '', favoriteOnly ? t('records.page.favoriteOnly') : ''].filter(Boolean).join(' · ') }) : '';
   const headMeta = [scopeLabel, filterNote].filter(Boolean).join(' · ') || t('records.usage.overviewSubtitle');
 
+  async function exportUsageReport(format: 'csv' | 'json') {
+    if (!report || exporting) return;
+    setExporting(format);
+    try {
+      const locale = i18n.language === 'en' ? 'en' : 'zh';
+      const toolNames = Object.fromEntries(tools.map((item) => [item.id, item.name]));
+      const projectNames = Object.fromEntries(projects.map((item) => [item.id, item.name]));
+      const context = {
+        locale: locale as 'zh' | 'en',
+        filters: {
+          range,
+          rangeLabel: scopeLabel || range,
+          toolId: toolId || null,
+          model: model || null,
+          projectId: projectId || null,
+          search: search.trim() || null,
+          favoriteOnly,
+        },
+        toolNames,
+        projectNames,
+      };
+      const content = format === 'csv'
+        ? buildUsageCsvExport(report, context)
+        : buildUsageJsonExport(report, context);
+      const defaultPath = suggestedUsageExportFilename(format, now);
+      if (nativeAvailable) {
+        const destination = await save({
+          title: t(format === 'csv' ? 'records.usage.exportCsvTitle' : 'records.usage.exportJsonTitle'),
+          defaultPath,
+          filters: [{ name: format === 'csv' ? 'CSV' : 'JSON', extensions: [format] }],
+        });
+        if (!destination) return;
+        notify.clear();
+        await acp.exportMarkdown(destination, content);
+        notify.status(t('records.usage.exported', { path: destination }), true);
+      } else {
+        const blob = new Blob([content], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        try {
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = defaultPath;
+          link.click();
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        notify.status(t('records.usage.exported', { path: defaultPath }), true);
+      }
+    } catch (value) {
+      notify.alert(value);
+    } finally {
+      setExporting('');
+    }
+  }
+
   return <div className={styles.dashboard} data-loading={loading || undefined} aria-busy={loading || undefined}>
     <h2 className="sr-only">{t('records.usage.title')}</h2>
     {actions && createPortal(<>
@@ -351,6 +409,20 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
             ? <><span className={styles.fullTime}>{updatedAt}</span><time className={styles.shortTime} aria-label={updatedAt ?? undefined}>{clockTime(scanned)}</time></>
             : t('records.usage.notScanned')}
         </span>
+        <Button variant="ghost" size="sm" className={styles.headerAction}
+          data-usage-export="csv"
+          disabled={!report || loading || !!exporting}
+          aria-label={t('records.usage.exportCsv')} title={t('records.usage.exportCsvTitle')}
+          icon={<Icon name="download" size={14} />} onClick={() => void exportUsageReport('csv')}>
+          <span>{t('records.usage.exportCsv')}</span>
+        </Button>
+        <Button variant="ghost" size="sm" className={styles.headerAction}
+          data-usage-export="json"
+          disabled={!report || loading || !!exporting}
+          aria-label={t('records.usage.exportJson')} title={t('records.usage.exportJsonTitle')}
+          icon={<Icon name="file" size={14} />} onClick={() => void exportUsageReport('json')}>
+          <span>{t('records.usage.exportJson')}</span>
+        </Button>
         {onOpenConnections && <Button variant="ghost" size="sm" className={styles.headerAction}
           aria-label={t('records.usage.liveQuotas')} title={t('records.usage.liveQuotas')}
           icon={<Icon name="connections" size={14} />} onClick={() => onOpenConnections(toolId || undefined)}>

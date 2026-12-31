@@ -451,6 +451,7 @@ pub fn run() {
             commands::list_skill_packages,
             commands::preview_skill_local,
             commands::import_skill_local,
+            commands::save_skill_draft,
             commands::preview_skill_https_zip,
             commands::import_skill_https_zip,
             commands::list_skill_zip_entries,

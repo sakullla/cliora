@@ -26,6 +26,8 @@ import type { BodySelection } from './PromptSecrets';
 import { MatchedText } from '../../components/MatchedText';
 import { maskPlainSecrets } from './plainSecrets';
 import { PromptDetailText } from './PromptDetailText';
+import { PromptTemplateDialog } from './PromptTemplateDialog';
+import { hasPromptTemplateVariables, parsePromptTemplateVariables } from './promptTemplate';
 import { PromptTagInput, mergeTags } from './PromptTagInput';
 import { reveal } from '../../lib/reveal';
 import { parseScope, scopeLabel, scopeOptions, scopeValue } from './promptScope';
@@ -73,6 +75,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [templateLaunch, setTemplateLaunch] = useState<LibraryItem | null>(null);
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignScope, setAssignScope] = useState('global');
   const [assignTags, setAssignTags] = useState('');
@@ -258,7 +261,11 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       const value = await native.getPrompt(context, item.id, item.version);
       if (!mounted.current || latest.current !== identity || documentRead.current !== request) return;
       if (action === 'copy') { const copied = await writeClipboard(value.body); if (latest.current === identity) { if (!copied) { announce(''); setError(t('library.page.copyFailed')); return; } setCopiedId(item.id); announce(t('library.page.copied')); } }
-      else onLaunch({ id: value.id, kind: 'prompt', title: value.title, body: value.body, category: value.tags.join(','), projectId: value.legacyProjectId, version: value.version, updatedAt: value.updatedAt });
+      else {
+        const launchItem: LibraryItem = { id: value.id, kind: 'prompt', title: value.title, body: value.body, category: value.tags.join(','), projectId: value.legacyProjectId, version: value.version, updatedAt: value.updatedAt };
+        if (hasPromptTemplateVariables(value.body)) setTemplateLaunch(launchItem);
+        else onLaunch(launchItem);
+      }
     } catch (value) { if (mounted.current && latest.current === identity && documentRead.current === request) showError(value); }
   }
   async function remove(item: PromptSummary) {
@@ -462,9 +469,17 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
         <div ref={editor.body} className={styles.field} data-body-editor="">
           <div className={styles.labelRow}>
             {editor.titleButton || t('prompts.body')}
-            <span className={styles.hint}>{t('prompts.chars', { count: draft.body.length })}</span>
+            <span className={styles.hint}>
+              {(() => {
+                const count = parsePromptTemplateVariables(draft.body).length;
+                return count > 0
+                  ? `${t('prompts.template.varCount', { count })} · ${t('prompts.chars', { count: draft.body.length })}`
+                  : t('prompts.chars', { count: draft.body.length });
+              })()}
+            </span>
             {editor.button}
           </div>
+          <span className={styles.hint}>{t('prompts.template.syntaxHint')}</span>
           <PromptCodeEditor
             format="markdown"
             textareaRef={bindBody}
@@ -483,6 +498,19 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       </div>}
     </GuideDialog>
     {importOpen && <PromptImportDialog context={context} workspaces={workspaces} initialScope={scopeFilter === '*' ? { kind: 'global' } : parseScope(scopeFilter)} onClose={() => setImportOpen(false)} onDone={query.reload} />}
+    <PromptTemplateDialog
+      open={!!templateLaunch}
+      title={templateLaunch?.title}
+      template={templateLaunch?.body ?? ''}
+      confirmLabel={t('prompts.template.confirmLaunch')}
+      onCancel={() => setTemplateLaunch(null)}
+      onConfirm={(rendered) => {
+        if (!templateLaunch) return;
+        const item = { ...templateLaunch, body: rendered };
+        setTemplateLaunch(null);
+        onLaunch(item);
+      }}
+    />
     <GuideDialog open={assignOpen} title={t('prompts.batchAssign')} hint={t('prompts.batchAssignHint')} closeDisabled={busy} onClose={() => { setAssignOpen(false); setError(''); setActionAgentError(null); }}>
       <div className={styles.form}>
         {actionAgentError

@@ -11,9 +11,10 @@ import type { AdapterDescriptor } from '../../types/native';
 import type { Project } from '../../types/launch';
 import { useSessionEnvMenu } from '../../components/SessionEnvPicker';
 import { extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
-import type { HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, RemoteHistorySnapshot, ScanStatus } from '../../types/history';
+import type { BatchExportResult, FtsBackfillProgress, HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, RemoteHistorySnapshot, ScanStatus } from '../../types/history';
 import { displayPath } from '../../lib/paths';
 import { FilterSelect } from '../../components/FilterSelect';
+import { GuideDialog } from '../../components/GuideDialog';
 import { SearchField } from '../../components/SearchField';
 import { MatchedText } from '../../components/MatchedText';
 import { findVisit, matchSource, searchLabel, type RecordVisit } from './searchResult';
@@ -38,7 +39,7 @@ import { ReadingContexts, capturePosition, readingKey, restorePosition, type Rea
 import { SessionFacts, type SessionFact } from './SessionFacts';
 import { SessionOutline, outlineOf } from './SessionOutline';
 import { planIssue, recordIssue, type ResumeIssue } from './resumeIssue';
-import { Button, FilterChip, IconButton, InlineMeta, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
+import { Button, FilterChip, IconButton, InlineMeta, Segmented, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
 import i18n from '../../i18n';
 import styles from './RecordsPage.module.css';
 import sideStyles from './SessionSide.module.css';
@@ -109,7 +110,7 @@ function rangeDates(key: RangeKey, customFrom: string, customTo: string, today =
 }
 const dayLabel = (iso: string) => { const [year, month, day] = iso.split('-').map(Number); return new Date(year, (month || 1) - 1, day || 1).toLocaleDateString(dateLocale(), { year: 'numeric', month: 'long', day: 'numeric' }); };
 /** A query without user-facing filters; its result count is the "total" shown next to filtered hits. */
-const unfilteredQuery = (current: HistoryFilter) => !current.search && !current.favoriteOnly && !current.toolId && !current.model && !current.projectId && current.fromMs === null && current.toMs === null;
+const unfilteredQuery = (current: HistoryFilter) => !current.search && !current.filePath && !current.favoriteOnly && !current.toolId && !current.model && !current.projectId && current.fromMs === null && current.toMs === null;
 function rangeCaption(from: string, to: string) {
   if (!from && !to) return '';
   if (from && to && from === to) return dayLabel(from);
@@ -153,8 +154,19 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
   const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [filePath, setFilePath] = useState('');
   const [sort, setSort] = useState('recent');
+  const prevSearchNonEmpty = useRef(false);
   const [moreFilters, setMoreFilters] = useState(false);
+  const [ftsBackfill, setFtsBackfill] = useState<FtsBackfillProgress | null>(null);
+  const ftsBackfillAutoStarted = useRef(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelected, setBatchSelected] = useState<Record<string, true>>({});
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+  const [batchFormat, setBatchFormat] = useState<'markdown' | 'json'>('markdown');
+  const [batchOutputMode, setBatchOutputMode] = useState<'file' | 'directory'>('file');
+  const [batchExporting, setBatchExporting] = useState(false);
+  const [batchResult, setBatchResult] = useState<BatchExportResult | null>(null);
   const [usageActions, setUsageActions] = useState<HTMLDivElement | null>(null);
   const [visibleSessionCount, setVisibleSessionCount] = useState(80);
   const [detailError, setDetailError] = useState('');
@@ -281,14 +293,29 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     loadedFilter.current = '';
     setInitialListSettled(false);
     setScanMetadataReady(false);
+    setBatchMode(false);
+    setBatchSelected({});
+    setBatchDialogOpen(false);
+    setBatchResult(null);
     if (remoteTargetId !== 'local') {
       // Do not leave the previous local scan summary visible for one render
       // after switching hosts.
       setSourceFailures([]); setSessions([]); setScans([]); setProjects([]); setPrices([]); setUnfilteredTotal(0); setSelectedId(null);
-      setFavoriteOnly(false); setProjectId('');
+      setFavoriteOnly(false); setProjectId(''); setFilePath('');
+      setFtsBackfill(null);
+      if (sort === 'relevance') setSort('recent');
       setScanMetadataReady(true);
     }
   }, [remoteTargetId, remoteReads.identity]);
+  useEffect(() => {
+    const hasSearch = remoteTargetId === 'local' && !!search.trim();
+    if (hasSearch && !prevSearchNonEmpty.current && sort === 'recent') {
+      setSort('relevance');
+    } else if (!hasSearch && prevSearchNonEmpty.current && sort === 'relevance') {
+      setSort('recent');
+    }
+    prevSearchNonEmpty.current = hasSearch;
+  }, [search, remoteTargetId, sort]);
   const dates = useMemo(() => rangeDates(rangeKey, customFrom, customTo), [rangeKey, customFrom, customTo]);
   const toolKey = tools.map((item) => item.id).join('|');
   const filter = useMemo<HistoryFilter>(() => ({
@@ -296,7 +323,9 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     search: search.trim() || null, fromMs: dates.from ? new Date(`${dates.from}T00:00:00`).getTime() : null,
     toMs: dates.to ? (() => { const next = new Date(`${dates.to}T00:00:00`); next.setDate(next.getDate() + 1); return next.getTime(); })() : null,
     favoriteOnly, tools: toolKey ? toolKey.split('|') : null,
-  }), [toolId, model, projectId, search, dates, favoriteOnly, toolKey]);
+    filePath: remoteTargetId === 'local' ? (filePath.trim() || null) : null,
+    sortBy: remoteTargetId === 'local' && search.trim() && sort === 'relevance' ? 'relevance' : 'recent',
+  }), [toolId, model, projectId, search, dates, favoriteOnly, toolKey, remoteTargetId, filePath, sort]);
 
   const filterRef = useRef(filter); filterRef.current = filter;
   const loadedFilter = useRef('');
@@ -603,6 +632,52 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     poll(); const timer = window.setInterval(poll, 700);
     return () => window.clearInterval(timer);
   }, [scanning, backgroundScanning, active]);
+
+  // Incremental FTS5 backfill (R11): keep session list readable while indexing in the background.
+  useEffect(() => {
+    if (!active || !nativeAvailable || remoteTargetId !== 'local' || !initialListSettled) return;
+    let live = true;
+    const check = async () => {
+      try {
+        const progress = await native.getHistoryFtsBackfillProgress();
+        if (!live) return;
+        setFtsBackfill(progress);
+        if (!progress.complete && !progress.running && !progress.cancelled && progress.sessionTotal > 0 && !ftsBackfillAutoStarted.current) {
+          ftsBackfillAutoStarted.current = true;
+          const started = await native.startHistoryFtsBackfill();
+          if (live) setFtsBackfill(started);
+        }
+      } catch {
+        // Non-blocking: backfill status never blocks reading existing records.
+      }
+    };
+    void check();
+    return () => { live = false; };
+  }, [active, remoteTargetId, initialListSettled, scanVersion]);
+
+  useEffect(() => {
+    if (!active || !nativeAvailable || remoteTargetId !== 'local' || !ftsBackfill?.running) return;
+    let live = true;
+    const timer = window.setInterval(() => {
+      void native.getHistoryFtsBackfillProgress().then((progress) => {
+        if (!live) return;
+        setFtsBackfill(progress);
+      }).catch(() => {});
+    }, 1000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [active, remoteTargetId, ftsBackfill?.running]);
+
+  async function cancelFtsBackfill() {
+    try {
+      await native.cancelHistoryFtsBackfill();
+      const latest = await native.getHistoryFtsBackfillProgress().catch(() => null);
+      if (latest) setFtsBackfill(latest);
+      else setFtsBackfill((prev) => prev ? { ...prev, running: false, cancelled: true } : null);
+      showNotice(t('records.page.ftsBackfillCancelled'));
+    } catch (value) {
+      showError(value);
+    }
+  }
 
   useEffect(() => {
     if (!backgroundScanning || !active || sessionTotal.current) return;
@@ -933,6 +1008,61 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     } catch (value) { showError(value); }
   }
 
+  const batchSelectedIds = useMemo(() => Object.keys(batchSelected), [batchSelected]);
+  function toggleBatchMode() {
+    setBatchMode((prev) => {
+      if (prev) setBatchSelected({});
+      return !prev;
+    });
+  }
+  function toggleBatchItem(id: string) {
+    setBatchSelected((prev) => {
+      const next = { ...prev };
+      if (next[id]) delete next[id];
+      else next[id] = true;
+      return next;
+    });
+  }
+  function selectAllVisibleBatch() {
+    const next: Record<string, true> = { ...batchSelected };
+    for (const item of orderedSessions.slice(0, 200)) next[item.id] = true;
+    setBatchSelected(next);
+  }
+  async function runBatchExport() {
+    if (batchExporting || batchSelectedIds.length === 0) return;
+    setBatchExporting(true);
+    setBatchResult(null);
+    try {
+      const stamp = isoDay(new Date());
+      const destination = batchOutputMode === 'directory'
+        ? await open({ directory: true, multiple: false, title: t('records.page.batchExportTitle', { count: batchSelectedIds.length }) })
+        : await save({
+          title: t('records.page.batchExportTitle', { count: batchSelectedIds.length }),
+          defaultPath: `cliora-sessions-${stamp}.${batchFormat === 'json' ? 'json' : 'md'}`,
+          filters: [{ name: batchFormat === 'json' ? 'JSON' : 'Markdown', extensions: [batchFormat === 'json' ? 'json' : 'md'] }],
+        });
+      if (typeof destination !== 'string' || !destination.trim()) return;
+      toasts.clear();
+      const result = await native.exportHistorySessionsBatch(batchSelectedIds, batchFormat, destination);
+      if (result.skipped.length > 0) {
+        setBatchResult(result);
+      } else {
+        setBatchDialogOpen(false);
+        setBatchMode(false);
+        setBatchSelected({});
+      }
+      showNotice(t('records.page.batchExportDone', {
+        exported: result.exportedCount,
+        requested: result.requestedCount,
+        path: result.destination,
+      }), true);
+    } catch (value) {
+      showError(value);
+    } finally {
+      setBatchExporting(false);
+    }
+  }
+
   const toolName = (id: string) => tools.find((item) => item.id === id)?.name ?? id;
   // The lazy page replaces a placeholder whose heading held the focus; take it over instead of leaving it on the body.
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -1037,6 +1167,9 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   // next to the reader instead of disappearing behind the kept transcript.
   const detailNotice = useMemo(() => detailError ? <div className={styles.detailStale}><StatusBanner tone="error" action={<Button size="sm" onClick={retryDetail}>{t('records.page.reloadSession')}</Button>}>{`${t('records.page.detailStale')} ${detailError}`}</StatusBanner></div> : null, [detailError, t]);
   const groupedSessions = useMemo(() => {
+    if (sort === 'relevance' && remoteTargetId === 'local' && search.trim()) {
+      return [{ group: 'earlier' as SessionGroup, items: sessions }];
+    }
     const groups = new Map<SessionGroup, HistorySession[]>();
     const sorted = [...sessions].sort((a, b) => sort === 'messages' ? b.messageCount - a.messageCount : sort === 'oldest' ? (a.updatedAt ?? Infinity) - (b.updatedAt ?? Infinity) : (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     if (sort !== 'recent') return [{ group: 'earlier' as SessionGroup, items: sorted }];
@@ -1047,7 +1180,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     }
     return (['favorite', 'today', 'yesterday', 'week', 'earlier', 'unknown'] as const)
       .flatMap((group) => groups.has(group) ? [{ group, items: groups.get(group)! }] : []);
-  }, [sessions, sort]);
+  }, [sessions, sort, remoteTargetId, search]);
   const orderedSessions = useMemo(() => groupedSessions.flatMap((group) => group.items), [groupedSessions]);
   useEffect(() => { setVisibleSessionCount(80); }, [filter, sort]);
   useEffect(() => {
@@ -1111,20 +1244,21 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     if (tab === 'sessions' && favoriteOnly) items.push({ key: 'favorite', label: t('records.page.favoriteOnly'), clear: () => setFavoriteOnly(false) });
     if (projectId) items.push({ key: 'project', label: t('records.page.chipProject', { name: projectId === '__unknown__' ? t('records.page.unclassified') : projects.find((item) => item.id === projectId)?.name ?? projectId }), clear: () => setProjectId('') });
     if (model) items.push({ key: 'model', label: t('records.page.chipModel', { name: model === '__unknown__' ? t('records.page.modelUnknown') : model }), clear: () => setModel('') });
+    if (remoteTargetId === 'local' && filePath.trim()) items.push({ key: 'filePath', label: t('records.page.chipFilePath', { path: filePath.trim() }), clear: () => setFilePath('') });
     if (rangeKey !== 'all') items.push({ key: 'range', label: t('records.page.chipTime', { name: rangeKey === 'custom' ? rangeCaption(dates.from, dates.to) || t('records.page.preset.custom') : rangePresets().find((item) => item.id === rangeKey)?.label ?? rangeKey }), clear: () => setRangeKey('all') });
     return items;
-  }, [toolId, tab, search, favoriteOnly, projectId, model, rangeKey, projects, dates, tools]);
+  }, [toolId, tab, search, favoriteOnly, projectId, model, filePath, remoteTargetId, rangeKey, projects, dates, tools]);
   // Search and favorite show and clear themselves in the header. The others do so while the filters are
   // open and read as chips once they are closed, so every condition is on screen exactly once.
-  const filterChips = moreFilters ? [] : activeFilters.filter((item) => ['tool', 'project', 'model', 'range'].includes(item.key));
-  const filterCount = [toolId, projectId, model, rangeKey !== 'all'].filter(Boolean).length;
+  const filterChips = moreFilters ? [] : activeFilters.filter((item) => ['tool', 'project', 'model', 'filePath', 'range'].includes(item.key));
+  const filterCount = [toolId, projectId, model, remoteTargetId === 'local' && filePath.trim(), rangeKey !== 'all'].filter(Boolean).length;
   function clearAllFilters() {
-    setToolId(''); setSearch(''); setFavoriteOnly(false); setProjectId(''); setModel(''); setRangeKey('all');
+    setToolId(''); setSearch(''); setFavoriteOnly(false); setProjectId(''); setModel(''); setFilePath(''); setRangeKey('all');
   }
 
   const notify: UsageNotify = { status: (text, protect) => showNotice(text, protect), alert: showError, readAlert: showReadError, clear: () => { toasts.clear(); } };
   function openSession(id: string) {
-    const hasFilters = !!(search.trim() || favoriteOnly || toolId || model || projectId || rangeKey !== 'all');
+    const hasFilters = !!(search.trim() || filePath.trim() || favoriteOnly || toolId || model || projectId || rangeKey !== 'all');
     pendingSession.current = hasFilters || !sessions.some((item) => item.id === id) ? id : null;
     clearAllFilters();
     setChildPath([]);
@@ -1339,9 +1473,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           if (filterLoading || loadedFilter.current !== filterKey) pendingQueryKey.current = { key: filterKey, action };
           else runQueryKey(action);
         }} />
-      {/* The group has no box of its own: its two buttons stand beside the search, what they open below it. */}
+      {/* The group has no box of its own: its buttons stand beside the search, what they open below it. */}
       <div className={styles.filterBar} role="group" aria-label={t('records.page.filterBarAria')}>
         {remoteTargetId === 'local' && <IconButton variant="ghost" className={styles.favoriteBtn} data-active={favoriteOnly || undefined} aria-pressed={favoriteOnly} aria-label={t('records.page.favoriteOnly')} title={t('records.page.favoriteOnly')} icon={<Icon name="star" size={16} />} onClick={() => setFavoriteOnly((value) => !value)} />}
+        {remoteTargetId === 'local' && <IconButton variant="ghost" className={styles.batchToggle} data-records-batch-toggle="" data-active={batchMode || undefined} aria-pressed={batchMode} aria-label={t(batchMode ? 'records.page.batchSelectExit' : 'records.page.batchSelect')} title={t(batchMode ? 'records.page.batchSelectExit' : 'records.page.batchSelect')} icon={<Icon name="download" size={16} />} onClick={toggleBatchMode} />}
         <IconButton variant="ghost" className={styles.moreFilters} data-active={filterCount > 0 || undefined} aria-expanded={moreFilters} aria-controls="records-more-filters" aria-label={filterCount ? `${t('records.page.moreFilters')} ${filterCount}` : t('records.page.moreFilters')} title={t('records.page.moreFiltersHint')} icon={<Icon name="sliders" size={16} />} onClick={() => setMoreFilters((open) => !open)} />
         <div className={styles.advancedContent} id="records-more-filters" hidden={!moreFilters}>
           <FilterSelect label={t('records.page.toolFilter')} value={toolId} options={[{ value: '', label: t('records.page.allTools') }, ...toolOptions(tools)]} onChange={setToolId} />
@@ -1349,8 +1484,18 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
             onCustomRange={(from, to) => { setCustomFrom(from); setCustomTo(to); setRangeKey('custom'); }} />
           {remoteTargetId === 'local' && <FilterSelect label={t('records.page.projectFilter')} value={projectId} options={[{ value: '', label: t('records.page.allProjects') }, { value: '__unknown__', label: t('records.page.unclassified') }, ...projects.map((item) => ({ value: item.id, label: item.name }))]} onChange={setProjectId} />}
           <FilterSelect label={t('records.page.modelFilter')} value={model} options={[{ value: '', label: t('records.page.allModels') }, { value: '__unknown__', label: t('records.page.modelUnknown') }, ...modelCatalog.map((item) => ({ value: item, label: item }))]} onChange={setModel} />
-          <label className={styles.sortField}><span>{t('records.page.sortLabel')}</span><select aria-label={t('records.page.sortAria')} value={sort} onChange={(event) => setSort(event.target.value)}><option value="recent">{t('records.page.sortRecent')}</option><option value="oldest">{t('records.page.sortOldest')}</option><option value="messages">{t('records.page.sortMessages')}</option></select></label>
+          {remoteTargetId === 'local' && <label className={styles.pathField}>
+            <span>{t('records.page.filePathFilter')}</span>
+            <input type="search" data-records-filepath-filter="" aria-label={t('records.page.filePathFilter')} placeholder={t('records.page.filePathPlaceholder')} value={filePath} onChange={(event) => setFilePath(event.currentTarget.value)} />
+          </label>}
+          <label className={styles.sortField}><span>{t('records.page.sortLabel')}</span><select aria-label={t('records.page.sortAria')} value={sort} onChange={(event) => setSort(event.target.value)}>
+            {remoteTargetId === 'local' && search.trim() && <option value="relevance">{t('records.page.sortRelevance')}</option>}
+            <option value="recent">{t('records.page.sortRecent')}</option>
+            <option value="oldest">{t('records.page.sortOldest')}</option>
+            <option value="messages">{t('records.page.sortMessages')}</option>
+          </select></label>
         </div>
+        {remoteTargetId !== 'local' && search.trim() && <p className={styles.remoteMetaNote} role="status" data-remote-metadata-search-notice=""><Icon name="info" size={14} /><span>{t('records.page.remoteMetadataSearchNotice')}</span></p>}
         {activeFilters.length > 0 && <div className={styles.resultLine}>
           <span>{listCount}</span>
           {filterChips.length > 0 && <div className={styles.activeFilters} role="group" aria-label={t('records.page.activeAria')}>
@@ -1364,15 +1509,23 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   return (
     <section className={styles.page} aria-label={t('records.page.label')} data-host-target={remoteTargetId} data-mobile-detail={mobileDetail || undefined}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void refresh()} />{sourceFailures.length > 0 && <StatusBanner tone="warning">{sourceFailures.map(item => `${tools.find(tool => tool.id === item.toolId)?.name ?? item.toolId}: ${item.message}`).join("；")}</StatusBanner>}
     {scanning && scanMode === 'manual' && <p className={styles.caveat} role="status">{t('records.page.scanning', { tool: tools.find(item => item.id === scanProgress?.toolId)?.name ?? scanProgress?.toolId ?? '', progress: scanProgress?.totalSources ? `${scanProgress.completedSources} / ${scanProgress.totalSources}` : t('records.page.discovering') })}<span className={styles.progress} aria-hidden="true"><span style={scanProgress?.totalSources ? { width: `${Math.min(100, (scanProgress.completedSources / scanProgress.totalSources) * 100)}%` } : undefined} data-indeterminate={!scanProgress?.totalSources || undefined} /></span><Button size="sm" onClick={() => void cancelScan()}>{t('records.page.stopScan')}</Button></p>}
+    {remoteTargetId === 'local' && ftsBackfill?.running && <p className={styles.caveat} role="status" data-fts-backfill-bar="">{t('records.page.ftsBackfillProgress', { indexed: ftsBackfill.indexedTotal.toLocaleString(), total: ftsBackfill.sessionTotal.toLocaleString() })}<span className={styles.progress} aria-hidden="true"><span style={ftsBackfill.sessionTotal > 0 ? { width: `${Math.min(100, (ftsBackfill.indexedTotal / ftsBackfill.sessionTotal) * 100)}%` } : undefined} data-indeterminate={!ftsBackfill.sessionTotal || undefined} /></span><Button size="sm" onClick={() => void cancelFtsBackfill()}>{t('records.page.ftsBackfillCancel')}</Button></p>}
     {remoteTargetId !== 'local' && (filterLoading || remoteCancelled) && <div className={styles.remoteProgress} role="status"><span>{filterLoading ? t(remoteSlow ? 'records.page.remoteSlowHint' : 'records.page.remoteLoadingHint') : t('records.page.remoteCancelled')}</span><Button size="sm" variant="ghost" onClick={filterLoading ? cancelRemoteRead : () => void refresh()}>{t(filterLoading ? 'records.page.cancelRemoteRead' : 'records.page.retryList')}</Button></div>}
     {!sharedToasts && <ToastStack status={toasts.notice} alert={toasts.error} onDismiss={toasts.dismiss} />}
     <div className={styles.board} data-view={tab}>
     {header}
     <div className={styles.columns} {...tabPanelProps('records', 'sessions')} hidden={tab !== 'sessions'}>
       <aside className={styles.sessionLibrary} aria-label={t('records.page.libraryAria')}>
+      {remoteTargetId === 'local' && batchMode && <div className={styles.batchBar} role="toolbar" aria-label={t('records.page.batchExport')} data-records-batch-bar="">
+        <span className={styles.batchCount}>{t('records.page.batchSelectedCount', { count: batchSelectedIds.length })}</span>
+        <Button size="sm" variant="ghost" disabled={!orderedSessions.length} onClick={selectAllVisibleBatch}>{t('records.page.batchSelectAll')}</Button>
+        {batchSelectedIds.length > 0 && <Button size="sm" variant="ghost" onClick={() => setBatchSelected({})}>{t('records.page.batchClearSelection')}</Button>}
+        <Button size="sm" disabled={batchSelectedIds.length === 0 || batchExporting} icon={<Icon name="download" size={13} />} onClick={() => { setBatchResult(null); setBatchDialogOpen(true); }}>{t('records.page.batchExport')}</Button>
+        <Button size="sm" variant="ghost" onClick={toggleBatchMode}>{t('records.page.batchSelectExit')}</Button>
+      </div>}
       {listError && sessions.length > 0 && <div className={styles.staleBanner}><StatusBanner tone="error" action={<Button size="sm" onClick={reloadList}>{t('records.page.retryList')}</Button>}>{t('records.page.listStale')}</StatusBanner></div>}
       <div className={styles.list} ref={sessionList} onScroll={event => { if (listVisible) listScrollTop.current = event.currentTarget.scrollTop; }} aria-label={t('records.page.listAria')} aria-busy={filterLoading || undefined}>{sessions.length ? <>{visibleGroups.flatMap(({ group, items, total }, groupIndex) => [
-        <div key={`group-${groupIndex}-${group}`} className={styles.group} role="presentation" aria-hidden="true">{sort === 'recent' ? groupLabel(group) : sort === 'messages' ? t('records.page.groupByMessages') : t('records.page.groupByTime')}{visibleGroups.length > 1 && <span>{total}</span>}</div>,
+        <div key={`group-${groupIndex}-${group}`} className={styles.group} role="presentation" aria-hidden="true">{sort === 'relevance' && remoteTargetId === 'local' && search.trim() ? t('records.page.groupByRelevance') : sort === 'recent' ? groupLabel(group) : sort === 'messages' ? t('records.page.groupByMessages') : t('records.page.groupByTime')}{visibleGroups.length > 1 && <span>{total}</span>}</div>,
         ...items.map((item) => {
           const quickResumable = canQuickResume(item);
           const selectedRow = selectedId === item.id;
@@ -1382,7 +1535,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           const place = folderName(item) ?? t('records.page.noProject');
           const placeHint = [place, item.cwd].filter(Boolean).join('\n');
           const excerpt = preview ? `${preview.before}${preview.hit}${preview.after}` : field;
-          return <div key={item.id} className={`${styles.sessionRow} ${selectedRow ? styles.selected : ''}`} data-resumable={quickResumable || undefined}>
+          return <div key={item.id} className={`${styles.sessionRow} ${selectedRow ? styles.selected : ''}`} data-resumable={!batchMode && quickResumable || undefined} data-batch-mode={batchMode || undefined}>
+            {remoteTargetId === 'local' && batchMode && <input type="checkbox" className={styles.batchCheck} aria-label={t('records.page.batchSelectRow', { title: item.title || untitled })} checked={!!batchSelected[item.id]} onChange={() => toggleBatchItem(item.id)} />}
             <button type="button" data-session-id={item.id} data-history-preview={source === 'body' || undefined} aria-current={selectedRow ? 'true' : undefined}
               className={styles.sessionButton} onClick={() => openResult(item)} onDoubleClick={() => { if (quickResumable) void quickResumeSession(item); }}
               onKeyDown={(event) => {
@@ -1415,7 +1569,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
                 <time title={day(item.updatedAt)}>{rowTime(item.updatedAt, sort === 'recent' ? group : 'earlier')}</time>
               </span>
             </button>
-            {quickResumable && <button type="button" className={styles.rowResume} data-row-resume={item.id} disabled={busy} aria-label={t('records.page.quickResume')} title={t('records.page.quickResumeTitle')} onClick={() => void quickResumeSession(item)}><Icon name="play" size={14} /></button>}
+            {!batchMode && quickResumable && <button type="button" className={styles.rowResume} data-row-resume={item.id} disabled={busy} aria-label={t('records.page.quickResume')} title={t('records.page.quickResumeTitle')} onClick={() => void quickResumeSession(item)}><Icon name="play" size={14} /></button>}
           </div>;
         }),
       ])}{listVisible && visibleSessionCount < sessions.length && <div ref={observeSentinel} className={styles.listSentinel} role="status">{t('records.page.loadingMore')}</div>}</>
@@ -1443,7 +1597,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           })}
         </nav> : null}
         {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead(null)}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={readerKey} detail={readerDetail}
-          visit={visiting ? { query: visiting.query, current: visitIndex, onReturn: finishVisit } : undefined} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} />}
+          visit={visiting ? { query: visiting.query, current: visitIndex, onReturn: finishVisit } : undefined} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} distillEnabled={remoteTargetId === 'local'} tools={tools} onDistillSuccess={(msg) => showNotice(msg, true)} />}
       </> : detailError ? <StatePanel className={styles.detailState} state="error" title={t('records.page.openFailed')} detail={detailError} action={<Button size="sm" onClick={retryDetail}>{t('records.page.reloadSession')}</Button>} /> : (selectedId && sessions.some((item) => item.id === selectedId)) || (remoteLoading && !sessions.length) ? <div className={styles.detailLoading} role="status" aria-label={t('records.page.loadingSession')}><span className={styles.detailSkeleton} /><span className={styles.detailSkeleton} data-size="short" /><span className={styles.detailSkeleton} data-size="block" /></div>
       : sessions.length > 0 && <StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.page.pickSessionTitle')} detail={t('records.page.pickSession')} />}</div>
       </div>
@@ -1476,5 +1630,59 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     {remoteTargetId === 'local' && <div className={styles.usagePane} {...tabPanelProps('records', 'usage')} hidden={tab !== 'usage'}><UsageDashboard actions={usageActions} search={search} onSearchChange={setSearch} favoriteOnly={favoriteOnly} onClearSearch={() => setSearch('')} onClearFavoriteOnly={() => setFavoriteOnly(false)} active={active && tab === 'usage'} tools={tools} projects={projects} prices={prices} onPricesChange={setPrices}
       scanVersion={scanVersion} scanning={scanning || backgroundScanning} lastScanAt={lastScanAt} onOpenSession={openSession} onOpenConnections={onOpenConnections} notify={notify} /></div>}
     </div>
+    <GuideDialog
+      open={batchDialogOpen}
+      closeDisabled={batchExporting}
+      title={t('records.page.batchExportTitle', { count: batchSelectedIds.length })}
+      hint={t('records.page.batchExportHint')}
+      onClose={() => { if (!batchExporting) { setBatchDialogOpen(false); setBatchResult(null); } }}
+      footer={
+        <>
+          <Button disabled={batchExporting} onClick={() => { setBatchDialogOpen(false); setBatchResult(null); }}>{t('common.dialog.close')}</Button>
+          <span className="dialog-footer-gap" />
+          <Button variant="primary" loading={batchExporting} disabled={batchExporting || batchSelectedIds.length === 0} onClick={() => void runBatchExport()}>
+            {batchExporting ? t('records.page.batchExporting') : t('records.page.batchExportConfirm')}
+          </Button>
+        </>
+      }
+    >
+      <div className={styles.batchDialog} data-records-batch-dialog="">
+        <div className={styles.batchField}>
+          <span>{t('records.page.batchExportFormat')}</span>
+          <Segmented
+            size="sm"
+            label={t('records.page.batchExportFormat')}
+            value={batchFormat}
+            onChange={(value) => setBatchFormat(value)}
+            options={[
+              { value: 'markdown', label: 'Markdown' },
+              { value: 'json', label: 'JSON' },
+            ]}
+          />
+        </div>
+        <div className={styles.batchField}>
+          <span>{t('records.page.batchExportMode')}</span>
+          <Segmented
+            size="sm"
+            label={t('records.page.batchExportMode')}
+            value={batchOutputMode}
+            onChange={(value) => setBatchOutputMode(value)}
+            options={[
+              { value: 'file', label: t('records.page.batchExportMergedFile') },
+              { value: 'directory', label: t('records.page.batchExportDirectory') },
+            ]}
+          />
+        </div>
+        <p className={styles.batchNote}><Icon name="shield" size={14} /><span>{t('records.page.batchExportSecurityNote')}</span></p>
+        {batchResult && batchResult.skipped.length > 0 && (
+          <div className={styles.batchSkipped} role="status">
+            <strong>{t('records.page.batchExportSkippedTitle', { count: batchResult.skipped.length })}</strong>
+            <ul>
+              {batchResult.skipped.map((item) => <li key={item.sessionId}>{item.sessionId}: {item.reason}</li>)}
+            </ul>
+          </div>
+        )}
+      </div>
+    </GuideDialog>
   </section>);
 }

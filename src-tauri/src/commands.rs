@@ -2001,6 +2001,22 @@ pub async fn import_skill_local(
 }
 
 #[tauri::command]
+pub async fn save_skill_draft(
+    app: AppHandle,
+    name: String,
+    content: String,
+    expected_existing: Option<String>,
+) -> Result<resources::skills::SkillPackage, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            resources::skills::save_draft(db, &name, &content, expected_existing.as_deref())
+                .map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn list_skill_zip_entries(source: String, local: bool) -> Result<Vec<String>, ApiError> {
     blocking(move || resources::skills::list_zip_entries(&source, local).map_err(native_error))
         .await

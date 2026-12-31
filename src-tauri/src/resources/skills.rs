@@ -40,6 +40,13 @@ impl SkillUpstreamMeta {
         }
     }
 
+    pub(crate) fn draft() -> Self {
+        Self {
+            source_kind: "draft".into(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn local_zip() -> Self {
         Self {
             source_kind: "local_zip".into(),
@@ -1261,6 +1268,44 @@ pub fn import_local(
         expected_new,
         expected_existing,
     )
+}
+
+fn draft_candidate(name: &str, content: &str) -> Result<Candidate, String> {
+    let trimmed = name.trim();
+    if !safe_name(trimmed) {
+        return Err("Skills 目录名需使用小写字母、数字和单个连字符".into());
+    }
+    if content.trim().is_empty() {
+        return Err("SKILL.md 正文不能为空".into());
+    }
+    if content.len() > MAX_BYTES {
+        return Err("Skills 包超过 12 MiB".into());
+    }
+    let mut files = BTreeMap::new();
+    files.insert("SKILL.md".to_owned(), STANDARD.encode(content.as_bytes()));
+    let manifest = manifest_info(&files, trimmed)?;
+    let checksum = digest(&files)?;
+    Ok(Candidate {
+        name: trimmed.to_owned(),
+        manifest,
+        source: format!("draft:{trimmed}"),
+        files,
+        digest: checksum,
+        upstream: SkillUpstreamMeta::draft(),
+    })
+}
+
+/// Save a user-confirmed `SKILL.md` draft directly into the local Skill library,
+/// preserving name/manifest validation and same-name CAS conflict checks.
+pub fn save_draft(
+    db: &Database,
+    name: &str,
+    content: &str,
+    expected_existing: Option<&str>,
+) -> Result<SkillPackage, String> {
+    let candidate = draft_candidate(name, content)?;
+    let new_digest = candidate.digest.clone();
+    save_candidate(db, candidate, Some(new_digest.as_str()), expected_existing)
 }
 pub(crate) fn save_candidate(
     db: &Database,
@@ -2857,4 +2902,38 @@ fn operate(
 #[cfg(test)]
 #[path = "../../../tests/resources/skills.rs"]
 mod tests;
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    #[test]
+    fn save_draft_validates_name_creates_and_enforces_cas_on_same_name() {
+        let dir = std::env::temp_dir().join(format!("cliora-skill-draft-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db = Database::open(&dir.join("cliora.sqlite")).expect("open test db");
+        let invalid = save_draft(&db, "../bad", "---\nname: bad\ndescription: x\n---\nBody", None);
+        assert!(invalid.is_err());
+
+        let v1 = "---\nname: release-check\ndescription: Verify release checklist\n---\n\n# Steps\n1. Run tests\n";
+        let created = save_draft(&db, "release-check", v1, None).expect("save draft v1");
+        assert_eq!(created.name, "release-check");
+        assert_eq!(created.source_kind, "draft");
+        assert_eq!(created.file_count, 1);
+        assert!(created.in_library);
+
+        // Without expected_existing digest, overwriting a same-name package with different content is rejected.
+        let v2 = "---\nname: release-check\ndescription: Updated checklist\n---\n\n# Steps\n1. Run all checks\n";
+        let conflict = save_draft(&db, "release-check", v2, None);
+        assert!(conflict.is_err());
+
+        // Passing the expected existing digest performs a CAS update cleanly.
+        let updated = save_draft(&db, "release-check", v2, Some(&created.digest)).expect("cas update");
+        assert_eq!(updated.id, created.id);
+        assert_ne!(updated.digest, created.digest);
+        assert_eq!(updated.description, "Updated checklist");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
 

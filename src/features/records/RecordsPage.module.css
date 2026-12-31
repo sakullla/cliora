@@ -246,3 +246,23 @@
 @container page (min-width: 640px) and (max-width: 760px) {
   .toolbar > .searchBox.searchBox { flex-basis: 180px; }
 }
+
+/* FTS5 file path filter, remote metadata notice, and multi-select batch export (R11). */
+.pathField { display: flex; grid-column: 1 / -1; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-control); }
+.pathField > span { flex: none; padding-left: var(--space-1); }
+.pathField > input { flex: 1 1 0; width: 0; min-width: 0; min-height: var(--control-h-sm); padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--fs-control); }
+.pathField > input:focus { border-color: var(--acp-composer-border-focus); outline: none; }
+.remoteMetaNote { display: flex; flex: 1 1 100%; align-items: flex-start; gap: var(--space-1_5); margin: 0; padding: var(--space-1_5) var(--space-2); border-radius: var(--radius-sm); background: var(--info-soft); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; }
+.remoteMetaNote > svg { flex: none; margin-top: var(--space-0_5); color: var(--info); }
+.batchToggle.batchToggle[data-active] { background: var(--selected); color: var(--accent-ink); }
+.batchBar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--line); background: var(--surface-2); font-size: var(--fs-caption); color: var(--text-2); }
+.batchCount { font-weight: var(--fw-semibold); color: var(--text); font-variant-numeric: tabular-nums; margin-right: auto; }
+.sessionRow[data-batch-mode] { display: flex; align-items: center; }
+.batchCheck { flex: none; margin: 0 0 0 var(--space-2); width: var(--control-icon); height: var(--control-icon); cursor: pointer; }
+.batchDialog { display: grid; gap: var(--space-3); min-width: 0; }
+.batchField { display: grid; gap: var(--space-1_5); min-width: 0; }
+.batchField > span { color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.batchNote { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: var(--info-soft); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; }
+.batchNote > svg { flex: none; margin-top: var(--space-0_5); color: var(--info); }
+.batchSkipped { display: grid; gap: var(--space-1); padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--warning-soft); color: var(--warning); font-size: var(--fs-caption); }
+.batchSkipped ul { margin: 0; padding-left: var(--space-4); display: grid; gap: var(--space-0_5); }

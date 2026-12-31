@@ -20,12 +20,12 @@ import { writeClipboard } from '../../lib/clipboard';
 import { useFeedback } from '../../lib/toast';
 import { modLabel, searchShortcutHint, withMod } from '../../lib/shortcut';
 import { displayPath } from '../../lib/paths';
-import type { MemoryAggregate, MemoryDocument, MemoryReadRequest, MemoryManagement, MemoryOperation, MemoryStoreEntry, MemoryTarget } from '../../types/native';
+import type { AdapterDescriptor, MemoryAggregate, MemoryDocument, MemoryReadRequest, MemoryManagement, MemoryOperation, MemoryStoreEntry, MemoryTarget } from '../../types/native';
 import { MatchedText } from '../../components/MatchedText';
 import { createTemplate, memoryPreview, parseMemory, relativeTime, storeLabelParts, type ParsedMemory } from './memoryDocument';
 import { memoryLinks } from './memoryLinks';
 import styles from './MemoryWorkspace.module.css';
-import { Badge, Button, IconButton, Switch } from '../../components/ui';
+import { Badge, Button, IconButton, Segmented, Switch } from '../../components/ui';
 
 // Shared across remounts so switching tools cannot exceed two native batches.
 const bodySlots: Promise<void>[] = [Promise.resolve(), Promise.resolve()];
@@ -50,10 +50,34 @@ function documentCache(id: string, text: string, fingerprint: string): Doc {
 }
 type OpenEntry = { key: string; target: MemoryTarget; id: string; text: string; fingerprint: string };
 type Compose = { destination: string; id: string; text: string; template: string };
+type CopyDraft = {
+  sourceTitle: string;
+  sourceToolId: string;
+  text: string;
+  targetToolId: string;
+  destination: string;
+  id: string;
+  picked: string[];
+  conflict: { currentContent: string; baseline: string } | null;
+};
 type Store = { key: string; label: string; name: string; path: string; directory: string; target: MemoryTarget; inUse: boolean; detail: string; entryCount: number };
 type Row = { entry: MemoryStoreEntry; key: string; store: string; parsed: ParsedMemory | null; pending: boolean; modified: ReturnType<typeof relativeTime> };
 type Destination = { value: string; label: string; detail?: string; note?: string; target: MemoryTarget };
 export type MemoryProject = { name: string; path: string };
+
+function validMemoryId(id: string, nativeFileNames: boolean): boolean {
+  return nativeFileNames
+    ? id.length > 0 && id.length <= 240 && !/^[.]|[. ]$|[\u0000-\u001f\u007f-\u009f/\\:<>"|?*]/.test(id) && !/^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])(?:[. ]|$)/i.test(id)
+    : /^[A-Za-z0-9_-]{1,80}$/.test(id) && id !== '_unbound';
+}
+
+function sanitizeCopyId(raw: string, nativeFileNames: boolean): string {
+  const trimmed = raw.trim();
+  if (validMemoryId(trimmed, nativeFileNames)) return trimmed;
+  const slug = trimmed.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80);
+  if (slug && slug !== '_unbound') return slug;
+  return 'copied_memory';
+}
 
 const knownTypes = ['user', 'feedback', 'project', 'reference'];
 
@@ -125,10 +149,49 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const [query, setQuery] = useState('');
   const [source, setSource] = useState('all');
   const [kind, setKind] = useState('all');
+  const [viewMode, setViewMode] = useState<'single' | 'all'>('single');
+  const [cliFilter, setCliFilter] = useState('all');
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'global' | 'project'>('all');
+  const [catalogAdapters, setCatalogAdapters] = useState<AdapterDescriptor[]>([]);
+  const [copyDraft, setCopyDraft] = useState<CopyDraft | null>(null);
+  const [copyTargetAggregate, setCopyTargetAggregate] = useState<MemoryAggregate | null>(null);
+  const [copyLoadingTarget, setCopyLoadingTarget] = useState(false);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [copyError, setCopyError] = useState('');
   const remoteDocuments = useRef<Record<string, MemoryDocument>>({});
   const remoteStoreKeyRef = useRef('');
   remoteReads.bindWriteDraft(compose ? 'compose' : opened && mode === 'edit' ? opened.key : null);
 
+  useEffect(() => {
+    if (!active || remoteTargetId) return;
+    let live = true;
+    void native.listCliAdapters().then((catalog) => {
+      if (!live || !catalog) return;
+      const managedSet = new Set(catalog.managedIds);
+      const relevant = catalog.registered.filter((item) => managedSet.has(item.id) || item.id === toolId);
+      setCatalogAdapters(relevant);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [active, remoteTargetId, toolId, native]);
+
+  const memoryAdapters = useMemo(
+    () => catalogAdapters.filter((item) => !!item.management?.memory),
+    [catalogAdapters],
+  );
+  const adapterById = useMemo(
+    () => new Map(catalogAdapters.map((item) => [item.id, item])),
+    [catalogAdapters],
+  );
+  const toolLabelOf = useCallback(
+    (id: string) => adapterById.get(id)?.name ?? (id === toolId ? tool : id),
+    [adapterById, toolId, tool],
+  );
+  const memoryCapabilityOf = useCallback(
+    (id: string): MemoryManagement => adapterById.get(id)?.management?.memory ?? memory,
+    [adapterById, memory],
+  );
+  const crossCliAvailable = !remoteTargetId && memoryAdapters.length > 1;
+  const effectiveViewMode: 'single' | 'all' = crossCliAvailable ? viewMode : 'single';
   const can = (operation: MemoryOperation) => memory.operations.includes(operation);
   const limitation = (memory.limitation || '').trim();
 
@@ -288,6 +351,43 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
           },
         })
         : null;
+      if (effectiveViewMode === 'all') {
+        const targets = memoryAdapters.length ? memoryAdapters : [{ id: toolId, name: tool } as AdapterDescriptor];
+        const settled = await Promise.allSettled(targets.map(async (item) => {
+          const agg = await native.listAllMemories(item.id);
+          aggregateCache.set(`local:${item.id}`, agg);
+          return { item, agg };
+        }));
+        const entries: MemoryStoreEntry[] = [];
+        const mergedStores: MemoryAggregate['stores'] = [];
+        const failedSources: MemoryAggregate['failedSources'] = [];
+        for (let idx = 0; idx < settled.length; idx += 1) {
+          const res = settled[idx];
+          const adapter = targets[idx];
+          if (res.status === 'fulfilled') {
+            entries.push(...res.value.agg.entries);
+            mergedStores.push(...res.value.agg.stores);
+            failedSources.push(...res.value.agg.failedSources.map((fail) => ({
+              label: `${adapter.name} · ${fail.label}`,
+              reason: fail.reason,
+            })));
+          } else {
+            failedSources.push({
+              label: adapter.name,
+              reason: formatFailure(res.reason, t('common.memory.listFailed'), ''),
+            });
+          }
+        }
+        const combined: MemoryAggregate = {
+          toolId: '__all__',
+          entries,
+          stores: mergedStores,
+          failedSources,
+          switchShared: false,
+          nativeFileNames: false,
+        };
+        return applyLoaded(combined);
+      }
       const value = remoteTargetId
         ? (remote?.aggregate ?? emptyRemote())
         : await native.listAllMemories(toolId);
@@ -298,25 +398,29 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       setListFailure({ message: formatFailure(error, t('common.memory.listFailed'), t('common.memory.retryNext')), retry: async () => { await reload(true); } });
       return null;
     } finally { if (mounted.current && epoch === loadEpoch.current) setRefreshing(false); }
-  }, [toolId, t, loadDocs, remoteTargetId, remoteReads.identity, native]);
+  }, [toolId, tool, effectiveViewMode, memoryAdapters, t, loadDocs, remoteTargetId, remoteReads.identity, native]);
 
   useEffect(() => {
     ++loadEpoch.current; ++readEpoch.current; docRevision.current = {}; remoteStoreKeyRef.current = ''; remoteDocuments.current = {};
     setAggregate(null); publishDocs({}); setSelected(null); setOpened(null); setDraft(''); setMode('read');
-    setCompose(null); setFailure(null); setListFailure(null); setAgentError(null); setBusy(false); setQuery(''); setSource('all'); setKind('all'); setPicked([]);
+    setCompose(null); setCopyDraft(null); setCopyTargetAggregate(null); setCopyError('');
+    setFailure(null); setListFailure(null); setAgentError(null); setBusy(false); setQuery(''); setSource('all'); setKind('all'); setCliFilter('all'); setScopeFilter('all'); setPicked([]);
+    if (remoteTargetId) setViewMode('single');
   }, [toolId, remoteTargetId, remoteReads.identity, publishDocs]);
   useEffect(() => {
     if (!active) return;
-    const cached = !remoteTargetId ? aggregateCache.get(`${remoteTargetId ?? 'local'}:${toolId}`) : undefined;
-    if (cached) {
-      const epoch = ++loadEpoch.current;
-      setAggregate(cached);
-      setListFailure(null);
-      void loadDocs(cached, epoch);
-      return;
+    if (effectiveViewMode === 'single') {
+      const cached = !remoteTargetId ? aggregateCache.get(`${remoteTargetId ?? 'local'}:${toolId}`) : undefined;
+      if (cached) {
+        const epoch = ++loadEpoch.current;
+        setAggregate(cached);
+        setListFailure(null);
+        void loadDocs(cached, epoch);
+        return;
+      }
     }
     void reload(false);
-  }, [active, toolId, remoteTargetId, remoteReads.identity, loadDocs, reload]);
+  }, [active, toolId, effectiveViewMode, remoteTargetId, remoteReads.identity, loadDocs, reload]);
 
   const report = useCallback((error: unknown, summary: string, retry: (() => Promise<void>) | null) => {
     if (extractRemoteAgentFailure(error)) setAgentError(error);
@@ -357,25 +461,32 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
 
   const needle = query.trim().toLocaleLowerCase();
   const visible = useMemo(() => rows.filter(row => {
+    if (effectiveViewMode === 'all' && cliFilter !== 'all' && row.entry.target.toolId !== cliFilter) return false;
+    if (effectiveViewMode === 'all' && scopeFilter !== 'all' && row.entry.target.scope !== scopeFilter) return false;
     if (source !== 'all' && row.store !== source) return false;
     if (kind !== 'all' && row.parsed?.type !== kind) return false;
     if (!needle) return true;
-    const haystack = (docs[row.key]?.search ?? row.entry.id.toLocaleLowerCase()) + '\n' + row.entry.sourceLabel.toLocaleLowerCase();
+    const cliText = effectiveViewMode === 'all' ? `\n${toolLabelOf(row.entry.target.toolId).toLocaleLowerCase()}` : '';
+    const haystack = (docs[row.key]?.search ?? row.entry.id.toLocaleLowerCase()) + '\n' + row.entry.sourceLabel.toLocaleLowerCase() + cliText;
     return haystack.includes(needle);
-  }), [rows, source, kind, needle, docs]);
+  }), [rows, effectiveViewMode, cliFilter, scopeFilter, source, kind, needle, docs, toolLabelOf]);
   const ordered = useMemo(() => [...visible].sort((left, right) => (right.modified?.time ?? 0) - (left.modified?.time ?? 0) || (left.parsed?.title ?? left.entry.id).localeCompare(right.parsed?.title ?? right.entry.id)), [visible]);
-  const filtering = !!needle || source !== 'all' || kind !== 'all';
+  const filtering = !!needle || source !== 'all' || kind !== 'all' || (effectiveViewMode === 'all' && (cliFilter !== 'all' || scopeFilter !== 'all'));
   // Stores without entries stay valid write destinations but are not listed.
   const listedStores = stores.filter(store => rows.some(row => row.store === store.key));
   const total = rows.length;
 
   const current = rows.find(row => row.key === selected) ?? null;
+  const currentToolId = current?.entry.target.toolId ?? toolId;
+  const currentMemoryCap = memoryCapabilityOf(currentToolId);
+  const currentCan = (operation: MemoryOperation) => currentMemoryCap.operations.includes(operation);
+  const currentLimitation = (currentMemoryCap.limitation || '').trim();
   const currentStore = current ? stores.find(store => store.key === current.store) ?? null : null;
   // An open entry reads its draft, so switching to reading previews unsaved edits.
-  const currentDoc = current ? (opened?.key === current.key ? { text: can('edit') ? draft : opened.text, fingerprint: opened.fingerprint } : docs[current.key] ?? null) : null;
+  const currentDoc = current ? (opened?.key === current.key ? { text: currentCan('edit') ? draft : opened.text, fingerprint: opened.fingerprint } : docs[current.key] ?? null) : null;
   const currentParsed = useMemo(() => current && currentDoc ? parseMemory(current.entry.id, currentDoc.text) : current?.parsed ?? null, [current?.entry.id, currentDoc?.text, current?.parsed]);
-  const editing = mode === 'edit' && !!opened && opened.key === selected && can('edit');
-  const draftDirty = !!opened && opened.key === selected && can('edit') && draft !== opened.text;
+  const editing = mode === 'edit' && !!opened && opened.key === selected && currentCan('edit');
+  const draftDirty = !!opened && opened.key === selected && currentCan('edit') && draft !== opened.text;
   remoteReads.bindWriteDraft(opened?.key ?? (compose ? 'new' : null));
   const dirty = draftDirty || (!!compose && (compose.id.trim() !== '' || compose.text !== compose.template));
   const dirtyRef = useRef(dirty); dirtyRef.current = dirty;
@@ -390,16 +501,16 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
-  const switchGroups = aggregate?.switchGroups ?? [];
-  const shared = !!aggregate?.switchShared || switchGroups.length > 0;
-  const masterStore = stores[0] ?? null;
-  const storeSwitches = can('master_switch') && !shared ? listedStores : [];
+  const switchGroups = effectiveViewMode === 'single' ? (aggregate?.switchGroups ?? []) : [];
+  const shared = effectiveViewMode === 'single' && (!!aggregate?.switchShared || switchGroups.length > 0);
+  const masterStore = effectiveViewMode === 'single' ? (stores[0] ?? null) : null;
+  const storeSwitches = effectiveViewMode === 'single' && can('master_switch') && !shared ? listedStores : [];
   // A group carrying a reason while it is off means the native backend is not
   // in the file family Cliora edits (for example a remote or SQLite store).
   // Creating or editing would only repeat that reason, so the write entry stays
   // absent until the native switch selects the managed family again.
   const writesOff = switchGroups.some(group => group.enabled === false && group.detail.trim() !== '');
-  const canCreate = can('create') && !writesOff;
+  const canCreate = effectiveViewMode === 'single' && can('create') && !writesOff;
   // A disabled group with a reason is the adapter's status for a backend whose
   // data (remote bank, SQLite, decision files, unknown value) is not this
   // Markdown family. With nothing to list it becomes the panel's state instead
@@ -583,9 +694,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setMode('read');
   }
 
-  const idValid = (id: string) => aggregate?.nativeFileNames
-    ? id.length > 0 && id.length <= 240 && !/^[.]|[. ]$|[\u0000-\u001f\u007f-\u009f/\\:<>"|?*]/.test(id) && !/^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])(?:[. ]|$)/i.test(id)
-    : /^[A-Za-z0-9_-]{1,80}$/.test(id) && id !== '_unbound';
+  const idValid = (id: string) => validMemoryId(id, !!aggregate?.nativeFileNames);
   const idInvalid = t(aggregate?.nativeFileNames ? 'common.memory.nativeIdInvalid' : 'common.memory.idInvalid');
 
   async function createMemory(confirmExternal = false) {
@@ -790,7 +899,216 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     }
   }
 
-  function clearFilters() { setQuery(''); setSource('all'); setKind('all'); }
+  function clearFilters() { setQuery(''); setSource('all'); setKind('all'); setCliFilter('all'); setScopeFilter('all'); }
+
+  // ---------- Copy to another CLI (R9) ----------
+  const copyWritableTargets = useMemo(() => {
+    const sourceId = copyDraft?.sourceToolId ?? currentToolId;
+    return catalogAdapters.filter((item) => item.id !== sourceId && item.management?.memory?.operations.includes('create'));
+  }, [catalogAdapters, copyDraft?.sourceToolId, currentToolId]);
+
+  const copyExcludedTargets = useMemo(() => {
+    const sourceId = copyDraft?.sourceToolId ?? currentToolId;
+    return catalogAdapters
+      .filter((item) => item.id !== sourceId && !item.management?.memory?.operations.includes('create'))
+      .map((item) => {
+        const reason = item.management?.memory
+          ? (item.management.memory.limitation?.trim() || t('library.memory.copyReadOnlyFallback'))
+          : (item.management?.memoryReason?.trim() || t('library.memory.copyUnsupportedFallback'));
+        return `${item.name}（${reason}）`;
+      });
+  }, [catalogAdapters, copyDraft?.sourceToolId, currentToolId, t]);
+
+  const copyTargetAdapter = copyDraft ? adapterById.get(copyDraft.targetToolId) ?? null : null;
+  const copyTargetMemory = copyTargetAdapter?.management?.memory ?? null;
+  const copyTargetNativeNames = !!copyTargetAggregate?.nativeFileNames;
+
+  const copyDestinations = useMemo<Destination[]>(() => {
+    if (!copyDraft || !copyTargetMemory) return [];
+    const targetId = copyDraft.targetToolId;
+    const list: Destination[] = [];
+    const seenStoreKeys = new Set<string>();
+    for (const store of copyTargetAggregate?.stores ?? []) {
+      const key = storeKey(store.target);
+      if (seenStoreKeys.has(key)) continue;
+      seenStoreKeys.add(key);
+      const parts = storeLabelParts(displayPath(store.label));
+      list.push({
+        value: `store:${key}`,
+        label: parts.name,
+        detail: parts.path || undefined,
+        note: t('common.memory.entryCount', { count: store.entryCount }),
+        target: store.target,
+      });
+    }
+    if (copyTargetMemory.scope.global && !list.some((item) => item.target.scope === 'global')) {
+      list.push({
+        value: 'global',
+        label: t('common.memory.targetGlobal'),
+        target: { toolId: targetId, scope: 'global', projectPath: null },
+      });
+    }
+    if (copyTargetMemory.scope.project) {
+      const candidates = [suggestedProjectPath, ...projects.map((p) => p.path), ...copyDraft.picked].filter((v): v is string => !!v);
+      const seenPaths: string[] = [];
+      for (const path of candidates) {
+        if (seenPaths.some((item) => samePath(item, path))) continue;
+        seenPaths.push(path);
+        if (list.some((item) => item.target.projectPath && samePath(item.target.projectPath, path))) continue;
+        const name = projects.find((p) => samePath(p.path, path))?.name ?? storeLabelParts(displayPath(path)).name;
+        list.push({
+          value: `project:${path}`,
+          label: t('common.memory.targetProject', { name }),
+          detail: displayPath(path),
+          note: t('common.memory.newStore'),
+          target: { toolId: targetId, scope: 'project', projectPath: path },
+        });
+      }
+    }
+    return list;
+  }, [copyDraft, copyTargetMemory, copyTargetAggregate, suggestedProjectPath, projects, t]);
+
+  const copyTargetLoadEpoch = useRef(0);
+  const loadCopyTargetAggregate = useCallback(async (targetToolId: string) => {
+    const epoch = ++copyTargetLoadEpoch.current;
+    setCopyLoadingTarget(true);
+    setCopyTargetAggregate(null);
+    setCopyError('');
+    try {
+      const agg = await native.listAllMemories(targetToolId);
+      if (!mounted.current || epoch !== copyTargetLoadEpoch.current) return;
+      setCopyTargetAggregate(agg);
+    } catch (error) {
+      if (!mounted.current || epoch !== copyTargetLoadEpoch.current) return;
+      setCopyError(formatFailure(error, t('common.memory.listFailed'), t('common.memory.retryNext')));
+    } finally {
+      if (mounted.current && epoch === copyTargetLoadEpoch.current) setCopyLoadingTarget(false);
+    }
+  }, [native, t]);
+
+  useEffect(() => {
+    if (!copyDraft || copyDestinations.length === 0) return;
+    if (!copyDestinations.some((item) => item.value === copyDraft.destination)) {
+      setCopyDraft((prev) => prev ? { ...prev, destination: copyDestinations[0].value, conflict: null } : prev);
+    }
+  }, [copyDraft, copyDestinations]);
+
+  async function openCopyDialog() {
+    if (!current || remoteTargetId) return;
+    let bodyText = currentDoc?.text ?? '';
+    if (!bodyText && opened?.key !== current.key) {
+      setBusy(true);
+      try {
+        const doc = await native.readMemory(current.entry.target, current.entry.id);
+        if (!mounted.current) return;
+        bodyText = doc.text;
+        cacheDocument(current.key, current.entry.id, doc.text, doc.fingerprint);
+      } catch (error) {
+        if (mounted.current) report(error, t('common.memory.readFailed'), () => openCopyDialog());
+        return;
+      } finally {
+        if (mounted.current) setBusy(false);
+      }
+    }
+    const candidates = catalogAdapters.filter((item) => item.id !== current.entry.target.toolId && item.management?.memory?.operations.includes('create'));
+    const firstTarget = candidates[0]?.id ?? '';
+    setCopyError('');
+    setCopyDraft({
+      sourceTitle: currentParsed?.title ?? current.entry.id,
+      sourceToolId: current.entry.target.toolId,
+      text: bodyText,
+      targetToolId: firstTarget,
+      destination: '',
+      id: current.entry.id,
+      picked: [],
+      conflict: null,
+    });
+    if (firstTarget) {
+      void loadCopyTargetAggregate(firstTarget);
+    }
+  }
+
+  async function chooseCopyFolder() {
+    try {
+      const value = await pickFolder({ directory: true, multiple: false, title: t('common.memory.pickFolder') });
+      if (typeof value !== 'string' || !mounted.current) return;
+      setCopyDraft((prev) => prev ? {
+        ...prev,
+        picked: prev.picked.some((item) => samePath(item, value)) ? prev.picked : [...prev.picked, value],
+        destination: `project:${value}`,
+        conflict: null,
+      } : prev);
+    } catch (error) {
+      if (mounted.current) setCopyError(formatFailure(error, t('common.memory.pickFailed'), ''));
+    }
+  }
+
+  const copyIdValue = copyDraft?.id.trim() ?? '';
+  const copyIdError = copyDraft && copyIdValue && !validMemoryId(copyIdValue, copyTargetNativeNames)
+    ? t(copyTargetNativeNames ? 'common.memory.nativeIdInvalid' : 'common.memory.idInvalid')
+    : '';
+  const copySelectedDestination = copyDraft ? copyDestinations.find((item) => item.value === copyDraft.destination) ?? null : null;
+
+  async function submitCopyToCli(confirmOverwrite = false) {
+    if (!copyDraft || !copySelectedDestination || copyBusy) return;
+    const targetId = copyDraft.id.trim();
+    if (!validMemoryId(targetId, copyTargetNativeNames)) {
+      setCopyError(t(copyTargetNativeNames ? 'common.memory.nativeIdInvalid' : 'common.memory.idInvalid'));
+      return;
+    }
+    setCopyBusy(true);
+    setCopyError('');
+    try {
+      let baseline = copyDraft.conflict?.baseline ?? '';
+      if (!confirmOverwrite) {
+        // Check whether a same-ID memory already exists in the target CLI store.
+        const existingEntry = copyTargetAggregate?.entries.find(
+          (entry) => entry.id === targetId && storeKey(entry.target) === storeKey(copySelectedDestination.target),
+        );
+        let existingDoc: MemoryDocument | null = null;
+        if (existingEntry) {
+          existingDoc = await native.readMemory(copySelectedDestination.target, targetId).catch(() => null);
+        } else {
+          existingDoc = await native.readMemory(copySelectedDestination.target, targetId).catch(() => null);
+        }
+        if (!mounted.current) return;
+        if (existingDoc) {
+          setCopyDraft((prev) => prev ? { ...prev, conflict: { currentContent: existingDoc!.text, baseline: existingDoc!.text } } : prev);
+          setCopyBusy(false);
+          return;
+        }
+      }
+      await native.saveMemory({
+        target: copySelectedDestination.target,
+        id: targetId,
+        text: copyDraft.text,
+        baseline,
+        confirmExternal: confirmOverwrite,
+      });
+      if (!mounted.current) return;
+      aggregateCache.delete(`local:${copyDraft.targetToolId}`);
+      const targetName = toolLabelOf(copyDraft.targetToolId);
+      const copiedTitle = copyDraft.sourceTitle;
+      setCopyDraft(null);
+      setCopyTargetAggregate(null);
+      feedback.setNotice(t('library.memory.copiedNotice', { title: copiedTitle, tool: targetName }));
+      if (effectiveViewMode === 'all') {
+        void reload(true);
+      }
+    } catch (error) {
+      if (!mounted.current) return;
+      if (!confirmOverwrite && isExternalChange(error)) {
+        const latestDisk = await native.readMemory(copySelectedDestination.target, targetId).then((doc) => doc.text).catch(() => '');
+        if (!mounted.current) return;
+        setCopyDraft((prev) => prev ? { ...prev, conflict: { currentContent: latestDisk, baseline: latestDisk } } : prev);
+        setCopyBusy(false);
+        return;
+      }
+      setCopyError(formatFailure(error, t('library.memory.copyFailed'), t('common.memory.retryNext')));
+    } finally {
+      if (mounted.current) setCopyBusy(false);
+    }
+  }
 
   // ---------- Render ----------
   const typeLabel = (value: string) => knownTypes.includes(value) ? t(`common.memory.type.${value}`) : value;
@@ -841,6 +1159,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       </span>
       {row.modified && <time className={styles.rowTime} dateTime={row.parsed?.modified ?? undefined} title={row.modified.absolute}>{row.modified.text}</time>}
       <span className={`${doc.rowMeta} ${styles.rowMeta}`}>
+        {effectiveViewMode === 'all' && <span className={styles.cliTag}>{toolLabelOf(row.entry.target.toolId)}</span>}
         {!row.entry.enabled && <span className={styles.rowType} data-type="off">{t('common.memory.disabledBadge')}</span>}
         {row.parsed?.type && <span className={styles.rowType} data-type={row.parsed.type}>{typeLabel(row.parsed.type)}</span>}
         {(!row.parsed?.type || typeLabel(row.parsed.type) !== scope.text) && <span className={styles.rowScope} data-scope={row.entry.target.scope} title={scope.title}>{scope.text}</span>}
@@ -884,18 +1203,59 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const currentScope = current ? scopeOf(current.entry, currentStore) : null;
   const currentModified = currentParsed?.modified ? relativeTime(currentParsed.modified, i18n.language) : null;
 
+  const cliFilterOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of rows) counts.set(row.entry.target.toolId, (counts.get(row.entry.target.toolId) ?? 0) + 1);
+    return [
+      { value: 'all', label: t('library.memory.cliAll'), note: String(total) },
+      ...memoryAdapters.map((adapter) => ({
+        value: adapter.id,
+        label: adapter.name,
+        note: String(counts.get(adapter.id) ?? 0),
+      })),
+    ];
+  }, [rows, total, memoryAdapters, t]);
+
+  const scopeFilterOptions = useMemo(() => [
+    { value: 'all', label: t('library.memory.scopeAll') },
+    { value: 'global', label: t('library.memory.scopeGlobal') },
+    { value: 'project', label: t('library.memory.scopeProject') },
+  ], [t]);
+
   return <><DocumentWorkspace documentKey={compose ? 'new' : selected} label={t('tools.workspace.view.memory')} toolbarLabel={aggregate ? t('common.memory.toolbar') : undefined} onKeyDown={onEditorKey} backLabel={t('common.memory.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')}
-    heading={aggregate ? t('tools.workspace.view.memory') : undefined}
+    heading={aggregate ? (effectiveViewMode === 'all' ? t('library.memory.allClisHeading') : t('tools.workspace.view.memory')) : undefined}
     count={aggregate && total > 0 ? filtering ? t('common.memory.countFiltered', { filtered: visible.length, total }) : countAll(t('common.memory.countAll', { count: total, stores: t('common.memory.sourceCount', { count: listedStores.length }) }), !!compose || !!selected) : undefined}
     actions={aggregate ? <>
-      {limitation && !master && (writesOff || (!can('edit') && !canCreate))
+      {crossCliAvailable && <Segmented
+        size="sm"
+        className={styles.viewSwitch}
+        label={t('library.memory.viewSwitchAria')}
+        value={effectiveViewMode}
+        onChange={(next) => {
+          void mayLeave().then((ok) => {
+            if (!ok) return;
+            setSelected(null); setOpened(null); setCompose(null); setMode('read');
+            setSource('all'); setCliFilter('all'); setScopeFilter('all'); setKind('all');
+            setViewMode(next);
+          });
+        }}
+        options={[
+          { value: 'single', label: tool },
+          { value: 'all', label: t('library.memory.allClis') },
+        ]}
+      />}
+      {effectiveViewMode === 'single' && (limitation && !master && (writesOff || (!can('edit') && !canCreate))
         ? <Badge title={limitation}><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>
-        : limitation && !master && <Badge title={limitation}><Icon name="info" size={11} />{t('common.memory.noteTitle')}</Badge>}
+        : limitation && !master && <Badge title={limitation}><Icon name="info" size={11} />{t('common.memory.noteTitle')}</Badge>)}
       <IconButton size="sm" className={doc.iconButton} aria-label={t('common.memory.refresh')} title={t('common.memory.refresh')} disabled={refreshing || busy} data-spinning={refreshing || undefined} onClick={() => void reload()} icon={<Icon name="refresh" size={15} />} />
       {canCreate && <IconButton variant="primary" size="sm" aria-label={t('common.memory.create')} disabled={busy || !aggregate || destinations.length === 0} title={destinations.length === 0 && aggregate ? t('common.memory.createUnavailable', { tool }) : t('common.memory.create')} onClick={() => void startCompose()} icon={<Icon name="plus" size={16} />} />}
     </> : undefined}
     search={aggregate && total > 0 ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('common.memory.searchLabel')} placeholder={t('common.memory.searchPlaceholder')} value={query} onChange={setQuery} /> : undefined}
-    filters={aggregate && total > 0 && (listedStores.length > 1 || types.length > 0) ? <>
+    filters={aggregate && total > 0 && (effectiveViewMode === 'all' || listedStores.length > 1 || types.length > 0) ? <>
+      {effectiveViewMode === 'all' && <div className={styles.crossFilters}>
+        <FilterSelect label={t('library.memory.cliFilter')} value={cliFilter} options={cliFilterOptions} triggerDetail={false} onChange={setCliFilter} />
+        <FilterSelect label={t('library.memory.scopeFilter')} value={scopeFilter} options={scopeFilterOptions} triggerDetail={false} onChange={(value) => setScopeFilter(value as 'all' | 'global' | 'project')} />
+      </div>}
       {listedStores.length > 1 && <FilterSelect className={styles.sourceSelect} label={t('common.memory.sourceFilter')} value={source} options={sourceOptions} triggerDetail={false} onChange={setSource} />}
       {types.length > 0 && <div className={styles.typeFilter} data-size="sm" role="group" aria-label={t('common.memory.typeFilter')}>
         {['all', ...types].map(value => <button key={value} type="button" aria-pressed={kind === value} data-active={kind === value || undefined} data-type={value} onClick={() => setKind(value)}>{value === 'all' ? t('common.memory.typeAll') : typeLabel(value)}</button>)}
@@ -948,15 +1308,17 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       <DocumentHeader
         title={currentParsed?.title ?? current.entry.id}
         badges={<>
+          {effectiveViewMode === 'all' && <Badge>{toolLabelOf(current.entry.target.toolId)}</Badge>}
           {currentParsed?.type && <Badge data-type={currentParsed.type}>{typeLabel(currentParsed.type)}</Badge>}
-          {!current.entry.enabled && !can('item_enable') && <Badge data-type="off">{t('common.memory.disabledBadge')}</Badge>}
-          {!can('edit') && !limitation && <Badge><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>}
+          {!current.entry.enabled && !currentCan('item_enable') && <Badge data-type="off">{t('common.memory.disabledBadge')}</Badge>}
+          {!currentCan('edit') && !currentLimitation && <Badge><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>}
         </>}
         tools={<>
-          {can('edit') && <ModeSwitch mode={editing ? 'edit' : 'read'} editable disabled={busy || (reading && !editing)} onChange={next => { if (next === 'edit') void startEdit(); else setMode('read'); }} />}
-          {can('item_enable') && <Toggle checked={current.entry.enabled} label={t('common.memory.enable', { id: current.entry.id })} text={t('common.memory.enabledLabel')} disabled={busy} onChange={value => void setEnabled(value, current.entry.target, current.entry.id)} />}
+          {!remoteTargetId && catalogAdapters.length > 1 && <Button size="sm" variant="ghost" data-memory-copy-cli="" disabled={busy || reading} icon={<Icon name="copy" size={13} />} onClick={() => void openCopyDialog()}>{t('library.memory.copyToCli')}</Button>}
+          {currentCan('edit') && <ModeSwitch mode={editing ? 'edit' : 'read'} editable disabled={busy || (reading && !editing)} onChange={next => { if (next === 'edit') void startEdit(); else setMode('read'); }} />}
+          {currentCan('item_enable') && <Toggle checked={current.entry.enabled} label={t('common.memory.enable', { id: current.entry.id })} text={t('common.memory.enabledLabel')} disabled={busy} onChange={value => void setEnabled(value, current.entry.target, current.entry.id)} />}
           <IconButton size="sm" className={doc.iconButton} aria-expanded={propertiesOpen} aria-label={t('common.memory.pathLayer')} title={t('common.memory.pathLayer')} onClick={() => setPropertiesOpen(value => !value)} icon={<Icon name="info" size={15} />} />
-          {can('delete') && <IconButton size="sm" className={doc.iconButton} data-tone="danger" aria-label={t('common.memory.delete', { id: current.entry.id })} title={t('common.memory.delete', { id: current.entry.id })} disabled={busy} onClick={() => void confirmRemove(current)} icon={<Icon name="trash" size={15} />} />}
+          {currentCan('delete') && <IconButton size="sm" className={doc.iconButton} data-tone="danger" aria-label={t('common.memory.delete', { id: current.entry.id })} title={t('common.memory.delete', { id: current.entry.id })} disabled={busy} onClick={() => void confirmRemove(current)} icon={<Icon name="trash" size={15} />} />}
         </>}
         meta={currentScope || currentModified ? <>
           {currentScope && <span className={styles.metaText} title={currentScope.title}><Icon name={current.entry.target.scope === 'global' ? 'globe' : 'folder'} size={12} />{currentScope.text}</span>}
@@ -964,7 +1326,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         </> : undefined}
       />
       {propertiesPanel}
-      {!can('edit') && limitation && <p className={doc.strip} data-tone="warn"><Icon name="lock" size={14} /><span>{t('tools.memory.readonlyNote', { reason: limitation })}</span></p>}
+      {!currentCan('edit') && currentLimitation && <p className={doc.strip} data-tone="warn"><Icon name="lock" size={14} /><span>{t('tools.memory.readonlyNote', { reason: currentLimitation })}</span></p>}
       {editing
         ? <div className={doc.editor}><CodeEditor key={current.key} label={t('common.memory.textLabel')} format="markdown" value={draft} onChange={setDraft} readOnly={busy} documentId={current.key} /></div>
         : <div className={doc.body} role="region" aria-label={t('common.memory.textLabel')} tabIndex={0}>
@@ -976,7 +1338,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
               ? <div className={doc.pending} role="status" aria-label={t('common.memory.reading')}><span /><span /><span /></div>
               : <p className={doc.empty}>{t('common.memory.readFailed')}</p>}
         </div>}
-      {can('edit') && (editing || dirty) && <DocumentFoot dirty={dirty} note={t('common.memory.saveShortcut', { mod: modLabel })}>
+      {currentCan('edit') && (editing || dirty) && <DocumentFoot dirty={dirty} note={t('common.memory.saveShortcut', { mod: modLabel })}>
         <Button disabled={busy} onClick={() => void stopEdit()}>{dirty ? t('common.memory.discard') : t('common.memory.done')}</Button>
         <Button variant="primary" disabled={busy || !dirty} onClick={() => void saveOpened(false)}>{t('common.memory.save')}</Button>
       </DocumentFoot>}
@@ -998,6 +1360,120 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         <span className="dialog-footer-gap" />
         <Button variant="primary" onClick={() => externalConflict.resolve(true)}>{t('common.memory.externalConfirm')}</Button>
       </div>
+    </div>}
+  </GuideDialog>
+  <GuideDialog
+    wide={!!copyDraft?.conflict}
+    open={!!copyDraft}
+    closeDisabled={copyBusy}
+    title={copyDraft?.conflict ? t('library.memory.copyConflictTitle') : t('library.memory.copyDialogTitle')}
+    hint={copyDraft?.conflict ? t('library.memory.copyConflictHint') : t('library.memory.copyDialogHint')}
+    onClose={() => { if (!copyBusy) { setCopyDraft(null); setCopyTargetAggregate(null); setCopyError(''); } }}
+  >
+    {copyDraft && <div className={styles.copyDialog} data-memory-copy-dialog="">
+      {copyError && <p className={styles.copyError} role="alert">{copyError}</p>}
+      {copyWritableTargets.length === 0 ? (
+        <>
+          <p>{t('library.memory.copyNoTargets')}</p>
+          {copyExcludedTargets.length > 0 && <p className={styles.copyExcluded}>{t('library.memory.copyUnavailableReason', { list: copyExcludedTargets.join('；') })}</p>}
+          <div className="dialog-footer">
+            <span className="dialog-footer-gap" />
+            <Button onClick={() => setCopyDraft(null)}>{t('common.dialog.close')}</Button>
+          </div>
+        </>
+      ) : copyDraft.conflict ? (
+        <>
+          <ConflictCompare
+            title={`${toolLabelOf(copyDraft.targetToolId)} · ${copyDraft.id}`}
+            currentContent={copyDraft.conflict.currentContent}
+            nextContent={copyDraft.text}
+            format="markdown"
+            actions={false}
+            onUseNext={() => undefined}
+            onKeepCurrent={() => undefined}
+          />
+          <div className="dialog-footer">
+            <Button disabled={copyBusy} onClick={() => setCopyDraft((prev) => prev ? { ...prev, conflict: null } : prev)}>{t('common.dialog.back')}</Button>
+            <span className="dialog-footer-gap" />
+            <Button variant="primary" loading={copyBusy} onClick={() => void submitCopyToCli(true)}>{t('library.memory.copyConflictConfirm')}</Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className={styles.copyField}>
+            <span>{t('library.memory.copyTargetCli')}</span>
+            <FilterSelect
+              label={t('library.memory.copyTargetCli')}
+              triggerDetail={false}
+              value={copyDraft.targetToolId}
+              options={copyWritableTargets.map((item) => ({ value: item.id, label: item.name }))}
+              disabled={copyBusy}
+              onChange={(nextTool) => {
+                setCopyDraft((prev) => prev ? {
+                  ...prev,
+                  targetToolId: nextTool,
+                  destination: '',
+                  id: sanitizeCopyId(prev.id, false),
+                  conflict: null,
+                } : prev);
+                void loadCopyTargetAggregate(nextTool);
+              }}
+            />
+          </div>
+          <div className={styles.copyField}>
+            <span>{t('library.memory.copyTargetStore')}</span>
+            {copyLoadingTarget ? (
+              <span className={styles.copyExcluded}>{t('library.memory.loadingTargets')}</span>
+            ) : (
+              <FilterSelect
+                label={t('library.memory.copyTargetStore')}
+                triggerDetail={false}
+                value={copyDraft.destination}
+                options={copyDestinations.map((item) => ({ value: item.value, label: item.label, detail: item.detail, note: item.note }))}
+                disabled={copyBusy || copyDestinations.length === 0}
+                onChange={(value) => setCopyDraft((prev) => prev ? { ...prev, destination: value, conflict: null } : prev)}
+                onPickFolder={copyTargetMemory?.scope.project ? () => void chooseCopyFolder() : undefined}
+                pickFolderLabel={t('common.memory.pickFolder')}
+              />
+            )}
+          </div>
+          <label className={styles.copyField}>
+            <span>{t('library.memory.copyTargetId')}</span>
+            <span className={styles.idInput} data-field-frame="" data-invalid={!!copyIdError || undefined}>
+              <input
+                aria-label={t('library.memory.copyTargetId')}
+                aria-invalid={!!copyIdError}
+                value={copyDraft.id}
+                disabled={copyBusy}
+                spellCheck={false}
+                onChange={(event) => {
+                  const val = event.currentTarget.value;
+                  setCopyDraft((prev) => prev ? { ...prev, id: val, conflict: null } : prev);
+                }}
+              />
+              <span aria-hidden="true">.md</span>
+            </span>
+            <small className={doc.hint} data-tone={copyIdError ? 'error' : undefined}>
+              {copyIdError || t(copyTargetNativeNames ? 'common.memory.nativeIdHint' : 'common.memory.idHint')}
+            </small>
+          </label>
+          {copyExcludedTargets.length > 0 && (
+            <p className={styles.copyExcluded}>{t('library.memory.copyUnavailableReason', { list: copyExcludedTargets.join('；') })}</p>
+          )}
+          <div className="dialog-footer">
+            <Button disabled={copyBusy} onClick={() => setCopyDraft(null)}>{t('common.dialog.cancel')}</Button>
+            <span className="dialog-footer-gap" />
+            <Button
+              variant="primary"
+              loading={copyBusy}
+              disabled={copyBusy || copyLoadingTarget || !copySelectedDestination || !copyIdValue || !!copyIdError}
+              onClick={() => void submitCopyToCli(false)}
+            >
+              {copyBusy ? t('library.memory.copying') : t('library.memory.copySubmit')}
+            </Button>
+          </div>
+        </>
+      )}
     </div>}
   </GuideDialog>
   </>;
