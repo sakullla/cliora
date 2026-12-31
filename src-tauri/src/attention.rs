@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use chrono::{Local, Timelike};
+use chrono::{DateTime, Local, Months, NaiveDate, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
@@ -84,13 +84,61 @@ pub struct AttentionOpenPayload {
     pub target_id: Option<String>,
 }
 
+/// Suppliers report the reset time of one window with a few seconds of difference between reads.
+/// The same value as `PERIOD_DRIFT_MS` in `src/lib/quotaAlerts.ts`, which matches closed alerts.
+const PERIOD_DRIFT_MS: i64 = 120_000;
+const MAX_QUOTA_PERIODS: usize = 512;
+
+/// An alert key without its period, and when that period ends in Unix milliseconds. A key whose
+/// period cannot be read is its own id, which leaves an exact match.
+#[derive(Debug, PartialEq)]
+struct QuotaPeriod {
+    id: String,
+    end: Option<i64>,
+}
+
+impl QuotaPeriod {
+    fn of(key: &str) -> Self {
+        key.match_indices(':')
+            .find_map(|(at, _)| {
+                let end = period_end(&key[at + 1..], key.starts_with("budget:"))?;
+                Some(Self { id: key[..at].to_owned(), end: Some(end) })
+            })
+            .unwrap_or_else(|| Self { id: key.to_owned(), end: None })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.id == other.id
+            && match (self.end, other.end) {
+                (Some(a), Some(b)) => a.abs_diff(b) <= PERIOD_DRIFT_MS as u64,
+                (a, b) => a == b,
+            }
+    }
+}
+
+/// A reset time, or the end of the day or month that `usage::scheduler` puts in a key: budgets
+/// follow the local calendar, a quota without a reset time the UTC day.
+fn period_end(text: &str, local: bool) -> Option<i64> {
+    if let Ok(time) = DateTime::parse_from_rfc3339(text) {
+        return Some(time.timestamp_millis());
+    }
+    let next = match text.len() {
+        10 => NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.succ_opt()?,
+        7 => NaiveDate::parse_from_str(&format!("{text}-01"), "%Y-%m-%d").ok()?.checked_add_months(Months::new(1))?,
+        _ => return None,
+    }
+    .and_hms_opt(0, 0, 0)?;
+    let end = local.then(|| Local.from_local_datetime(&next).earliest()).flatten().map(|time| time.timestamp_millis());
+    Some(end.unwrap_or_else(|| next.and_utc().timestamp_millis()))
+}
+
 pub struct AttentionState {
     snapshot: Mutex<Vec<AttentionSession>>,
     seen: Mutex<HashSet<String>>,
     primed: AtomicBool,
     last_opened: Mutex<Option<String>>,
     completed: Mutex<HashSet<String>>,
-    quota_alert_seen: Mutex<HashSet<String>>,
+    quota_alert_seen: Mutex<Vec<QuotaPeriod>>,
     shortcut_registered: AtomicBool,
     shortcut_error: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
@@ -104,7 +152,7 @@ impl Default for AttentionState {
             primed: AtomicBool::new(false),
             last_opened: Mutex::new(None),
             completed: Mutex::new(HashSet::new()),
-            quota_alert_seen: Mutex::new(HashSet::new()),
+            quota_alert_seen: Mutex::new(Vec::new()),
             shortcut_registered: AtomicBool::new(false),
             shortcut_error: Mutex::new(None),
             last_error: Mutex::new(None),
@@ -192,16 +240,25 @@ impl AttentionState {
 
     /// Deduplicates quota & budget alerts within the same reset/day/month period.
     pub(crate) fn record_quota_alert(&self, key: &str) -> Result<bool, String> {
+        self.record_quota_alert_at(key, Utc::now().timestamp_millis())
+    }
+
+    fn record_quota_alert_at(&self, key: &str, now: i64) -> Result<bool, String> {
         let mut seen = self
             .quota_alert_seen
             .lock()
             .map_err(|_| "注意力状态暂不可用".to_owned())?;
-        if !seen.insert(key.to_owned()) {
+        let period = QuotaPeriod::of(key);
+        // The first time stays the reference, so that small steps never add up to a new period.
+        if seen.iter().any(|known| known.same(&period)) {
             return Ok(false);
         }
-        if seen.len() > 512 {
-            seen.clear();
+        if seen.len() >= MAX_QUOTA_PERIODS {
+            seen.retain(|known| known.end.is_none_or(|end| end + PERIOD_DRIFT_MS >= now));
+            let extra = (seen.len() + 1).saturating_sub(MAX_QUOTA_PERIODS);
+            seen.drain(..extra);
         }
+        seen.push(period);
         Ok(true)
     }
 }
@@ -434,6 +491,44 @@ fn notify_if_needed(
     );
 }
 
+/// Marks every quota and budget notification; its value is the view that explains it.
+const QUOTA_VIEW: &str = "quotaView";
+
+/// What a quota notification carries for its click. A budget has no CLI, and a third-party
+/// quota may have none, so the view is always named.
+fn quota_extras(alert: &crate::usage::QuotaAlert) -> Vec<(&'static str, String)> {
+    // A budget is about spending, which the usage report shows; the quota view has no amounts of it.
+    let view = if alert.kind.ends_with("_budget") { "usage" } else { "quota" };
+    let mut extras = vec![(QUOTA_VIEW, view.to_owned())];
+    if let Some(tool_id) = &alert.tool_id {
+        extras.push(("quotaToolId", tool_id.clone()));
+    }
+    extras
+}
+
+#[derive(Debug, PartialEq)]
+enum ClickTarget {
+    Session { session_id: String, target_id: Option<String> },
+    /// Payload of `cliora:tray-repair`.
+    Quota(serde_json::Value),
+    Main,
+}
+
+fn click_target(extra: &std::collections::HashMap<String, serde_json::Value>) -> ClickTarget {
+    let text = |key: &str| extra.get(key).and_then(|value| value.as_str()).map(str::to_owned);
+    if let Some(session_id) = text("sessionId") {
+        return ClickTarget::Session { session_id, target_id: text("targetId") };
+    }
+    match text(QUOTA_VIEW) {
+        Some(view) => ClickTarget::Quota(serde_json::json!({
+            "page": "connections",
+            "resourceView": view,
+            "toolId": text("quotaToolId"),
+        })),
+        None => ClickTarget::Main,
+    }
+}
+
 pub fn install(app: &AppHandle) {
     let handle = app.clone();
     if let Err(error) = app.notification().on_action(move |action| {
@@ -444,33 +539,13 @@ pub fn install(app: &AppHandle) {
             crate::tray::show_main(&handle);
             return;
         };
-        let extra = active.extra();
-        let session_id = extra
-            .get("sessionId")
-            .and_then(|value| value.as_str())
-            .map(str::to_owned);
-        let target_id = extra
-            .get("targetId")
-            .and_then(|value| value.as_str())
-            .map(str::to_owned);
-        let quota_tool_id = extra
-            .get("quotaToolId")
-            .and_then(|value| value.as_str())
-            .map(str::to_owned);
-        match (session_id, quota_tool_id) {
-            (Some(session_id), _) => open_session(&handle, &session_id, target_id),
-            (None, Some(tool_id)) => {
+        match click_target(active.extra()) {
+            ClickTarget::Session { session_id, target_id } => open_session(&handle, &session_id, target_id),
+            ClickTarget::Quota(payload) => {
                 crate::tray::show_main(&handle);
-                let _ = handle.emit(
-                    "cliora:tray-repair",
-                    serde_json::json!({
-                        "page": "connections",
-                        "resourceView": "quota",
-                        "toolId": tool_id
-                    }),
-                );
+                let _ = handle.emit("cliora:tray-repair", payload);
             }
-            (None, None) => crate::tray::show_main(&handle),
+            ClickTarget::Main => crate::tray::show_main(&handle),
         }
     }) {
         if let Some(state) = app.try_state::<AttentionState>() {
@@ -627,8 +702,8 @@ pub fn notify_quota_alert(
             .id(notification_id(&alert.key))
             .title(&alert.title)
             .body(&alert.detail);
-        if let Some(tool_id) = alert.tool_id.as_deref() {
-            builder = builder.extra("quotaToolId", tool_id);
+        for (key, value) in quota_extras(alert) {
+            builder = builder.extra(key, value);
         }
         if saved.sound {
             builder = builder.sound("default");
@@ -931,6 +1006,114 @@ mod tests {
             reason,
             since_ms: since,
         }
+    }
+
+    fn clicked(kind: &str, tool_id: Option<&str>) -> ClickTarget {
+        let extras = quota_extras(&crate::usage::QuotaAlert {
+            key: "key".into(),
+            kind: kind.into(),
+            severity: "warning".into(),
+            query_id: None,
+            tool_id: tool_id.map(str::to_owned),
+            profile_id: None,
+            title: String::new(),
+            detail: String::new(),
+            remaining_pct: None,
+            created_at: 0,
+        });
+        click_target(&extras.into_iter().map(|(key, value)| (key.to_owned(), value.into())).collect())
+    }
+
+    const HOUR: i64 = 3_600_000;
+
+    fn at(ms: i64) -> String {
+        DateTime::<Utc>::from_timestamp_millis(ms).unwrap().to_rfc3339()
+    }
+
+    #[test]
+    fn a_reset_that_drifts_by_seconds_is_the_same_period() {
+        let state = AttentionState::default();
+        let reset = 1_800_000_000_000;
+        let record = |kind: &str, end: i64| state.record_quota_alert_at(&format!("quota:{kind}:q:m:{}", at(end)), 0).unwrap();
+        assert!(record("low", reset));
+        assert!(!record("low", reset + 3_000));
+        assert!(!record("low", reset - PERIOD_DRIFT_MS));
+        assert!(!record("low", reset + PERIOD_DRIFT_MS));
+        // Measured from the first time, not from the last repeat.
+        assert!(record("low", reset + PERIOD_DRIFT_MS + 1_000));
+        // Low and running out are two alerts, and the next five-hour window is news again.
+        assert!(record("depletion", reset));
+        assert!(!record("depletion", reset + 1_000));
+        assert!(record("low", reset + 5 * HOUR));
+    }
+
+    #[test]
+    fn a_period_is_read_from_every_key_format() {
+        let utc = |text: &str| Some(DateTime::parse_from_rfc3339(text).unwrap().timestamp_millis());
+        let end = |key: &str| QuotaPeriod::of(key).end;
+        assert_eq!(QuotaPeriod::of("quota:low:q:a:b:2027-01-01T08:00:00+08:00"), QuotaPeriod { id: "quota:low:q:a:b".into(), end: utc("2027-01-01T00:00:00Z") });
+        assert_eq!(end("quota:low:q:m:2027-01-01T00:00:00.250Z"), utc("2027-01-01T00:00:00.250Z"));
+        assert_eq!(end("quota:low:q:m:2027-01-01"), utc("2027-01-02T00:00:00Z"));
+        let midnight = |month, day| Local.with_ymd_and_hms(2027, month, day, 0, 0, 0).earliest().map(|time| time.timestamp_millis());
+        assert_eq!(end("budget:daily:2027-01-31"), midnight(2, 1));
+        assert_eq!(end("budget:monthly:2027-01"), midnight(2, 1));
+
+        let state = AttentionState::default();
+        for key in ["budget:daily:2027-01-30", "budget:daily:2027-01-31", "budget:monthly:2027-01", "budget:monthly:2027-02"] {
+            assert!(state.record_quota_alert_at(key, 0).unwrap(), "{key}");
+            assert!(!state.record_quota_alert_at(key, 0).unwrap(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_key_without_a_readable_period_matches_exactly() {
+        let state = AttentionState::default();
+        for key in ["odd", "quota:low:q:m:soon", "quota:low:q:m:2027-13-01", "quota:low:q:m:2027-13-02", "quota:low:q:m:"] {
+            assert_eq!(QuotaPeriod::of(key), QuotaPeriod { id: key.into(), end: None });
+            assert!(state.record_quota_alert_at(key, 0).unwrap());
+            assert!(!state.record_quota_alert_at(key, 0).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_full_record_forgets_ended_periods_first_and_then_the_oldest() {
+        let state = AttentionState::default();
+        let now = 1_800_000_000_000;
+        let key = |id: usize, end: i64| format!("quota:low:q{id}:m:{}", at(end));
+        let current = key(0, now + HOUR);
+        assert!(state.record_quota_alert_at(&current, now).unwrap());
+        for id in 1..MAX_QUOTA_PERIODS {
+            assert!(state.record_quota_alert_at(&key(id, now - HOUR), now).unwrap());
+        }
+        // The current period is the oldest entry, and it survives the ended ones.
+        assert!(state.record_quota_alert_at(&key(1000, now + HOUR), now).unwrap());
+        assert!(!state.record_quota_alert_at(&current, now).unwrap());
+        assert_eq!(state.quota_alert_seen.lock().unwrap().len(), 2);
+
+        for id in 2000..2000 + MAX_QUOTA_PERIODS - 1 {
+            assert!(state.record_quota_alert_at(&key(id, now + HOUR), now).unwrap());
+        }
+        assert_eq!(state.quota_alert_seen.lock().unwrap().len(), MAX_QUOTA_PERIODS);
+        assert!(!state.record_quota_alert_at(&key(1000, now + HOUR), now).unwrap());
+        assert!(state.record_quota_alert_at(&current, now).unwrap(), "only the oldest gave way");
+    }
+
+    #[test]
+    fn a_quota_notification_names_its_view_with_and_without_a_cli() {
+        let payload = |view: &str, tool: Option<&str>| {
+            ClickTarget::Quota(serde_json::json!({ "page": "connections", "resourceView": view, "toolId": tool }))
+        };
+        assert_eq!(clicked("low_remaining", Some("codex")), payload("quota", Some("codex")));
+        assert_eq!(clicked("depletion_risk", None), payload("quota", None));
+        assert_eq!(clicked("daily_budget", None), payload("usage", None));
+        assert_eq!(clicked("monthly_budget", None), payload("usage", None));
+    }
+
+    #[test]
+    fn a_session_notification_still_opens_its_session() {
+        let extra = [("sessionId".to_owned(), "s1".into()), ("targetId".to_owned(), "host".into())].into();
+        assert_eq!(click_target(&extra), ClickTarget::Session { session_id: "s1".into(), target_id: Some("host".into()) });
+        assert_eq!(click_target(&Default::default()), ClickTarget::Main);
     }
 
     #[test]

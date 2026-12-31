@@ -1,29 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { mapSettled } from '../../lib/mapSettled';
-import { native, nativeAvailable, onQuotaAlert, onUsageUpdated } from '../../lib/native';
-import type { QuotaAlert, UsageCache, UsageQuery, UsageSample } from '../../types/usage';
+import { native, nativeAvailable, onUsageUpdated } from '../../lib/native';
+import { quotaAlerts } from '../../lib/quotaAlerts';
+import { useQuotaPreferences } from './useQuotaAlerts';
+import type { UsageCache, UsageQuery, UsageSample } from '../../types/usage';
 
-function mergeAlerts(newer: QuotaAlert[], older: QuotaAlert[]) {
-  const keys = new Set(newer.map(item => item.key));
-  return [...newer, ...older.filter(item => !keys.has(item.key))];
-}
+type Readings = { queries: UsageQuery[]; cache: UsageCache[]; loaded: boolean; failed: boolean };
 
-function currentBudget(item: QuotaAlert) {
-  if (item.kind !== 'daily_budget' && item.kind !== 'monthly_budget') return false;
-  const now = new Date();
-  const created = new Date(item.createdAt * 1000);
-  return created.getFullYear() === now.getFullYear() && created.getMonth() === now.getMonth()
-    && (item.kind === 'monthly_budget' || created.getDate() === now.getDate());
-}
-
-type Readings = { queries: UsageQuery[]; cache: UsageCache[] };
-
-/** The workbench and overview share one passive subscription per visible view.
+/** Alerts go to the shared list (`quotaAlerts`), where the app also puts what the backend pushes.
+ * The workbench and overview share one passive subscription per visible view.
  * Subscription events cannot change history spend. Only full reads scan budgets.
  * When the Tools page owns the readings, ask its existing loader to update. */
 export function useQuotaFeed(active: boolean, reloadOwner?: (force?: boolean) => Promise<void>) {
-  const [readings, setReadings] = useState<Readings>({ queries: [], cache: [] });
-  const [alerts, setAlerts] = useState<QuotaAlert[]>([]);
+  const [readings, setReadings] = useState<Readings>({ queries: [], cache: [], loaded: false, failed: false });
+  const preferences = useQuotaPreferences();
   const reload = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
@@ -34,7 +24,6 @@ export function useQuotaFeed(active: boolean, reloadOwner?: (force?: boolean) =>
     let queued = false;
     let fullRead = false;
     let ownerNeedsUpdate = false;
-    const received = new Map<string, QuotaAlert>();
 
     function load(full: boolean, updateOwner: boolean): Promise<void> {
       if (disposed) return Promise.resolve();
@@ -52,7 +41,7 @@ export function useQuotaFeed(active: boolean, reloadOwner?: (force?: boolean) =>
           const includeBudgets = fullRead;
           const notifyOwner = ownerNeedsUpdate;
           fullRead = ownerNeedsUpdate = false;
-          received.clear();
+          const since = quotaAlerts.beginRead();
           const [data, list] = await Promise.all([
             reloadOwner
               ? (notifyOwner ? reloadOwner(false).catch(() => {}) : undefined)
@@ -61,12 +50,13 @@ export function useQuotaFeed(active: boolean, reloadOwner?: (force?: boolean) =>
           ]);
           if (disposed) return;
           if (data && Array.isArray(data[0]) && Array.isArray(data[1])) {
-            setReadings({ queries: data[0], cache: data[1] });
+            setReadings({ queries: data[0], cache: data[1], loaded: true, failed: false });
+          } else if (!reloadOwner) {
+            // The last readings stay.
+            setReadings(previous => ({ ...previous, failed: true }));
           }
           if (Array.isArray(list)) {
-            // A push received while reading takes precedence over the older snapshot.
-            const latest = mergeAlerts([...received.values()].reverse(), list);
-            setAlerts(previous => includeBudgets ? latest : mergeAlerts(latest, previous.filter(currentBudget)));
+            quotaAlerts.finishRead(since, list, includeBudgets);
           }
         } while (queued && !disposed);
       })().finally(() => { inFlight = null; });
@@ -85,11 +75,6 @@ export function useQuotaFeed(active: boolean, reloadOwner?: (force?: boolean) =>
         void load(false, true);
       }, 50);
     }).then(listen).catch(() => {});
-    void onQuotaAlert(alert => {
-      if (disposed || !alert?.key) return;
-      if (inFlight) received.set(alert.key, alert);
-      setAlerts(previous => mergeAlerts([alert], previous));
-    }).then(listen).catch(() => {});
     void load(true, false);
     return () => {
       disposed = true;
@@ -97,9 +82,9 @@ export function useQuotaFeed(active: boolean, reloadOwner?: (force?: boolean) =>
       reload.current = async () => {};
       for (const remove of stop) remove();
     };
-  }, [active, reloadOwner]);
+  }, [active, reloadOwner, preferences]);
 
-  return { ...readings, alerts, reload };
+  return { ...readings, reload };
 }
 
 type QuerySamples = { version: string; samples: UsageSample[] };

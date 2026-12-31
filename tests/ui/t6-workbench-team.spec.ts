@@ -259,7 +259,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(pane2.locator('[data-acp-composer] textarea')).toHaveValue('直接总结当前变更');
   });
 
-  test('R8/R12: HostPicker zero-probe-on-open + manual RTT probe, QuotaOverview on UsageDashboard & passive WorkbenchQuotaHint (EN dark theme)', async ({ page }) => {
+  test('R8/R12: HostPicker zero-probe-on-open + manual RTT probe, QuotaOverview in Records & passive WorkbenchQuotaHint (EN dark theme)', async ({ page }) => {
     await page.addInitScript(() => {
       const probeCalls: string[] = [];
       const hosts = [
@@ -363,7 +363,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
             if (command === 'list_usage_cache') return quotaCache;
             if (command === 'list_usage_samples') return [];
             if (command === 'list_quota_alerts') {
-              return [{ key: 'a1', severity: 'warning', title: 'Codex Plus 15% left', detail: 'Below 20% threshold', toolId: 'codex' }];
+              return [{ key: `quota:low:q1:m1:${new Date(Date.now() + 3600_000).toISOString()}`, kind: 'low_remaining', severity: 'warning', title: '后端标题', detail: '后端说明', queryId: 'q1', toolId: 'codex', remainingPct: 15 }];
             }
             if (command === 'list_workbench_sessions') {
               return [{ id: 't1', toolId: 'codex', projectId: null, directory: '/tmp/repo', mode: 'normal', running: true, exitCode: null, startedAt: 1 }];
@@ -424,11 +424,11 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
 
     // 3) Passive WorkbenchQuotaHint displays warning alert in rail auxiliary footer.
     await expect(page.locator('[data-workbench-quota-hint]')).toBeVisible();
-    await expect(page.locator('[data-workbench-quota-hint]')).toContainText('Codex Plus 15% left');
+    await expect(page.locator('[data-workbench-quota-hint]')).toContainText('Codex Plus · 5h Window · 15% left');
 
-    // 4) Navigate to Records -> Usage and verify QuotaOverview is mounted cleanly.
+    // 4) Navigate to Records -> Quotas and verify QuotaOverview is mounted cleanly.
     await page.getByRole('navigation').getByRole('button', { name: 'Records', exact: true }).click();
-    await page.getByRole('tab', { name: 'Usage', exact: true }).click();
+    await page.getByRole('tab', { name: 'Quotas', exact: true }).click();
     await expect(page.locator('[data-quota-overview]')).toBeVisible();
     await expect(page.locator('[data-quota-overview]')).toContainText('Codex Plus');
   });
@@ -762,7 +762,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     expect(reqs[2].request.systemPrompt).toBeUndefined();
   });
 
-  test('R8: cliora:quota-alert deduplicates banner, suppresses after dismiss, updates WorkbenchQuotaHint live & routes daily_budget/tool alerts', async ({ page }) => {
+  test('R8: cliora:quota-alert shows one notice, stays closed after dismiss, updates WorkbenchQuotaHint live & routes daily_budget/tool alerts', async ({ page }) => {
     await page.addInitScript(() => {
       const workspaceCalls: string[] = [];
       const tools = [
@@ -882,6 +882,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
                   language: 'zh',
                   remote_ssh_enabled: false,
                   onboarding_completed: true,
+                  notifications: { dailyCostBudgetUsd: 10 },
                 },
                 tools: tools.map((item) => ({ id: item.id, name: item.name })),
               };
@@ -965,72 +966,66 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await page.goto('/');
 
     // 1) Emit live daily_budget alert (does not emit cliora:usage-updated).
+    const today = await page.evaluate(() => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`; });
     const dailyAlert = {
-      key: 'budget:day:2026-12-31',
+      key: `budget:daily:${today}`,
       kind: 'daily_budget' as const,
       severity: 'warning' as const,
-      title: '今日估算花费已达预算上限',
-      detail: '今日 $12.50 / 上限 $10.00',
+      title: '后端标题',
+      detail: '后端说明',
       toolId: null,
       queryId: null,
       remainingPct: null,
       createdAt: Date.now(),
     };
-    await emitSyntheticQuotaAlert(page, dailyAlert);
-
-    // Banner appears once, and WorkbenchQuotaHint updates live on cliora:quota-alert!
-    const dailyBanner = page.locator('[data-quota-alert-banner="budget:day:2026-12-31"]');
-    await expect(dailyBanner).toBeVisible();
-    await expect(dailyBanner).toContainText('今日估算花费已达预算上限');
     const hint = page.locator('[data-workbench-quota-hint]');
-    await expect(hint).toBeVisible();
-    await expect(hint).toContainText('今日估算花费已达预算上限');
-
-    // Duplicate alert with same key does not create a second banner.
-    await emitSyntheticQuotaAlert(page, { ...dailyAlert, detail: '重复事件不应重复渲染' });
-    await expect(page.locator('[data-quota-alert-banner="budget:day:2026-12-31"]')).toHaveCount(1);
-
-    // Clicking daily_budget alert in WorkbenchQuotaHint routes to Records -> Usage (not Tools!).
-    await hint.click();
-    await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('[data-quota-overview]')).toBeVisible();
-
-    // Return to Workbench, then click daily_budget banner CTA -> also jumps to Records -> Usage.
-    await page.getByRole('navigation').getByRole('button', { name: '工作台', exact: true }).click();
-    await dailyBanner.getByRole('button', { name: '查看用量' }).click();
-    await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveAttribute('aria-selected', 'true');
-
-    // Dismiss daily_budget banner -> re-emitting same key stays suppressed.
-    await dailyBanner.getByRole('button', { name: '关闭额度提醒' }).click();
-    await expect(dailyBanner).toHaveCount(0);
+    await expect(hint).toBeAttached();
     await emitSyntheticQuotaAlert(page, dailyAlert);
-    await expect(dailyBanner).toHaveCount(0);
 
-    // 2) Emit tool quota alert -> click banner CTA -> navigates to Tools (codex) with QuotaOverview auto-expanded.
-    const toolAlert = {
-      key: 'quota:codex:low',
-      kind: 'low_remaining' as const,
-      severity: 'critical' as const,
-      title: 'Codex 订阅剩余不足 15%',
-      detail: '5h Window 剩余 15%',
+    // The workbench updates live on cliora:quota-alert, in one place and without a full-width banner.
+    const daily = page.locator('[data-quota-alert="budget:daily"]:visible');
+    await expect(daily).toHaveCount(1);
+    await expect(hint).toContainText('今日估算费用已达到预算上限');
+    await expect(page.locator('.status-banner')).toHaveCount(0);
+
+    // The same alert again does not create a second notice.
+    await emitSyntheticQuotaAlert(page, { ...dailyAlert, detail: '重复事件不应重复渲染' });
+    await expect(daily).toHaveCount(1);
+
+    // A budget leads to the costs (not Tools!), where the same notice stands once.
+    await daily.getByRole('button', { name: '查看费用' }).click();
+    await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(daily).toHaveCount(1);
+
+    // Dismiss it there -> gone in the workbench too, and re-emitting the same key stays suppressed.
+    await daily.getByRole('button', { name: '本周期内不再提醒' }).click();
+    await expect(daily).toHaveCount(0);
+    await page.getByRole('navigation').getByRole('button', { name: '工作台', exact: true }).click();
+    await emitSyntheticQuotaAlert(page, dailyAlert);
+    await expect(hint).toBeAttached();
+    await expect(daily).toHaveCount(0);
+
+    // 2) A quota alert -> its link opens the quota view on that quota, which links on to its CLI.
+    await emitSyntheticQuotaAlert(page, {
+      key: `quota:low:q-codex:m-codex:${new Date(Date.now() + 3600_000).toISOString()}`,
+      kind: 'low_remaining',
+      severity: 'critical',
+      title: '后端标题',
+      detail: '后端说明',
       toolId: 'codex',
       queryId: 'q-codex',
       remainingPct: 15,
       createdAt: Date.now(),
-    };
-    await emitSyntheticQuotaAlert(page, toolAlert);
-    const toolBanner = page.locator('[data-quota-alert-banner="quota:codex:low"]');
-    await expect(toolBanner).toBeVisible();
-    await toolBanner.getByRole('button', { name: '查看额度' }).click();
-
-    const overview = page.locator('[data-quota-overview]:visible');
-    await expect(overview).toBeVisible();
-    await expect(overview.locator('[data-quota-card="q-codex"]')).toBeVisible();
-    await expect(overview.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+    });
+    await hint.getByRole('button', { name: '查看额度', exact: true }).click();
+    await expect(page.getByRole('tab', { name: '额度', exact: true })).toHaveAttribute('aria-selected', 'true');
+    const card = page.locator('[data-quota-card="q-codex"]');
+    await expect(card).toBeFocused();
+    await card.getByRole('button', { name: /配置$/ }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__r8WorkspaceCalls)).toContain('codex');
   });
 
-  test('R8: cliora:tray-repair resourceView=quota navigates to Tools and auto-expands QuotaOverview for toolId=null and toolId=codex', async ({ page }) => {
+  test('R8: cliora:tray-repair resourceView=quota opens the quota view for toolId=null and toolId=codex, which links to the CLI', async ({ page }) => {
     await page.addInitScript(() => {
       const workspaceCalls: string[] = [];
       const tools = [
@@ -1158,7 +1153,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await page.goto('/');
     await page.getByRole('navigation').getByRole('button', { name: '首页', exact: true }).click();
 
-    // 1) Third-party quota tray-repair (toolId: null) must NOT early-return; navigates to Tools and auto-expands QuotaOverview.
+    // 1) Third-party quota tray-repair (toolId: null) must NOT early-return; it opens the full quota view.
     await emitSyntheticTrayRepair(page, {
       page: 'connections',
       resourceView: 'quota',
@@ -1172,14 +1167,11 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     const overview = page.locator('[data-quota-overview]');
     await expect(overview).toBeVisible();
     await expect(overview.locator('[data-quota-card="q-third-party"]')).toBeVisible();
-    await expect(overview.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
-
-    // Collapse QuotaOverview and switch away to Home before testing toolId='codex'.
-    await overview.getByRole('button', { name: '收起' }).click();
-    await expect(overview.locator('[data-quota-card="q-codex"]')).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: '额度', exact: true })).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('navigation').getByRole('button', { name: '首页', exact: true }).click();
+    await expect(overview).toHaveCount(0);
 
-    // 2) Tool-specific quota tray-repair (toolId: 'codex') navigates to Tools (codex) and auto-expands QuotaOverview.
+    // 2) Tool-specific quota tray-repair (toolId: 'codex') opens the view on the quota of codex, and its repair link reaches the tools page.
     await emitSyntheticTrayRepair(page, {
       page: 'connections',
       resourceView: 'quota',
@@ -1191,8 +1183,9 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     });
 
     await expect(overview).toBeVisible();
-    await expect(overview.locator('[data-quota-card="q-codex"]')).toBeVisible();
-    await expect(overview.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+    const card = overview.locator('[data-quota-card="q-codex"]');
+    await expect(card).toBeFocused();
+    await card.getByRole('button', { name: /配置$/ }).click();
     await expect.poll(() => page.evaluate(() => (window as any).__trayWorkspaceCalls)).toContain('codex');
   });
 

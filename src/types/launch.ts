@@ -248,7 +248,8 @@ export type TrayStatus = { available: boolean; error: string | null };
 
 export type TrayRepairTarget = {
   page: 'home' | 'connections' | 'settings';
-  resourceView?: 'config' | 'mcp' | 'skills' | 'quota' | null;
+  /** `quota` and `usage` open the views of 记录 with that name. */
+  resourceView?: 'config' | 'mcp' | 'skills' | 'quota' | 'usage' | null;
   toolId: string | null;
   scope: 'global' | 'project' | null;
   projectId: string | null;

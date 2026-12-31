@@ -267,7 +267,7 @@ test('the three visible limits prioritize blockers and keep the period, the full
   expect(await cards.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-quota-metric'))))
     .toEqual(['normal', 'low', 'small', 'spent', 'expired', 'over']);
   await expect(cards.nth(2)).toContainText('剩余 0.001 次');
-  await expect(cards.nth(2)).toContainText('即将用尽');
+  await expect(cards.nth(2)).toContainText('余量偏低');
   await expect(cards.nth(4)).toContainText('已到期');
   await expect(cards.nth(4)).toContainText('有效期至');
 });

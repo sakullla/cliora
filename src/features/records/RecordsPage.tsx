@@ -31,6 +31,7 @@ import { extractLaunchStage, extractRemoteAgentFailure, formatFailure } from '..
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { cappedLaunchMode } from '../../types/launch';
 import { canResumeRemoteAsConversation, failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
+import { QuotaOverview, type QuotaFocus } from '../tools/QuotaOverview';
 import { UsageDashboard, type UsageNotify } from './UsageDashboard';
 import { SessionReader, type ReaderTools } from './SessionReader';
 import { childTitle, childTrail } from './SessionAssociation';
@@ -121,20 +122,25 @@ function rangeCaption(from: string, to: string) {
 }
 type ShownResume = { mode: 'normal' | 'yolo'; picked: boolean; interaction: 'acp' | 'terminal'; place: 'workbench' | 'external' | null };
 
-export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent = null, onOpenProjects, onOpenConnections, onWorkbenchSession, onWorkbenchFailure }: { active: boolean; remoteTargetId?: string; tools: AdapterDescriptor[]; tabIntent?: { tab: 'sessions' | 'usage'; sessionId?: string; token: number } | null; onOpenProjects: () => void; onOpenConnections?: (toolId?: string) => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
+export type RecordsTab = 'sessions' | 'usage' | 'quota';
+export type RecordsTabIntent = { tab: RecordsTab; sessionId?: string; /** The quota to find in the 额度 tab. */ focus?: { queryId?: string | null; toolId?: string | null }; token: number };
+
+export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent = null, onOpenProjects, onOpenConnections, onWorkbenchSession, onWorkbenchFailure }: { active: boolean; remoteTargetId?: string; tools: AdapterDescriptor[]; tabIntent?: RecordsTabIntent | null; onOpenProjects: () => void; onOpenConnections?: (toolId?: string, profileId?: string | null) => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
   const { t } = useTranslation();
   const remoteReads = useRemoteReads(remoteTargetId, '', active);
   const native = remoteReads.native;
-  const [tab, setTab] = useState<'sessions' | 'usage'>('sessions');
+  const [tab, setTab] = useState<RecordsTab>('sessions');
+  const [quotaFocus, setQuotaFocus] = useState<QuotaFocus | null>(null);
   const handledTabIntent = useRef<number | null>(null);
   useEffect(() => {
     if (!active || !tabIntent || handledTabIntent.current === tabIntent.token) return;
     handledTabIntent.current = tabIntent.token;
-    if (tabIntent.tab === 'usage' && remoteTargetId !== 'local') return;
+    if (tabIntent.tab !== 'sessions' && remoteTargetId !== 'local') return;
     if (tabIntent.sessionId) {
       openSession(tabIntent.sessionId);
       return;
     }
+    if (tabIntent.tab === 'quota') setQuotaFocus(tabIntent.focus ? { ...tabIntent.focus, token: tabIntent.token } : null);
     setTab(tabIntent.tab);
   }, [active, tabIntent?.tab, tabIntent?.sessionId, tabIntent?.token, remoteTargetId]);
   // Find, reading options and place per conversation. The page owns them so a hidden page
@@ -1421,10 +1427,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     <h1 tabIndex={-1} ref={headingRef}>{t('common.pages.records.title')}</h1>
     <Tabs variant="quiet" className={styles.tabs} label={t('records.page.typesAria')} idBase="records" value={tab} onChange={setTab} options={[
       { value: 'sessions', label: t('records.page.sessions') },
-      ...(remoteTargetId === 'local' ? [{ value: 'usage' as const, label: t('records.page.usage') }] : []),
+      ...(remoteTargetId === 'local' ? [{ value: 'usage' as const, label: t('records.page.usage') }, { value: 'quota' as const, label: t('records.page.quota') }] : []),
     ]} />
     {tab === 'usage' && <div className={styles.usageActions} ref={setUsageActions} />}
-    <IconButton size="sm" variant="ghost" className={styles.refresh} icon={<Icon name="refresh" size={16} />} loading={refreshing} disabled={backgroundScanning} title={t(refreshing ? 'records.page.refreshing' : 'records.page.refresh')} aria-label={t(remoteTargetId === 'local' ? 'records.page.refreshAria' : 'records.page.remoteRefreshAria')} onClick={() => void refresh()} />
+    {tab !== 'quota' && <IconButton size="sm" variant="ghost" className={styles.refresh} icon={<Icon name="refresh" size={16} />} loading={refreshing} disabled={backgroundScanning} title={t(refreshing ? 'records.page.refreshing' : 'records.page.refresh')} aria-label={t(remoteTargetId === 'local' ? 'records.page.refreshAria' : 'records.page.remoteRefreshAria')} onClick={() => void refresh()} />}
     {tab === 'sessions' && <>
       <SearchField className={styles.searchBox} inputRef={queryInput} label={t('records.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={value => { pendingQueryKey.current = null; setSearch(value); }} placeholder={t(remoteTargetId === 'local' ? 'records.page.searchPlaceholder' : 'records.page.remoteSearchPlaceholder')}
         onKeyDown={event => {
@@ -1598,7 +1604,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       </div>
     </div>
     {remoteTargetId === 'local' && <div className={styles.usagePane} {...tabPanelProps('records', 'usage')} hidden={tab !== 'usage'}><UsageDashboard actions={usageActions} search={search} onSearchChange={setSearch} favoriteOnly={favoriteOnly} onClearSearch={() => setSearch('')} onClearFavoriteOnly={() => setFavoriteOnly(false)} active={active && tab === 'usage'} tools={tools} projects={projects} prices={prices} onPricesChange={setPrices}
-      scanVersion={scanVersion} scanning={scanning || backgroundScanning} lastScanAt={lastScanAt} onOpenSession={openSession} onOpenConnections={onOpenConnections} notify={notify} /></div>}
+      scanVersion={scanVersion} scanning={scanning || backgroundScanning} lastScanAt={lastScanAt} onOpenSession={openSession} onOpenQuota={() => { setQuotaFocus(null); setTab('quota'); }} notify={notify} /></div>}
+    {remoteTargetId === 'local' && <div className={styles.usagePane} {...tabPanelProps('records', 'quota')} hidden={tab !== 'quota'}><QuotaOverview active={active && tab === 'quota'} tools={tools} focus={quotaFocus} onOpenConfig={onOpenConnections} onOpenPlace={setTab} /></div>}
     </div>
     <GuideDialog
       open={batchDialogOpen}

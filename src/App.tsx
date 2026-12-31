@@ -48,6 +48,7 @@ const AgentTeamSettings = lazy(() => import('./features/settings/AgentTeamSettin
 const TerminalDisplaySettings = lazy(() => import('./features/settings/TerminalSettings').then((module) => ({ default: module.TerminalDisplaySettings })));
 const WorktreeSettings = lazy(() => import('./features/settings/WorktreeSettings').then((module) => ({ default: module.WorktreeSettings })));
 const ToolWorkspacePage = lazy(() => import('./features/tools/ToolWorkspace').then((module) => ({ default: module.ToolWorkspacePage })));
+import type { QuotaProfileSwitch } from './features/sessions/WorkbenchQuotaHint';
 import type { WorkspaceOpenIntent } from './features/tools/ToolWorkspace';
 import type { LibraryMcpSpotlight, LibrarySkillSpotlight } from './features/library/LibraryPage';
 import { failedInWorkbench, recentResumePlan, withinSettingsLimit, workbenchSessionId, type WorkbenchFailure } from './features/sessions/workbenchLaunch';
@@ -66,7 +67,7 @@ import { INTERFACE_DENSITY_PREFERENCES, setInterfaceDensity, useInterfaceDensity
 import { useToasts } from './lib/toast';
 import { browserBootstrap } from './types/domain';
 import type { ApiError, Bootstrap, Theme } from './types/domain';
-import type { NotificationPreferences } from './types/attention';
+import { notificationPreferences, type NotificationPreferences } from './types/attention';
 import type { HistorySession } from './types/history';
 import type { Project, TrayRepairTarget, TwiglaneFeedbackPreview, TwiglaneReviewSignal, WorkbenchSession } from './types/launch';
 import type { LaunchMode } from './types/launch';
@@ -74,7 +75,11 @@ import type { LibraryTitle, LibraryKind } from './types/library';
 import type { AdapterCatalog, AdapterDescriptor, ApplyComparison, ProfileChoice } from './types/native';
 import type { RemoteTarget } from './types/remote';
 import type { MobileRemoteStatus } from './types/mobileRemote';
-import type { QuotaAlert } from './types/usage';
+import type { UsageCache, UsageQuery } from './types/usage';
+import { quotaAlerts } from './lib/quotaAlerts';
+import { useQuotaPlaceShown } from './features/tools/useQuotaAlerts';
+import { describeQuotaMatter, quotaPlaceOf } from './features/tools/QuotaNotice';
+import type { RecordsTabIntent } from './features/records/RecordsPage';
 
 type Page = 'home' | 'sessions' | 'connections' | 'library' | 'records';
 
@@ -336,10 +341,11 @@ export default function App() {
   const [paletteReload, setPaletteReload] = useState(0);
   const [spotlight, setSpotlight] = useState<Spotlight | null>(null);
   const [librarySectionIntent, setLibrarySectionIntent] = useState<{ section: 'mcp' | 'skill'; token: number } | null>(null);
-  const [recordsTabIntent, setRecordsTabIntent] = useState<{ tab: 'sessions' | 'usage'; sessionId?: string; token: number } | null>(null);
+  const [recordsTabIntent, setRecordsTabIntent] = useState<RecordsTabIntent | null>(null);
   const [trayRepair, setTrayRepair] = useState<TrayRepairTarget | null>(null);
-  const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([]);
-  const dismissedQuotaAlertKeys = useRef<Set<string>>(new Set());
+  const quotaToast = useRef('');
+  const toastsRef = useRef(toasts);
+  toastsRef.current = toasts;
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
   const hasVisibleToolsRef = useRef(false);
@@ -566,40 +572,12 @@ export default function App() {
         openSettingsRef.current({ tab: 'launch', anchor: 'settings-terminal' });
         return;
       }
-      // A home project repair names a local project, and quota repair targets local quota
-      // overviews; both go through the guarded move to the local host.
-      const isQuotaRepair = event.payload.page === 'connections' && event.payload.resourceView === 'quota';
-      if (isQuotaRepair) {
-        if (loadedRef.current && !hasVisibleToolsRef.current) {
-          void transitionRef.current('records', 'local').then((allowed) => {
-            if (!active || !allowed) return;
-            pageScroll.cancel();
-            setScrollIntent((value) => value + 1);
-            setRecordsTabIntent((prev) => ({ tab: 'usage', token: Math.max(Date.now(), (prev?.token ?? 0) + 1) }));
-          });
-          return;
-        }
-        // Route quota repair through the unified toolIntent/openSequence path so switching
-        // from a remote SSH host back to local never races with a stale openSequence/openIntent.
-        void transitionRef.current('connections', 'local').then((allowed) => {
-          if (!active || !allowed) return;
-          pageScroll.cancel();
-          setScrollIntent((value) => value + 1);
-          const requestedTool = event.payload.toolId;
-          const targetToolId = requestedTool && (!loadedRef.current || visibleToolIdsRef.current.has(requestedTool))
-            ? requestedTool
-            : selectedToolRef.current;
-          if (targetToolId) setTool(targetToolId);
-          setToolIntent({
-            resource: 'config',
-            scope: event.payload.scope ?? 'global',
-            projectPath: event.payload.projectPath ?? '',
-            focusQuota: true,
-          });
-          setToolOpenSequence((value) => value + 1);
-        });
+      // Quotas and costs belong to this computer; what needs a repair links on to its configuration there.
+      if (event.payload.resourceView === 'quota' || event.payload.resourceView === 'usage') {
+        openRecordsView(event.payload.resourceView, { toolId: event.payload.toolId });
         return;
       }
+      // A home project repair names a local project and goes through the guarded move to the local host.
       const host = event.payload.page === 'home' && event.payload.projectId
         ? 'local'
         : activeHost.current;
@@ -640,15 +618,21 @@ export default function App() {
     let unlisten: (() => void) | null = null;
     void onQuotaAlert((alert) => {
       if (disposed || !alert?.key) return;
-      if (dismissedQuotaAlertKeys.current.has(alert.key)) return;
-      setQuotaAlerts((prev) => {
-        const idx = prev.findIndex((item) => item.key === alert.key);
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = alert;
-          return next;
-        }
-        return [...prev, alert];
+      quotaAlerts.push(alert);
+      if (!quotaAlerts.announce(alert) || quotaAlerts.hasPlace()) return;
+      // Saved readings only, for the names and the reset time. Without them the words stay general.
+      void Promise.all([native.listUsageQueries(), native.listUsageCache()]).catch(() => [[], []] as [UsageQuery[], UsageCache[]]).then(([queries, cache]) => {
+        const matter = quotaAlerts.matters().find((item) => item.alerts.some((entry) => entry.key === alert.key));
+        if (disposed || !matter || quotaAlerts.hasPlace()) return;
+        const place = quotaPlaceOf(matter);
+        const { title, detail } = describeQuotaMatter(matter, queries ?? [], cache ?? [], quotaAlerts.preferences(), Date.now());
+        const text = [activeHost.current === 'local' ? '' : i18n.t('tools.quotaAlert.local'), title, detail].filter(Boolean).join(' · ');
+        quotaToast.current = text;
+        toastsRef.current.showAction(text, {
+          label: i18n.t(place === 'usage' ? 'tools.quotaAlert.openUsage' : 'tools.quotaAlert.openQuota'),
+          run: () => openRecordsView(place, { queryId: matter.queryId, toolId: matter.toolId }),
+          onClose: () => quotaAlerts.close(matter.alerts),
+        }, 'warning');
       });
     }).then((fn) => {
       if (disposed) {
@@ -663,6 +647,21 @@ export default function App() {
       unlisten = null;
     };
   }, []);
+  // A view with its own place for alerts takes over from the passing message.
+  const quotaPlaceShown = useQuotaPlaceShown();
+  useEffect(() => {
+    if (quotaPlaceShown && quotaToast.current && toasts.notice?.text === quotaToast.current) toasts.dismiss('status');
+  }, [quotaPlaceShown, toasts.notice]);
+  // Before the first read of any view, so that it already follows the saved threshold.
+  const quotaSettings = notificationPreferences(bootstrap.preferences.notifications);
+  useLayoutEffect(() => {
+    quotaAlerts.setPreferences({
+      enabled: quotaSettings.quotaAlertsEnabled !== false,
+      lowPct: quotaSettings.quotaLowThresholdPct ?? 20,
+      dailyBudget: quotaSettings.dailyCostBudgetUsd ?? null,
+      monthlyBudget: quotaSettings.monthlyCostBudgetUsd ?? null,
+    });
+  }, [quotaSettings.quotaAlertsEnabled, quotaSettings.quotaLowThresholdPct, quotaSettings.dailyCostBudgetUsd, quotaSettings.monthlyCostBudgetUsd]);
 
   // 入站深链走同一条路径：cliora://workspace 先读取清单预览，cliora://review 的接收回执与返回
   // 事件则交给 native 校验并更新内存态注册表，再决定定位会话还是让工作台重读。冷启动链接与运行中
@@ -1060,41 +1059,17 @@ export default function App() {
   }
   newSessionRef.current = canStartSession ? startNewSession : null;
 
-  function dismissQuotaAlert(key: string) {
-    dismissedQuotaAlertKeys.current.add(key);
-    setQuotaAlerts((prev) => prev.filter((item) => item.key !== key));
-  }
-
-  const openRecordsUsage = useCallback(() => {
+  /** Every quota entry opens the same view: what it is about is found and focused there. */
+  const openRecordsView = useCallback((tab: 'usage' | 'quota', focus?: { queryId?: string | null; toolId?: string | null }) => {
     void transitionRef.current('records', 'local').then((allowed) => {
       if (!allowed) return;
       pageScroll.cancel();
       setScrollIntent((value) => value + 1);
-      setRecordsTabIntent((prev) => ({ tab: 'usage', token: Math.max(Date.now(), (prev?.token ?? 0) + 1) }));
+      setRecordsTabIntent((prev) => ({ tab, focus, token: Math.max(Date.now(), (prev?.token ?? 0) + 1) }));
     });
   }, [pageScroll.cancel]);
-
-  function openQuotaAlertTarget(alert: QuotaAlert) {
-    if (alert.kind === 'daily_budget' || alert.kind === 'monthly_budget') {
-      openRecordsUsage();
-      return;
-    }
-    const targetToolId = alert.toolId && visible.some((item) => item.id === alert.toolId)
-      ? alert.toolId
-      : selectedTool;
-    if (!targetToolId) {
-      openRecordsUsage();
-      return;
-    }
-    void transitionRef.current('connections', 'local').then((allowed) => {
-      if (!allowed) return;
-      pageScroll.cancel();
-      setScrollIntent((value) => value + 1);
-      setTool(targetToolId);
-      setToolIntent({ resource: 'config', focusQuota: true });
-      setToolOpenSequence((value) => value + 1);
-    });
-  }
+  const openRecordsUsage = useCallback(() => openRecordsView('usage'), [openRecordsView]);
+  const openQuotaView = useCallback(() => openRecordsView('quota'), [openRecordsView]);
 
   // The header CLI switcher, Doctor cross-CLI actions, and palette tool/profile items share one
   // channel. On the tools page only the open sequence moves, so ToolWorkspace's own discard prompt
@@ -1435,7 +1410,16 @@ export default function App() {
       keywords: 'usage token cost price billing 用量 统计 费用 价格 单价 趋势',
       icon: 'connections' as const,
       searchOnly: true,
-      run: () => { setRecordsTabIntent({ tab: 'usage', token: Date.now() }); void go('records'); },
+      run: openRecordsUsage,
+    }, {
+      id: 'records-quota',
+      group: t('common.nav.records'),
+      label: t('tools.quotaOverview.title'),
+      hint: t('records.page.quota'),
+      keywords: 'quota limit remaining reset 额度 余量 限额 恢复',
+      icon: 'connections' as const,
+      searchOnly: true,
+      run: openQuotaView,
     }] : []),
     {
       id: 'library-section-mcp',
@@ -1490,22 +1474,24 @@ export default function App() {
       } : undefined,
     };
   });
-  async function switchPaletteProfile(item: { toolId: string; toolName: string; profileId: string; profileName: string }) {
-    if (!nativeAvailable || activeHost.current !== 'local') return;
+  async function switchPaletteProfile(item: { toolId: string; toolName: string; profileId: string; profileName: string }, projectPath: string | null = null): Promise<boolean> {
+    if (!nativeAvailable || activeHost.current !== 'local') return false;
+    const scope = projectPath ? 'project' : 'global';
     const pending = pendingProfileSwitches.current;
     if (pending.has(item.toolId)) {
       toasts.showWarning(t('common.paletteSwitch.pending', { tool: item.toolName }));
-      return;
+      return false;
     }
     pending.add(item.toolId);
     try {
-      const outcome = await native.applyRegisteredNativeProfile(item.toolId, item.profileId, 'global', undefined, false);
+      const outcome = await native.applyRegisteredNativeProfile(item.toolId, item.profileId, scope, projectPath ?? undefined, false);
       if (outcome.status === 'already_matching') {
         toasts.showNotice(t('common.paletteSwitch.alreadyMatching', { tool: item.toolName, profile: item.profileName }));
       } else {
-        toasts.showNotice(t('common.paletteSwitch.switched', { tool: item.toolName, profile: item.profileName }));
+        toasts.showNotice(`${t('common.paletteSwitch.switched', { tool: item.toolName, profile: item.profileName })} · ${t('common.paletteSwitch.nextSession')}`);
       }
       window.dispatchEvent(new CustomEvent('cliora:profile-switched', { detail: { toolId: item.toolId } }));
+      return true;
     } catch (err) {
       const code = (err as { code?: string } | null)?.code ?? '';
       const message = err ? errorMessage(err, typeof err === 'string' ? err : '') : '';
@@ -1514,19 +1500,24 @@ export default function App() {
       if (isConflict) {
         let comparison: ApplyComparison | undefined;
         try {
-          const compared = await native.compareRegisteredApplication(item.profileId, 'global', '');
+          const compared = await native.compareRegisteredApplication(item.profileId, scope, projectPath ?? '');
           if (compared && compared.files.length > 0) comparison = compared;
         } catch { /* ToolWorkspace will retry compareRegisteredApplication on landing */ }
         toasts.showWarning(t('common.paletteSwitch.conflictWarning', { tool: item.toolName, profile: item.profileName }));
-        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope: 'global', compareProfileId: item.profileId, comparison, preserveFeedback: true });
+        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope, projectPath: projectPath ?? '', compareProfileId: item.profileId, comparison, preserveFeedback: true });
       } else {
         toasts.showError(t('common.paletteSwitch.failed', { tool: item.toolName, detail: message || t('common.operationFailed') }));
-        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope: 'global', preserveFeedback: true });
+        if (activeHost.current === 'local') openTool(item.toolId, { resource: 'config', scope, projectPath: projectPath ?? '', preserveFeedback: true });
       }
+      return false;
     } finally {
       pending.delete(item.toolId);
     }
   }
+
+  const switchProfileRef = useRef(switchPaletteProfile);
+  switchProfileRef.current = switchPaletteProfile;
+  const switchWorkbenchProfile = useCallback((target: QuotaProfileSwitch) => switchProfileRef.current(target, target.projectPath), []);
 
   const profileSwitchCommands: CommandItem[] = remoteTargetId !== 'local' ? [] : paletteProfiles.map((item) => ({
     id: `profile-switch-${item.toolId}-${item.profileId}`,
@@ -1648,23 +1639,12 @@ export default function App() {
   const openHomePage = useCallback(() => { void goRef.current('home'); }, []);
   const openRecordsPage = useCallback(() => { void goRef.current('records'); }, []);
   const openLibraryPage = useCallback(() => { void goRef.current('library'); }, []);
-  const openToolFromWorkbench = useCallback((id: string, resource?: 'config' | 'skills' | 'quota') => {
-    if (resource === 'quota') {
-      void transitionRef.current('connections', 'local').then((allowed) => {
-        if (!allowed) return;
-        pageScroll.cancel();
-        setScrollIntent((value) => value + 1);
-        setTool(id);
-        setToolIntent({ resource: 'config', focusQuota: true });
-        setToolOpenSequence((value) => value + 1);
-      });
-      return;
-    }
+  const openToolFromWorkbench = useCallback((id: string, resource?: 'config' | 'skills') => {
     setTool(id);
     setToolIntent(resource ? { resource } : null);
     setToolOpenSequence((value) => value + 1);
     if (activePage.current !== 'connections') void goRef.current('connections');
-  }, [pageScroll.cancel]);
+  }, []);
 
   async function updateRemoteSsh(enabled: boolean) {
     if (!nativeAvailable || busy) return;
@@ -1867,38 +1847,6 @@ export default function App() {
       <div className="content-inner">
       {!nativeAvailable && <div className="environment-banner" role="status"><span className="banner-icon"><Icon name="info" size={16} /></span><span>{t('common.shell.previewBanner')}</span></div>}
       {loaded && (error || writeRecoveryFallback) && <div className="error-banner" role="alert"><span className="banner-icon"><Icon name="alert" size={16} /></span><div className="error-copy"><strong>{error?.message ?? t('common.remoteWrite.unknown')}</strong>{error && <span>{error.action}</span>}{writeRecoveryFallback && error && error.message !== t('common.remoteWrite.unknown') && <span>{t('common.remoteWrite.unknown')}</span>}{error?.data_directory && <code>{displayPath(error.data_directory)}</code>}</div>{writeRecoveryFallback && <IconButton size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => requestWriteRecovery(remoteTargetId)} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.open')} />}{error && <button type="button" onClick={() => setError(null)} aria-label={t('common.dismissError')}><Icon name="close" size={14} /></button>}</div>}
-      {loaded && quotaAlerts.map((alert) => {
-        const isBudget = alert.kind === 'daily_budget' || alert.kind === 'monthly_budget';
-        const tone = alert.severity === 'critical' ? 'error' : 'warning';
-        return (
-          <div
-            key={alert.key}
-            className="status-banner"
-            data-tone={tone}
-            data-quota-alert-banner={alert.key}
-            style={{ flex: 'none', marginBottom: page === 'home' || page === 'connections' ? 'var(--space-3)' : undefined }}
-          >
-            <span className="banner-icon">
-              <Icon name={tone === 'error' ? 'alert' : 'info'} size={16} />
-            </span>
-            <p role={tone === 'error' ? 'alert' : 'status'}>
-              <strong>{alert.title}</strong>
-              {alert.detail ? ` · ${alert.detail}` : ''}
-            </p>
-            <Button size="sm" variant="ghost" onClick={() => openQuotaAlertTarget(alert)}>
-              {isBudget ? t('common.quotaAlert.openUsage') : t('common.quotaAlert.openQuota')}
-            </Button>
-            <button
-              type="button"
-              className="status-banner-close"
-              aria-label={t('common.quotaAlert.dismiss')}
-              onClick={() => dismissQuotaAlert(alert.key)}
-            >
-              <Icon name="close" size={14} />
-            </button>
-          </div>
-        );
-      })}
       {((page !== 'sessions' && (loading || !loaded)) || (page === 'connections' && !toolsOwnHeading)) && <PageHeader compact title={title[0]} subtitle={page === 'connections' ? undefined : title[1]} />}
       {loading ? <PageSkeleton /> : !loaded ? loadFailure : <>
         {page === 'home' && <HomePage
@@ -1936,11 +1884,11 @@ export default function App() {
           onWorkbenchFailure={openWorkbenchFailure}
         />}
         <HostPage key={`connections:${remoteIdentity}`} active={page === 'connections'}>
-          {selectedTool ? nativeAvailable ? <Suspense fallback={<>{page === 'connections' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections'} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onOpenSkillLibrary={packageId => void openSkillLibrary(packageId)} onToolChange={rememberWorkspaceTool} onPickTool={openTool} onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>} />}
+          {selectedTool ? nativeAvailable ? <Suspense fallback={<>{page === 'connections' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections'} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onOpenSkillLibrary={packageId => void openSkillLibrary(packageId)} onToolChange={rememberWorkspaceTool} onPickTool={openTool} onOpenQuotaPlace={openRecordsView} onManageTools={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>} />}
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} className="records-shell" active={page === 'library'}><Suspense fallback={<>{page === 'library' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={(toolId) => { if (toolId) openTool(toolId); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} teamPrefill={teamPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenUsage={openRecordsUsage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={(toolId, profileId) => { if (toolId && visible.some((item) => item.id === toolId)) openTool(toolId, profileId ? { resource: 'config', scope: 'global', focusProfileId: profileId } : { resource: 'config' }); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} teamPrefill={teamPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} onOpenRecords={openRecordsPage} onOpenQuotaPlace={openRecordsView} onSwitchProfile={switchWorkbenchProfile} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>

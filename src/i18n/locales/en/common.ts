@@ -571,13 +571,9 @@ export default {
     hintApply: 'Apply now',
     hintActive: 'Active',
     switched: 'Switched {{tool}} to “{{profile}}”',
+    nextSession: 'New sessions use it. Running sessions may keep the old configuration.',
     alreadyMatching: '{{tool}} already uses “{{profile}}”',
     conflictWarning: 'Did not overwrite native files for “{{profile}}” (external changes or conflict detected). Opened Tools to review.',
     failed: 'Failed to switch {{tool}} configuration: {{detail}}',
-  },
-  quotaAlert: {
-    openQuota: 'View quota',
-    openUsage: 'View usage',
-    dismiss: 'Dismiss quota alert',
   },
 };

@@ -2,7 +2,7 @@ import { changedWorkspace, repositoryPlaces, WORKSPACES_CHANGED } from '../works
 import { FOCUS_REFRESH_INTERVAL } from '../../lib/workspaceEvents';
 import { describeReturnedReview } from './TwiglaneReviewResult';
 import type { BusinessWorkspace, WorkspaceSelection, WorkspaceSessionContext } from '../../types/workspaces';
-import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
@@ -737,7 +737,7 @@ const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 const NO_TEAM_STARTS: TeamStarts = { busy: new Set(), errors: {} };
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenUsage, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenQuotaPlace, onSwitchProfile, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -797,9 +797,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   onOpenHome: () => void;
   onManageTools: () => void;
   onOpenRecords?: () => void;
-  onOpenUsage?: () => void;
+  onOpenQuotaPlace?: ComponentProps<typeof WorkbenchQuotaHint>['onOpenPlace'];
+  onSwitchProfile?: ComponentProps<typeof WorkbenchQuotaHint>['onSwitchProfile'];
   onOpenLibrary?: () => void;
-  onOpenTool?: (toolId: string, resource?: 'config' | 'skills' | 'quota') => void;
+  onOpenTool?: (toolId: string, resource?: 'config' | 'skills') => void;
   /** Opens the lightweight "Continue on phone" handoff dialog targeting the given session. */
   onOpenMobileHandoff?: (target?: MobileHandoffTarget) => void;
   /** Optional handoff hook invoked when a Compare Group candidate is adopted (connects to R1 Git merge/commit/PR). */
@@ -9133,8 +9134,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
         activeToolId={selected?.toolId ?? null}
         tools={tools}
         active={active}
-        onOpenTool={onOpenTool ? (toolId) => onOpenTool(toolId, 'quota') : undefined}
-        onOpenUsage={onOpenUsage}
+        project={selected?.projectId ? projects.find((item) => item.id === selected.projectId) ?? null : null}
+        remote={selected ? !!selected.projectId?.startsWith('remote:') || (selected.targetId ?? 'local') !== 'local' : activeTargetId !== 'local'}
+        onOpenPlace={onOpenQuotaPlace}
+        onSwitchProfile={onSwitchProfile}
       />
     </div>
   );

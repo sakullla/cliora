@@ -21,7 +21,9 @@ import { UsageTrend } from './UsageTrend';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { Button, FilterChip, Segmented, StatePanel } from '../../components/ui';
 import { DateRangeFilter, type RangeKey } from './DateRangeFilter';
-import { QuotaOverview } from '../tools/QuotaOverview';
+import { QuotaNotice } from '../tools/QuotaNotice';
+import { useQuotaPlace } from '../tools/useQuotaAlerts';
+import { useQuotaFeed } from '../tools/useQuotaFeed';
 import i18n from '../../i18n';
 import styles from './UsageDashboard.module.css';
 
@@ -171,13 +173,15 @@ function Breakdown({ report, toolName, filter, onFilter, onPrice, view, onView }
 
 export type UsageNotify = { status: (text: string, protect?: boolean) => void; alert: (value: unknown) => void; readAlert: (value: unknown) => void; clear: () => void };
 
-export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, onClearSearch, onClearFavoriteOnly, active, tools, projects, prices, onPricesChange, scanVersion, scanning, lastScanAt, onOpenSession, onOpenConnections, notify }: {
+export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, onClearSearch, onClearFavoriteOnly, active, tools, projects, prices, onPricesChange, scanVersion, scanning, lastScanAt, onOpenSession, onOpenQuota, notify }: {
   /** Where the page header takes this view's own actions. */
   actions: HTMLElement | null;
   search: string; onSearchChange: (value: string) => void; favoriteOnly: boolean; onClearSearch: () => void; onClearFavoriteOnly: () => void; active: boolean; tools: AdapterDescriptor[]; projects: Project[]; prices: HistoryPrice[]; onPricesChange: (prices: HistoryPrice[]) => void;
-  scanVersion: number; scanning: boolean; lastScanAt: number | null; onOpenSession: (id: string) => void; onOpenConnections?: (toolId?: string) => void; notify: UsageNotify;
+  scanVersion: number; scanning: boolean; lastScanAt: number | null; onOpenSession: (id: string) => void; onOpenQuota?: () => void; notify: UsageNotify;
 }) {
   const { t } = useTranslation();
+  const quota = useQuotaFeed(active);
+  useQuotaPlace(active);
   const [range, setRange] = useState<UsageRange>(storedRange);
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -424,9 +428,9 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
           icon={<Icon name="file" size={14} />} onClick={() => void exportUsageReport('json')}>
           <span>{t('records.usage.exportJson')}</span>
         </Button>
-        {onOpenConnections && <Button variant="ghost" size="sm" className={styles.headerAction}
+        {onOpenQuota && <Button variant="ghost" size="sm" className={styles.headerAction}
           aria-label={t('records.usage.liveQuotas')} title={t('records.usage.liveQuotas')}
-          icon={<Icon name="connections" size={14} />} onClick={() => onOpenConnections(toolId || undefined)}>
+          icon={<Icon name="connections" size={14} />} onClick={onOpenQuota}>
           <span>{t('records.usage.liveQuotas')}</span>
         </Button>}
         <Button variant="ghost" size="sm" className={styles.headerAction}
@@ -456,14 +460,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
       </span>}
     </div>
 
-    {nativeAvailable && (
-      <QuotaOverview
-        tools={tools}
-        collapsible
-        defaultExpanded
-        onSelectTool={onOpenConnections ? (selectedToolId) => onOpenConnections(selectedToolId) : undefined}
-      />
-    )}
+    <QuotaNotice queries={quota.queries} cache={quota.cache} here="usage" onOpen={onOpenQuota && (() => onOpenQuota())} />
 
     {report && totals && showBoundary && <div className={styles.boundary} role="group" aria-label={t('records.usage.boundaryAria')}>
       <span className={styles.boundaryLead}><Icon name="info" size={14} />{t('records.usage.boundaryLead')}</span>

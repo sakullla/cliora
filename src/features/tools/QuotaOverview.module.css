@@ -2,9 +2,10 @@
   display: grid;
   gap: var(--space-2_5);
   min-width: 0;
-  padding: var(--space-3);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
+  flex: 1;
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .head {
@@ -22,64 +23,16 @@
   gap: var(--space-2);
 }
 
-.headCopy strong {
+.headCopy h2 {
+  margin: 0;
   font-size: var(--fs-control);
   font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
-.headActions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1_5);
-}
-
-.alertList {
-  display: grid;
-  gap: var(--space-1_5);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.alertRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-2_5);
-  border-radius: var(--radius);
-  background: var(--warning-soft);
-  color: var(--warning);
-  font-size: var(--fs-caption);
-}
-
-.alertRow[data-severity="critical"] {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.alertRow > svg {
-  flex: none;
-}
-
-.alertCopy {
-  display: grid;
-  gap: var(--space-0_5);
-  flex: 1;
-  min-width: 0;
-}
-
-.alertCopy strong {
-  font-weight: var(--fw-semibold);
-}
-
-.alertCopy span {
-  overflow-wrap: anywhere;
-}
-
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
   gap: var(--space-2);
 }
 
@@ -90,7 +43,11 @@
   min-width: 0;
   padding: var(--space-2_5) var(--space-3);
   border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--surface-2);
+}
+
+.card:focus-visible {
+  outline: var(--focus-ring);
 }
 
 .cardHead {
@@ -117,11 +74,44 @@
   white-space: nowrap;
 }
 
-.cardStatus {
+.owner,
+.state {
   display: flex;
-  flex: none;
   align-items: center;
   gap: var(--space-1);
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.owner {
+  margin-top: calc(-1 * var(--space-1));
+}
+
+.state > svg {
+  flex: none;
+}
+
+.state[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.state[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.cardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cardFoot > button {
+  flex: none;
 }
 
 .metrics {
@@ -199,11 +189,9 @@
   font-weight: var(--fw-medium);
 }
 
-.mutedNote,
-.unknownLine,
-.empty {
+.mutedNote {
   margin: 0;
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: var(--fs-caption);
   line-height: 1.45;
   overflow-wrap: anywhere;

@@ -7,7 +7,7 @@ import { findSpot, overlaps, readObstacles, type Anchor } from '../lib/toastPlac
 /** `status` is a success result; `alert` is a failure and stays until dismissed. */
 export type ToastTone = 'status' | 'alert' | 'info' | 'warning';
 /** One optional follow-up a toast offers, e.g. "撤销" after a revert. */
-export type ToastAction = { label: string; run: () => void };
+export type ToastAction = { label: string; run: () => void; /** The person closed the message, instead of its time running out. */ onClose?: () => void };
 export type Toast = { id: number; tone: ToastTone; text: string; count: number; action?: ToastAction };
 
 export const TOAST_AUTO_DISMISS_MS = 4000;
@@ -76,6 +76,11 @@ function ToastItem({ toast, leaving, onDismiss }: { toast: Toast; leaving: boole
     remaining.current = Math.max(120, remaining.current - (Date.now() - startedAt.current));
   }
 
+  function close() {
+    toast.action?.onClose?.();
+    dismissRef.current();
+  }
+
   function resume() {
     if (duration === null || timer.current !== null) return;
     startedAt.current = Date.now();
@@ -93,7 +98,7 @@ function ToastItem({ toast, leaving, onDismiss }: { toast: Toast; leaving: boole
       onPointerLeave={resume}
       onFocus={pause}
       onBlur={resume}
-      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); dismissRef.current(); } }}
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}
     >
       <span className="toast-icon" aria-hidden="true"><Icon name={toneIcon[toast.tone]} size={12} /></span>
       <span className="toast-text">{toast.text}</span>
@@ -112,7 +117,7 @@ function ToastItem({ toast, leaving, onDismiss }: { toast: Toast; leaving: boole
         type="button"
         className="toast-close"
         aria-label={toast.tone === 'alert' ? t('common.dismissError') : t('common.dismiss')}
-        onClick={() => dismissRef.current()}
+        onClick={close}
       ><Icon name="close" size={12} /></button>
       {duration !== null && <span key={toast.id} className="toast-progress" style={{ animationDuration: `${duration}ms` }} aria-hidden="true" />}
     </div>

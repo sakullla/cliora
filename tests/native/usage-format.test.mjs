@@ -44,16 +44,16 @@ test('quota summaries retain small balances and surface expired or unavailable l
   assert.equal(usagePercent({}), null);
   assert.equal(usagePercent({ sourcePercent: Number.NaN, remaining: 15, total: 100 }), 85);
   const expired = { ...metric, unlimited: true, expiresAt: new Date(now).toISOString() };
-  assert.equal(usageLevel(expired, now), 'expired');
-  assert.equal(usageLevel(expired, now - 1), 'normal');
-  assert.equal(usageLevel({ ...expired, neverExpires: true }, now), 'normal');
+  assert.equal(usageLevel(expired, now, 20), 'expired');
+  assert.equal(usageLevel(expired, now - 1, 20), 'normal');
+  assert.equal(usageLevel({ ...expired, neverExpires: true }, now, 20), 'normal');
   const small = { ...metric, remaining: .001, total: 100 };
   assert.deepEqual(usageReading(small, true), { left: '剩余 <0.01 积分', used: '已用 >99.9%' });
   assert.equal(usageReading({ ...metric, sourcePercent: 100.012 }, true).used, '已用 >100%');
   const missing = { ...metric, missingReason: '无权限' };
   const over = { ...metric, remaining: -.001 };
   const all = [metric, missing, small, over, expired];
-  assert.deepEqual(quotaPreview(all, now), { primary: [small, over, expired], more: 2, alerts: 1 });
+  assert.deepEqual(quotaPreview(all, now, 20), { primary: [small, over, expired], more: 2, alerts: 1 });
   assert.deepEqual(quotaShortLabels(['Plan · A', 'Plan · B']), ['A', 'B']);
   for (const items of [['Plan · A', 'Team · B'], ['Plan · A'], ['Plan · A', 'Plan · A'], ['Plan · ', 'Plan · B']]) {
     assert.deepEqual(quotaShortLabels(items), items);
@@ -147,7 +147,7 @@ test("usage quota and token/cost formatters across locales", () => {
 
   // exceeded, used up and nearly used up are different levels
   (() => {
-  const level = (metric) => usageLevel({ unlimited: false, sourcePercent: null, used: null, remaining: null, total: null, ...metric });
+  const level = (metric, lowPct = 10) => usageLevel({ unlimited: false, sourcePercent: null, used: null, remaining: null, total: null, ...metric }, 0, lowPct);
   assert.equal(level({ total: 120, remaining: -0.3612 }), 'over');
   assert.equal(level({ sourcePercent: 100.3 }), 'over');
   // A negative balance is exceeded whatever the supplier's own percentage says.
@@ -156,6 +156,10 @@ test("usage quota and token/cost formatters across locales", () => {
   assert.equal(level({ total: 50, remaining: 0 }), 'spent');
   assert.equal(level({ sourcePercent: 90 }), 'near');
   assert.equal(level({ sourcePercent: 89.9 }), 'normal');
+  // Low is what the user's threshold says; 0 turns it off.
+  assert.equal(level({ sourcePercent: 85 }, 20), 'near');
+  assert.equal(level({ sourcePercent: 79.9 }, 20), 'normal');
+  assert.equal(level({ sourcePercent: 99 }, 0), 'normal');
   assert.equal(level({}), 'normal');
   assert.equal(level({ unlimited: true, remaining: -1 }), 'normal');
   })();

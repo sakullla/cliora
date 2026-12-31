@@ -11,9 +11,10 @@ import type { AuthAccount } from '../../types/accounts';
 import type { CredentialDraft, DraftTestReport, QueryConfig, UsageCache, UsageMetric, UsagePreset, UsageQuery, UsageQueryDraft, UsageResult, UsageSample } from '../../types/usage';
 import { GuideDialog } from '../../components/GuideDialog';
 import { CodeEditor } from '../../components/CodeEditor';
-import { quotaPreview, quotaShortLabels, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } from './usageDisplay';
+import { quotaPreview, quotaShortLabels, quotaTime, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageResetShort, usageUnit, usageWindow } from './usageDisplay';
 import { BurnDown, depletionBeforeReset } from './UsageBurnDown';
 import { QuotaBar } from './QuotaBar';
+import { useQuotaPreferences } from './useQuotaAlerts';
 import { saveShortcutHint } from '../../lib/shortcut';
 import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
@@ -24,11 +25,6 @@ import { errorMessage } from '../../lib/feedback';
 function message(e: unknown): string { return errorMessage(e, i18n.t('tools.quota.unavailable')); }
 const dateLocale = () => i18n.language === 'en' ? 'en-US' : 'zh-CN';
 const date = (value: string) => new Date(value).toLocaleString(dateLocale());
-/** Time only for a reading of today, otherwise with its day, so an old reading never looks recent. */
-const shortDate = (value: string, now: number) => {
-  const time = new Date(value);
-  return time.toLocaleString(dateLocale(), { ...(time.toDateString() === new Date(now).toDateString() ? {} : { month: 'numeric', day: 'numeric' }), hour: '2-digit', minute: '2-digit' });
-};
 /** Which configurations had a quota last time, so their rows are as tall as they will be before it is read. */
 const knownKey = 'cliora:quota-profiles';
 function readKnown(): Set<string> {
@@ -290,7 +286,8 @@ function QuotaMetric({ metric, label, shortLabel, now, samples, detail = false, 
   const resetText = metric.unlimited ? '' : usageReset(metric, now);
   const windowText = [usageWindow(metric), usageReset(metric, now)].filter(Boolean).join(' · ');
   const depletion = !detail && samples ? depletionBeforeReset(metric, samples, now) : null;
-  const level = usageLevel(metric, now);
+  const { lowPct } = useQuotaPreferences();
+  const level = usageLevel(metric, now, lowPct);
   const amounts = usageAmounts(metric);
   // On a row a quota is one line. Its end says the one thing that matters most: a warning, that the reading
   // is old, or when it resets. The tooltip has all of them.
@@ -322,6 +319,7 @@ export function UsageMetrics({ result, now = Date.now(), program, samples, expir
 /** `edit` opens the editor from the row menu: a query id, or `new`. */
 export function ProfileQuota({ profileId, profileVersion, profileAccountId, toolId, state, edit = null, onEditClose }: { profileId: string; profileVersion: number; profileAccountId?: string; toolId?: string; state: QuotaState; edit?: string | null; onEditClose?: () => void }) {
   const { t } = useTranslation();
+  const { lowPct } = useQuotaPreferences();
   // The query as it was when the editor opened: a background read must not replace a draft.
   const [editing, setEditing] = useState<UsageQuery | 'new' | null>(null);
   useEffect(() => { setEditing(!edit || !nativeAvailable ? null : edit === 'new' ? 'new' : state.queries.find(query => query.id === edit) ?? null); }, [edit]);
@@ -348,7 +346,7 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
     observer.observe(node);
     return () => observer.disconnect();
   }, [settled, profileId]);
-  return <section ref={section} lang={i18n.language} style={arriving && room ? { minHeight: room } : undefined} className={styles.quota} aria-label={t('tools.quota.label')} data-empty={queries.length === 0 && !state.expects(profileId)}>
+  return <section ref={section} lang={i18n.language} style={arriving && room ? { minHeight: room } : undefined} className={styles.quota} aria-label={t('tools.quota.label')} data-empty={queries.length === 0 && !error && !state.expects(profileId)}>
     {expected && <div className={styles.expected} style={room ? { height: 0 } : undefined} aria-hidden="true" />}
     {!nativeAvailable && queries.length > 0 && <small>{t('tools.quota.nativeUnavailable')}</small>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
@@ -360,12 +358,14 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
       const stale = !!snapshot?.measuredAt && now - Date.parse(snapshot.measuredAt) > Math.max(300, q.config.refreshIntervalSeconds * 2) * 1000;
       const commandError = state.commandErrors.get(queryKey(q));
       const metrics = snapshot?.result.metrics ?? [];
-      const { primary, more, alerts } = quotaPreview(metrics, now);
+      const { primary, more, alerts } = quotaPreview(metrics, now, lowPct);
       const labels = primary.map(metric => usageMetricLabel(q.config.program, metric));
       const shortLabels = quotaShortLabels(labels);
       const label = queryLabel(q);
       const hasReadings = primary.length > 0;
-      const noticeIndex = Math.max(0, primary.findIndex(metric => usageLevel(metric, now) === 'normal'));
+      // Beside a failure the numbers above are the last good ones, so their time is said in the open.
+      const lastReading = hasReadings && snapshot?.measuredAt ? t('tools.quotaState.lastReading', { time: quotaTime(snapshot.measuredAt, now) }) : '';
+      const noticeIndex = Math.max(0, primary.findIndex(metric => usageLevel(metric, now, lowPct) === 'normal'));
       const notice = !q.config.enabled ? <span className={styles.updated}>{t('tools.quota.disabled')}</span>
         : stale && snapshot?.measuredAt && <span className={styles.updated} title={t('tools.quota.updatedExpired', { time: date(snapshot.measuredAt) })}>
           <Icon name="clock" size={12} /><span>{t('tools.quota.expired')}</span>
@@ -373,7 +373,7 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
       return <div className={styles.query} data-stale={stale || !snapshot || undefined} data-notice={!!(commandError || cache?.errors.length || snapshot?.result.errors.length || cache?.authPaused) || undefined} data-refreshing={cache?.refreshing || undefined} data-unread={!hasReadings || undefined} data-named={queries.length > 1 || !hasReadings || undefined} key={q.id}>
         {/* The readings open their own details, so there is one place to press and no second row of buttons. */}
         <details className={styles.quotaDetails} onToggle={event => { const open = event.currentTarget.open; setExpanded(previous => { const next = new Set(previous); if (open) next.add(q.id); else next.delete(q.id); return next; }); }}>
-          <summary data-quota-summary title={[label, t('tools.quota.detail'), snapshot?.measuredAt && t(stale ? 'tools.quota.updatedExpired' : 'tools.quota.updatedAt', { time: shortDate(snapshot.measuredAt, now) })].filter(Boolean).join(' · ')}>
+          <summary data-quota-summary title={[label, t('tools.quota.detail'), snapshot?.measuredAt && t(stale ? 'tools.quota.updatedExpired' : 'tools.quota.updatedAt', { time: quotaTime(snapshot.measuredAt, now) })].filter(Boolean).join(' · ')}>
             {/* The plan is named where a configuration has several; one plan is named by its lines, and by the tooltip. */}
             <span className={styles.queryName} data-implied={queries.length < 2 && hasReadings || undefined} title={label}><span>{label}</span></span>
             <Icon name="chevronDown" size={14} className={styles.collapseIcon} />
@@ -400,8 +400,8 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
         </details>
         <QuotaRefreshAction state={state} query={q} />
         {commandError && <p role="alert" className={styles.error}>{commandError}</p>}
-        {cache?.authPaused && <p className={styles.error}>{t('tools.quota.authPaused')}</p>}
-        {!!cache?.errors.length && <p role="alert" className={styles.error}>{cache.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}
+        {cache?.authPaused && <p className={styles.error}>{[t('tools.quota.authPaused'), !cache.errors.length && lastReading].filter(Boolean).join(' · ')}</p>}
+        {!!cache?.errors.length && <p role="alert" className={styles.error}>{[cache.errors.map(e => e.message).join(t('tools.quota.errorSeparator')), lastReading].filter(Boolean).join(' · ')}</p>}
         {!!snapshot?.result.errors.length && <p role="alert" className={styles.error}>{snapshot.result.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}
       </div>;
     })}

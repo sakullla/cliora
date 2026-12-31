@@ -571,13 +571,9 @@ export default {
     hintApply: '立即应用',
     hintActive: '当前已启用',
     switched: '已切换 {{tool}} 配置为「{{profile}}」',
+    nextSession: '新建的会话会使用它，运行中的会话可能继续使用原配置。',
     alreadyMatching: '{{tool}} 当前已使用「{{profile}}」',
     conflictWarning: '「{{profile}}」未覆盖原生文件（检测到外部修改或冲突），已为你打开工具页核对恢复。',
     failed: '切换 {{tool}} 配置失败：{{detail}}',
-  },
-  quotaAlert: {
-    openQuota: '查看额度',
-    openUsage: '查看用量',
-    dismiss: '关闭额度提醒',
   },
 };

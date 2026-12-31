@@ -101,7 +101,7 @@ async function setup(page: Page, options: Options = {}) {
           if (command === 'plugin:event|listen') { if (args.event === 'cliora:maintenance-progress') progress = args.handler; return 1; }
           if (command.startsWith('plugin:event|')) return 1;
           if (command === 'get_bootstrap' || command === 'set_language') return { preferences: { schema_version: 1, managed_tools: ['claude_code', 'codex'], theme: 'light', language: options.locale ?? 'zh' }, tools: [{ id: 'claude_code', name: claudeName }, { id: 'codex', name: 'Codex' }] };
-          if (command === 'list_cli_adapters') return { registered: ['claude_code', 'codex'].map(id => ({ id, name: id === 'codex' ? 'Codex' : claudeName, ...(options.bridge && id === 'claude_code' ? { acp: { state: 'supported', entry: { executable: 'claude-acp', dependency: { name: '@example/claude-acp', executable: 'claude-acp', installer: 'npm', installHint: 'npm install -g @example/claude-acp', helpUrl: null, obsoletePackage: null } } } } : {}), interfaceFormats: ['anthropic_messages'], management: { accounts: true, mcp: true, skills: true, agents: true, plugins: true, projectPlugins: true, memoryReason: '记忆目录尚未扫描' } })), managedIds: ['claude_code', 'codex'], preservedUnknown: [] };
+          if (command === 'list_cli_adapters') return { registered: ['claude_code', 'codex'].map(id => ({ id, name: id === 'codex' ? 'Codex' : claudeName, history: { state: 'available', reason: '' }, ...(options.bridge && id === 'claude_code' ? { acp: { state: 'supported', entry: { executable: 'claude-acp', dependency: { name: '@example/claude-acp', executable: 'claude-acp', installer: 'npm', installHint: 'npm install -g @example/claude-acp', helpUrl: null, obsoletePackage: null } } } } : {}), interfaceFormats: ['anthropic_messages'], management: { accounts: true, mcp: true, skills: true, agents: true, plugins: true, projectPlugins: true, memoryReason: '记忆目录尚未扫描' } })), managedIds: ['claude_code', 'codex'], preservedUnknown: [] };
           if (command === 'get_registered_tool_context') return { effectiveContextId: 'ctx', nativeContextError: null };
           if (command === 'acp_dependency_probe') return { status: 'installed', packageName: '@example/claude-acp', executable: 'claude-acp', path: '/Users/demo/.cliora/acp/bin/claude-acp', version: '0.41.0', managed: true, obsoletePackage: null, obsoletePath: null, detail: null };
           if (command === 'acp_dependency_latest_version') return '0.42.3';
@@ -220,7 +220,7 @@ test('a failed refresh keeps its reason, and the refresh button looks the same i
   expect(await look()).toEqual(fresh);
   await setup(page, { failed: true });
   const row = page.locator('[data-profile-id="p1"]');
-  await expect(row.getByRole('alert')).toHaveText('站点返回 503');
+  await expect(row.getByRole('alert')).toHaveText(/^站点返回 503 · 上次读数 \d/);
   // The last good reading is recent, so it is not called outdated.
   await expect(row.getByText(/已过期/)).toHaveCount(0);
   expect(await look()).toEqual(fresh);
@@ -534,6 +534,7 @@ test('bulk quota refresh holds three native slots, reports one failure and still
     const gate = Promise.withResolvers<void>();
     Object.assign(window, { quotaRefresh: stats, releaseQuotaRefresh: gate.resolve });
     bridge.invoke = async (cmd: string, args: { id: string; waitForCompletion?: boolean }) => {
+      if (cmd === 'refresh_history') return [];
       if (cmd !== 'refresh_usage_query') return invoke(cmd, args);
       stats.peak = Math.max(stats.peak, ++stats.active);
       stats.attempted.push(args.id);
@@ -546,6 +547,8 @@ test('bulk quota refresh holds three native slots, reports one failure and still
       }
     };
   });
+  // The tools page links to the full view, where all quotas are refreshed together.
+  await page.getByRole('button', { name: '全部额度' }).click();
   const overview = page.locator('[data-quota-overview]');
   await overview.getByRole('button', { name: '刷新全部' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).quotaRefresh.active)).toBe(3);

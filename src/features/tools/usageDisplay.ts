@@ -1,3 +1,4 @@
+import type { QuotaMatter, QuotaPreferences } from '../../lib/quotaAlerts';
 import type { UsageCache, UsageMetric, UsageQuery } from '../../types/usage';
 import i18n from '../../i18n';
 
@@ -21,13 +22,14 @@ export function usagePercent(metric: UsageMetric): number | null {
 }
 /** An entitlement can expire even when its last reading was unlimited or unused. */
 export type UsageLevel = 'expired' | 'over' | 'spent' | 'near' | 'normal';
-export function usageLevel(metric: UsageMetric, now = Date.now()): UsageLevel {
+/** `lowPct` is the user's alert threshold, in percent remaining: every place calls the same reading low. */
+export function usageLevel(metric: UsageMetric, now: number, lowPct: number): UsageLevel {
   if (!metric.neverExpires && metric.expiresAt && Date.parse(metric.expiresAt) <= now) return 'expired';
   if (metric.unlimited) return 'normal';
   const percent = usagePercent(metric);
   if (metric.remaining !== null && metric.remaining < 0 || percent !== null && percent > 100) return 'over';
   if (percent !== null && percent >= 100 || metric.remaining === 0 && metric.total !== null && metric.total > 0) return 'spent';
-  return percent !== null && percent >= 90 ? 'near' : 'normal';
+  return percent !== null && lowPct > 0 && 100 - percent <= lowPct ? 'near' : 'normal';
 }
 
 const priority = { expired: 3, over: 3, spent: 3, near: 2, normal: 0 };
@@ -35,10 +37,10 @@ const priority = { expired: 3, over: 3, spent: 3, near: 2, normal: 0 };
 /** A row has space for three readings. Reserve it for limits that need attention
  * before healthy ones, then show the selected readings in their usual order.
  * Details always use the complete original list. */
-export function quotaPreview(metrics: UsageMetric[], now: number) {
+export function quotaPreview(metrics: UsageMetric[], now: number, lowPct: number) {
   const ordered = [...metrics.filter(m => m.subject !== 'extra'), ...metrics.filter(m => m.subject === 'extra')];
   if (ordered.length <= 3) return { primary: ordered, more: 0, alerts: 0 };
-  const ranked = ordered.map(metric => ({ metric, rank: priority[usageLevel(metric, now)] || (metric.missingReason ? 1 : 0) }));
+  const ranked = ordered.map(metric => ({ metric, rank: priority[usageLevel(metric, now, lowPct)] || (metric.missingReason ? 1 : 0) }));
   const sorted = ranked.slice().sort((a, b) => b.rank - a.rank);
   const selected = new Set(sorted.slice(0, 3));
   return {
@@ -128,4 +130,84 @@ export function usageReset(metric: Pick<UsageMetric, 'window'>, now: number): st
       ? i18n.t(rest ? 'tools.usage.durationHoursMinutes' : 'tools.usage.durationHours', { hours, rest })
       : i18n.t('tools.usage.durationMinutes', { minutes });
   return i18n.t('tools.usage.resetIn', { kind, duration });
+}
+
+/** Below this much left the backend calls an alert critical. */
+const CRITICAL_PCT = 5;
+export type QuotaTone = 'ok' | 'warning' | 'danger';
+export function quotaTone(metric: UsageMetric, now: number, lowPct: number): QuotaTone {
+  const level = usageLevel(metric, now, lowPct);
+  if (level === 'normal') return 'ok';
+  return level !== 'near' || 100 - (usagePercent(metric) ?? 0) <= CRITICAL_PCT ? 'danger' : 'warning';
+}
+
+/** Rounded for a summary, but a small rest never reads as nothing. */
+function quotaShare(remaining: number): string {
+  if (remaining <= 0) return i18n.t('tools.quotaAlert.spent');
+  return i18n.t('tools.quotaAlert.left', { pct: remaining < 1 ? '<1' : Math.min(100, Math.round(remaining)) });
+}
+/** What is left of one limit in a few words. Without a reading it says so and never shows a number. */
+export function quotaLeft(metric: UsageMetric | null, now: number): string {
+  if (!metric) return i18n.t('tools.quotaState.unknown');
+  if (!metric.neverExpires && metric.expiresAt && Date.parse(metric.expiresAt) <= now) return i18n.t('tools.quota.level.expired');
+  if (metric.unlimited) return i18n.t('tools.quota.unlimited');
+  const percent = usagePercent(metric);
+  return percent !== null ? quotaShare(100 - percent) : usageReading(metric, true).left || i18n.t('tools.quotaState.unknown');
+}
+/** The limit that ends the work first. */
+export function quotaTightest(metrics: UsageMetric[], now: number, lowPct: number): UsageMetric | null {
+  const rank = (metric: UsageMetric) => {
+    const level = usageLevel(metric, now, lowPct);
+    if (level === 'expired' || level === 'over' || level === 'spent') return 1000 + (usagePercent(metric) ?? 0);
+    return usagePercent(metric) ?? (metric.unlimited ? -1 : metric.remaining !== null ? -2 : -3);
+  };
+  return metrics.reduce<UsageMetric | null>((best, metric) => !best || rank(metric) > rank(best) ? metric : best, null);
+}
+
+export type QuotaState = 'ok' | 'disabled' | 'auth' | 'failed' | 'partial' | 'expired' | 'reading' | 'none' | 'unknown';
+export function quotaState(query: UsageQuery, cache: UsageCache | undefined, now: number): QuotaState {
+  if (!query.config.enabled) return 'disabled';
+  if (cache?.authPaused) return 'auth';
+  if (cache?.errors?.length) return 'failed';
+  const result = cache?.success?.result;
+  if (!result) return cache?.refreshing ? 'reading' : 'none';
+  if (quotaReadingStale(query, cache, now)) return 'expired';
+  if (!result.metrics.length) return result.errors?.length ? 'failed' : 'unknown';
+  if (result.errors?.length) return 'partial';
+  return result.metrics.some(metric => metric.unlimited || usagePercent(metric) !== null || metric.remaining !== null) ? 'ok' : 'unknown';
+}
+/** Time only for today, otherwise with its day, so an old reading never looks recent. */
+export function quotaTime(value: string, now: number): string {
+  const time = new Date(value);
+  return time.toLocaleString(numberLocale(), { ...(time.toDateString() === new Date(now).toDateString() ? {} : { month: 'numeric', day: 'numeric' }), hour: '2-digit', minute: '2-digit' });
+}
+/** Why a reading is missing or old, with the time of the last one that is still shown. Empty when all is well. */
+export function quotaStateNote(state: QuotaState, cache: UsageCache | undefined, now: number): string {
+  if (state === 'ok') return '';
+  const measured = cache?.success?.result.metrics.length ? cache.success.measuredAt : null;
+  return [i18n.t(`tools.quotaState.${state}`), measured && Number.isFinite(Date.parse(measured)) ? i18n.t('tools.quotaState.lastReading', { time: quotaTime(measured, now) }) : ''].filter(Boolean).join(' · ');
+}
+
+/** `name` and `label` are the quota and its limit, when the reading behind the alert is known. */
+export type QuotaMatterReading = { name: string; label: string; metric: UsageMetric };
+/** The words of an alert, made from its data in the language of the interface. */
+export function quotaMatterText(matter: QuotaMatter, reading: QuotaMatterReading | null, preferences: QuotaPreferences, now: number): { title: string; detail: string } {
+  if (matter.kind === 'daily_budget' || matter.kind === 'monthly_budget') {
+    const daily = matter.kind === 'daily_budget';
+    const limit = daily ? preferences.dailyBudget : preferences.monthlyBudget;
+    return {
+      title: i18n.t(daily ? 'tools.quotaAlert.dailyBudget' : 'tools.quotaAlert.monthlyBudget'),
+      detail: [limit === null ? '' : i18n.t('tools.quotaAlert.budgetLimit', { amount: new Intl.NumberFormat(numberLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(limit) }), i18n.t('tools.quotaAlert.budgetNote')].filter(Boolean).join(' · '),
+    };
+  }
+  const name = reading ? [reading.name, reading.label].filter(Boolean).join(' · ') : i18n.t('tools.quotaAlert.unnamed');
+  if (matter.kind === 'other') return { title: name, detail: i18n.t('tools.quotaAlert.check') };
+  const percent = reading ? usagePercent(reading.metric) : null;
+  const remaining = percent === null ? matter.remainingPct : 100 - percent;
+  const resetsAt = reading?.metric.window?.resetsAt ?? (matter.resetsAt === null ? null : new Date(matter.resetsAt).toISOString());
+  const window = resetsAt ? { recovery: 'unknown' as const, durationSeconds: null, ...reading?.metric.window, resetsAt } : null;
+  return {
+    title: [name, remaining === null ? '' : quotaShare(remaining)].filter(Boolean).join(' · '),
+    detail: [matter.depletion ? i18n.t('tools.quotaAlert.depletion') : '', window ? usageReset({ window }, now) : i18n.t('tools.quotaAlert.noReset')].filter(Boolean).join(' · '),
+  };
 }

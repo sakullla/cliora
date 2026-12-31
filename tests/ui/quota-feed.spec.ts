@@ -85,10 +85,11 @@ test('a passive quota hint merges events, preserves newer alerts and detaches wh
   await expect.poll(() => page.evaluate(() => Boolean((window as unknown as QuotaWindow).__quotaCheck.release))).toBe(true);
   await page.evaluate(() => {
     const win = window as unknown as QuotaWindow;
-    win.__acpEmit('cliora:quota-alert', { key: 'low', title: 'Low balance', severity: 'warning', detail: 'Check plan' });
+    win.__acpEmit('cliora:quota-alert', { key: `quota:low:test:today:${new Date(Date.now() + 3600_000).toISOString()}`, kind: 'low_remaining', queryId: 'test', remainingPct: 15, title: 'Low balance', severity: 'warning', detail: 'Check plan' });
     win.__quotaCheck.release?.();
   });
-  await expect(hint).toContainText('Low balance');
+  await expect(hint.locator('[data-quota-alert]')).toContainText('剩余 15%');
+  await expect(hint).not.toContainText('Low balance');
   expect((await stats()).reads).toBe(4);
   await nav.getByRole('button', { name: '首页', exact: true }).click();
   await expect.poll(async () => (await stats()).active).toBe(0);
