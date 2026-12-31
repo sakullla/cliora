@@ -1,10 +1,9 @@
-import { useCallback, useMemo, useRef, useState, type UIEvent } from 'react';
-import { useLayoutEffect } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type UIEvent } from 'react';
 import { agentTeam, nativeAvailable } from '../../../lib/native';
 import type { TeamActivityCursor, TeamActivityItem, TeamBoard, TeamBoardQuery, TeamOverview, TeamTaskView, TeamUpdate } from '../../../types/team';
 import { mergeTeamUsage, mergeTokenUsage } from '../teamModel';
 import { useTeamEvents, useTeamRead } from '../useTeamData';
-import { activityKey, readOverviewPages } from './workspaceModel';
+import { activityKey, readOverviewPages, type TeamViewMemory } from './workspaceModel';
 
 type Reads = {
   taskPages: number;
@@ -102,6 +101,16 @@ export function useTeamWorkspace(teamId: string, { taskPages, taskId, list, feed
     feedFailure: feedRead.failure,
     refresh,
   };
+}
+
+export function useTeamMemory(memory: TeamViewMemory) {
+  const subscribe = useCallback((listener: () => void) => {
+    memory.listeners.add(listener);
+    return () => { memory.listeners.delete(listener); };
+  }, [memory]);
+  const view = useSyncExternalStore(subscribe, () => memory.state);
+  const action = useSyncExternalStore(subscribe, () => memory.action);
+  return { view, action };
 }
 
 /** Puts a scrolling part back to where it was, once its content is there. */

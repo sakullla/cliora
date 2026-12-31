@@ -260,3 +260,265 @@ test('at 720px the side lies over the list and gives the focus back', async ({ p
   await expect(row).toBeFocused();
   await expect(teamPage(page)).toBeVisible();
 });
+
+type Sent = { toMemberId: string | null; kind: string; body: string };
+/** Records the writes and lets a test hold, refuse or release the next one. */
+async function holdWrites(page: Page, command: string) {
+  await page.evaluate((held) => {
+    const win = window as unknown as StubWindow & { __writes: Array<Record<string, unknown>>; __hold: boolean; __answer: (failure?: string) => void };
+    const api = win.__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    win.__writes = [];
+    win.__hold = false;
+    api.invoke = async (name, args) => {
+      if (name !== held) return invoke(name, args);
+      win.__writes.push(structuredClone(args ?? {}));
+      if (win.__hold) {
+        const failure = await new Promise<string | undefined>((resolve) => { win.__answer = resolve; });
+        if (failure) throw { code: 'native_error', message: failure, action: '' };
+      }
+      return invoke(name, args);
+    };
+  }, command);
+  return {
+    hold: (on: boolean) => page.evaluate((value) => { (window as unknown as { __hold: boolean }).__hold = value; }, on),
+    answer: (failure?: string) => page.evaluate((value) => (window as unknown as { __answer: (failure?: string) => void }).__answer(value), failure),
+    writes: () => page.evaluate(() => (window as unknown as { __writes: Array<Record<string, unknown>> }).__writes),
+  };
+}
+const words = (page: Page) => side(page).locator('[data-team-mailbox-input]');
+const sendButton = (page: Page) => side(page).locator('[data-team-mailbox-send]');
+const recipientOf = (page: Page) => side(page).getByRole('button', { name: '收件人' });
+
+test('@ offers the members to the keyboard, and the chosen one is the recipient', async ({ page }) => {
+  const detail = team([], [null, null, null]);
+  detail.members[2].name = '后端';
+  detail.members[2].role = '夜间值守';
+  await open(page, detail);
+  await rail(page).locator('[data-rail-team]').click();
+  const wire = await holdWrites(page, 'team_send_message');
+  const list = side(page).locator('[data-team-mentions]');
+  const options = list.getByRole('option');
+  await expect(recipientOf(page)).toHaveText('全队');
+  await words(page).pressSequentially('see a@');
+  await expect(list).toHaveCount(0);
+  await words(page).fill('');
+  await words(page).pressSequentially('请@');
+  await expect(options).toHaveText(['规划', '后端#2', '后端夜间值守', '全队']);
+  const starts = await options.locator('[data-name]').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().left - node.parentElement!.getBoundingClientRect().left));
+  expect(Math.max(...starts)).toBeLessThan(48);
+  await page.keyboard.press('ArrowUp');
+  await expect(options.nth(3)).toHaveAttribute('aria-selected', 'true');
+  // Escape closes the list and nothing else; the next @ opens it again.
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(words(page)).toBeFocused();
+  await expect(words(page)).toHaveValue('请@');
+  await words(page).fill('');
+  await words(page).pressSequentially('请@后');
+  await expect(options).toHaveCount(2);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(words(page)).toHaveValue('请@后端 ');
+  await expect(list).toHaveCount(0);
+  await expect(recipientOf(page)).toContainText('后端');
+  await expect(recipientOf(page)).toHaveAttribute('data-value', 'm2');
+  await page.keyboard.type('看一下');
+  await sendButton(page).click();
+  await expect(words(page)).toHaveValue('');
+  expect((await wire.writes() as Sent[]).map(({ toMemberId, kind, body }) => [toMemberId, kind, body])).toEqual([['m2', 'direct', '请@后端 看一下']]);
+  // It was the recipient of that message only.
+  await expect(recipientOf(page)).toHaveText('全队');
+});
+
+test('an input method that composes neither opens the list nor chooses from it', async ({ page }) => {
+  await open(page, team([]));
+  await rail(page).locator('[data-rail-team]').click();
+  const list = side(page).locator('[data-team-mentions]');
+  await words(page).focus();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: '@后', selectionStart: 2, selectionEnd: 2 });
+  await expect(words(page)).toHaveValue('@后');
+  await expect(list).toHaveCount(0);
+  await page.keyboard.insertText('@后');
+  await expect(list.getByRole('option')).toHaveText(['后端']);
+  await words(page).dispatchEvent('keydown', { key: 'Enter', keyCode: 229, isComposing: true, bubbles: true });
+  await expect(words(page)).toHaveValue('@后');
+  await page.keyboard.press('Tab');
+  await expect(words(page)).toHaveValue('@后端 ');
+  await cdp.detach();
+});
+
+test('a typed name decides the recipient, and an unclear one is asked about before anything is sent', async ({ page }) => {
+  await open(page, team([], [null, null, null]));
+  await rail(page).locator('[data-rail-team]').click();
+  const wire = await holdWrites(page, 'team_send_message');
+  const targets = async () => (await wire.writes() as Sent[]).map((item) => item.toMemberId);
+  const who = side(page).locator('[data-team-mail-who]');
+  await words(page).fill('@后端 please check');
+  await expect(recipientOf(page)).toHaveText('后端');
+  await sendButton(page).click();
+  await expect.poll(targets).toEqual(['m1']);
+  await expect(words(page)).toHaveValue('');
+
+  await words(page).fill('@后段 please check');
+  await expect(recipientOf(page)).toHaveText('选择收件人');
+  await sendButton(page).click();
+  await expect(who).toContainText('没有叫「后段」的成员');
+  expect(await targets()).toHaveLength(1);
+  await who.getByRole('button', { name: '发给「全队」' }).click();
+  await expect.poll(targets).toEqual(['m1', null]);
+  await expect(who).toHaveCount(0);
+  await expect(words(page)).toHaveValue('');
+
+  await words(page).fill('@规划 @复核 please check');
+  await sendButton(page).click();
+  await expect(who.getByRole('button')).toHaveText(['发给「规划」', '发给「复核」', '发给「全队」']);
+  // The list of recipients answers the same question.
+  await recipientOf(page).click();
+  await page.getByRole('option', { name: '复核' }).click();
+  await expect(who).toHaveCount(0);
+  await sendButton(page).click();
+  await expect.poll(targets).toEqual(['m1', null, 'm2']);
+  await expect(words(page)).toHaveValue('');
+  await expect(recipientOf(page)).toHaveText('复核');
+  await words(page).fill('Mail a@example.com about src/@types/x.ts');
+  await sendButton(page).click();
+  await expect.poll(targets).toEqual(['m1', null, 'm2', 'm2']);
+});
+
+test('at 720px Escape closes the list of members and not the panel around it', async ({ page }) => {
+  await open(page, team([]), undefined, { width: 720, height: 760 });
+  await openPaneMenuItem(page, '团队工作区');
+  await page.locator('[data-team-open-panel]').click();
+  await words(page).pressSequentially('@');
+  const list = side(page).locator('[data-team-mentions]');
+  await expect(list).toBeVisible();
+  // Once the panel has slid in.
+  await expect.poll(() => list.evaluate((node) => { const { left, right } = node.getBoundingClientRect(); return left >= 0 && right <= window.innerWidth; })).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(page.locator('[data-side-panel]')).toBeVisible();
+  await expect(words(page)).toHaveValue('@');
+});
+
+test('a limit that is near is said once, with what is left and the way to change it', async ({ page }) => {
+  const detail = team([task('a', 'ready')]);
+  Object.assign(detail.team, { autoWakeCount: 1, config: { maxTotalWakes: 2 }, costBudgetUsd: 10 });
+  await open(page, detail);
+  await rail(page).locator('[data-rail-team]').click();
+  await expect(group(page, 'next')).toContainText('Task a');
+  const near = teamPage(page).locator('[data-team-limit-near]');
+  const change = (patch: Record<string, unknown>) => page.evaluate((next) => {
+    const win = window as unknown as StubWindow;
+    Object.assign(win.__featureStubState.teams.get('T')!.team, next);
+    win.__emitFeatureEvent('cliora:team-updated', { teamId: 'T' });
+  }, patch);
+  await expect(near).toHaveCount(0);
+  await change({ autoWakeCount: 19, config: { maxTotalWakes: 20 }, estimatedCostUsd: 9.9 });
+  await expect(near).toHaveCount(1);
+  await expect(near).toContainText('还可自动唤醒 1 次（已用 19 / 20） · 费用还剩 $0.10（已用 $9.90 / $10.00）');
+  await near.getByRole('button', { name: '调整上限' }).click();
+  const limit = side(page).locator('[data-team-limit="maxTotalWakes"]');
+  await expect(limit).toBeFocused();
+  await limit.fill('100');
+  await side(page).locator('[data-team-save-limits]').click();
+  await expect(near).toContainText('费用还剩');
+  await expect(near).not.toContainText('自动唤醒');
+  await change({ autoWakeCount: 100 });
+  await expect(teamPage(page).locator('[data-team-waits="limit"]')).toHaveCount(1);
+  await expect(near).toHaveCount(0);
+  await change({ config: {}, costBudgetUsd: null });
+  await expect(teamPage(page).locator('[data-team-waits], [data-team-limit-near]')).toHaveCount(0);
+});
+
+test('a message under way is still under way after a look at a session, and is never sent twice', async ({ page }) => {
+  await open(page, team([], ['s-lead', null]), [talk('solo', '单独的会话'), talk('s-lead', '规划会话')]);
+  await rail(page).locator('[data-rail-team]').click();
+  const wire = await holdWrites(page, 'team_send_message');
+  const away = async () => {
+    await rail(page).locator('[data-session-id="s-lead"]').click();
+    await expect(teamPage(page)).toHaveCount(0);
+  };
+  const back = async () => {
+    await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
+    await expect(words(page)).toBeVisible();
+  };
+  const sending = side(page).locator('[data-team-mail-sending]');
+  await wire.hold(true);
+  await words(page).fill('Once only');
+  await sendButton(page).click();
+  await away();
+  await back();
+  await expect(words(page)).toHaveValue('Once only');
+  await expect(sendButton(page)).toBeDisabled();
+  await expect(sending).toHaveText('正在发送…');
+  await wire.answer();
+  await expect(words(page)).toHaveValue('');
+  await expect(sending).toHaveCount(0);
+  await expect(side(page).locator('[data-team-mail-item]')).toHaveCount(1);
+
+  // It ends while the page is away: refused, then sent.
+  await words(page).fill('Try again');
+  await sendButton(page).click();
+  await away();
+  await wire.answer('网络已断开');
+  await back();
+  await expect(words(page)).toHaveValue('Try again');
+  await expect(side(page).locator('[data-team-error]')).toContainText('未能发送，内容已保留。');
+  await expect(side(page).locator('[data-team-error]')).toContainText('网络已断开');
+  await sendButton(page).click();
+  await away();
+  await wire.answer();
+  await back();
+  await expect(words(page)).toHaveValue('');
+  await expect(side(page).locator('[data-team-error]')).toHaveCount(0);
+
+  // What is typed meanwhile is the next message.
+  await words(page).fill('First');
+  await sendButton(page).click();
+  await expect(sending).toBeVisible();
+  await words(page).press('End');
+  await words(page).pressSequentially(' and second');
+  await wire.answer();
+  await expect(words(page)).toHaveValue('and second');
+  expect((await wire.writes() as Sent[]).map((item) => item.body)).toEqual(['Once only', 'Try again', 'Try again', 'First']);
+});
+
+for (const kind of ['new', 'existing'] as const) test(`the save of ${kind === 'new' ? 'a new' : 'an existing'} task outlasts the page and happens once`, async ({ page }) => {
+  await open(page, team([task('a', 'ready')], ['s-lead', null]), [talk('solo', '单独的会话'), talk('s-lead', '规划会话')]);
+  await rail(page).locator('[data-rail-team]').click();
+  const wire = await holdWrites(page, kind === 'new' ? 'team_create_tasks' : 'team_update_task');
+  const title = side(page).getByRole('textbox', { name: '任务标题' });
+  const save = side(page).locator('[data-team-submit-task]');
+  const away = async () => {
+    await rail(page).locator('[data-session-id="s-lead"]').click();
+    await expect(teamPage(page)).toHaveCount(0);
+  };
+  const back = async () => {
+    await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
+    await expect(teamPage(page)).toBeVisible();
+  };
+  await wire.hold(true);
+  if (kind === 'new') await page.locator('[data-team-toggle-add-task]').click();
+  else {
+    await page.locator('[data-team-task="a"]').click();
+    await side(page).locator('[data-team-edit-task]').click();
+  }
+  await title.fill('Saved once');
+  await save.click();
+  await away();
+  await wire.answer('磁盘已满');
+  await back();
+  await expect(title).toHaveValue('Saved once');
+  await expect(page.locator('[data-team-error]')).toContainText('磁盘已满');
+  await save.click();
+  await away();
+  await back();
+  await expect(title).toHaveValue('Saved once');
+  await expect(save).toBeDisabled();
+  await wire.answer();
+  await expect(title).toHaveCount(0);
+  await expect(page.locator('[data-team-group="next"] [data-team-task]').filter({ hasText: 'Saved once' })).toHaveCount(1);
+  expect(await wire.writes()).toHaveLength(2);
+});

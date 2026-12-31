@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { translationResources } from '../../src/i18n/catalog.ts';
 import { groupRailSessions } from '../../src/features/sessions/railGroups.ts';
+import { teamLimitUse, wakeLimitReached } from '../../src/features/team/teamModel.ts';
+import { findMentions, insertMention, mailRecipient, mentionAt, mentionChoices } from '../../src/features/team/workspace/mentions.ts';
 import {
-  canRelease, groupTasks, listQuery, messageExcerpt, messageLabel, newTeamViewMemory, readOverviewPages, teamWaits,
+  BROADCAST, canRelease, changeTeamView, clearSentMail, EMPTY_MAIL, groupTasks, listQuery, messageExcerpt, messageLabel, newTeamViewMemory, readOverviewPages, teamWaits,
 } from '../../src/features/team/workspace/workspaceModel.ts';
 
 const task = (id, status, extra = {}) => ({ id, status, title: id, conflict: null, startedAt: null, claimedByMemberId: null, ...extra });
@@ -108,4 +110,82 @@ test('the words of the team pages are those of the user', () => {
     if (words.test(text) || (language === 'zh' && /\bLead\b|Reviewer|Worker|Planner/.test(text)) || /\bLead\b/.test(text)) found.push(`${language} ${key}: ${text}`);
   }
   assert.deepEqual(found, []);
+});
+
+const people = [
+  { id: 'w', name: 'Worker' }, { id: 'w2', name: 'Worker Two' }, { id: 'b', name: '后端' }, { id: 'bd', name: '后端开发' },
+  { id: 'r1', name: 'Reviewer' }, { id: 'r2', name: 'reviewer' }, { id: BROADCAST, name: '全队' }, { id: BROADCAST, name: 'Everyone' },
+];
+const recipient = (body, extra = {}) => mailRecipient({ ...EMPTY_MAIL, body, ...extra }, people, BROADCAST);
+
+test('a name in the text decides who gets a message, addresses and paths do not', () => {
+  for (const [body, to] of [
+    ['no name', BROADCAST], ['@Worker please check', 'w'], ['please @worker, check', 'w'], ['cc:@Worker.', 'w'], ['(@Worker)', 'w'], ['＠Worker 看一下', 'w'],
+    ['@Worker Two please', 'w2'], ['@Worker请看', 'w'], ['请@后端看一下', 'b'], ['@后端开发 看一下', 'bd'], ['@后端/部署', 'b'],
+    ['@全队 停一下', BROADCAST], ['@everyone stop', BROADCAST], ['@Worker and again @Worker', 'w'],
+  ]) assert.deepEqual([body, recipient(body).to], [body, to]);
+  for (const body of [
+    'mail a@worker.com or worker@example.com', 'git@worker:repo', 'src/@worker/index.ts', 'npm i @worker/pkg', '@worker.ts', '`@Worker`', 'a @ b', '@', 'x=@Worker',
+    '用户@example.com', '@Component({})',
+  ]) assert.deepEqual([body, findMentions(body, people)], [body, []]);
+  // The recipient of the list applies where the text names nobody.
+  assert.equal(recipient('a@worker.com', { to: 'b' }).to, 'b');
+  assert.equal(recipient('@Worker hi', { to: 'b' }).to, 'w');
+  assert.equal(recipient('hi', { to: 'gone' }).to, BROADCAST);
+});
+
+test('a name that fits nobody or several is a question until the user answers it', () => {
+  const issue = (body, extra) => { const { to, issue } = recipient(body, extra); return [to, issue?.kind, issue?.name, issue?.choices]; };
+  assert.deepEqual(issue('@Wroker hi'), [null, 'unknown', 'Wroker', [BROADCAST]]);
+  assert.deepEqual(issue('@Worker-2 hi', { to: 'b' }), [null, 'unknown', 'Worker-2', ['b', BROADCAST]]);
+  assert.deepEqual(issue('@Worker and @Nobody'), [null, 'unknown', 'Nobody', ['w', BROADCAST]]);
+  assert.deepEqual(issue('@reviewer hi'), [null, 'same', 'Reviewer', ['r1', 'r2', BROADCAST]]);
+  for (const body of ['@Worker @后端 hi', '@Worker@后端 hi', '@Worker/@后端 hi']) assert.deepEqual(issue(body), [null, 'many', 'Worker', ['w', 'b', BROADCAST]]);
+  // An answer holds for these names, not for others.
+  const mention = { to: 'b', key: recipient('@Worker @后端').key };
+  assert.equal(recipient('@Worker and also @后端', { mention }).to, 'b');
+  assert.equal(recipient('@Worker @后端 @Nobody', { mention }).to, null);
+  assert.equal(recipient('nobody named', { mention }).to, BROADCAST);
+});
+
+test('the list follows the name at the caret, and a choice between equal names is kept', () => {
+  assert.deepEqual(mentionAt('hi @Wo', 6), { start: 3, query: 'Wo' });
+  assert.deepEqual(mentionAt('请@后', 3), { start: 1, query: '后' });
+  for (const text of ['a@wo', 'src/@wo', 'hi', '@Wo\nnext']) assert.equal(mentionAt(text, text.length), null);
+  assert.deepEqual(mentionChoices('two', people).map((item) => item.id), ['w2']);
+  assert.deepEqual(mentionChoices('e', people).map((item) => item.name), ['Everyone', 'Worker', 'Worker Two', 'Reviewer', 'reviewer']);
+  const chosen = insertMention('ask @rev now', 8, 4, people[5], people);
+  assert.deepEqual([chosen.body, chosen.caret], ['ask @reviewer now', 14]);
+  assert.equal(recipient(chosen.body, chosen).to, 'r2');
+  // A second name is no choice between the two.
+  assert.equal(insertMention('@Worker @后', 10, 8, people[2], people).mention, null);
+});
+
+test('a limit is near with a fifth left, never at the start, and only where it is set and known', () => {
+  const state = (used, cap) => teamLimitUse({ autoWakeCount: used, estimatedCostUsd: 0, costBudgetUsd: 10, config: { maxTotalWakes: cap } }).wakes?.state;
+  for (const [used, cap, expected] of [
+    [0, 1, null], [1, 1, 'reached'], [0, 2, null], [1, 2, null], [2, 2, 'reached'], [1, 3, null], [2, 3, 'near'], [3, 5, null], [4, 5, 'near'],
+    [15, 20, null], [16, 20, 'near'], [19, 20, 'near'], [20, 20, 'reached'], [25, 20, 'reached'], [99, null, undefined], [99, undefined, undefined],
+  ]) assert.deepEqual([used, cap, state(used, cap)], [used, cap, expected]);
+  const cost = (used, budget) => teamLimitUse({ autoWakeCount: 0, estimatedCostUsd: used, costBudgetUsd: budget, config: null }).cost?.state;
+  for (const [used, budget, expected] of [
+    [0, 10, undefined], [7.99, 10, null], [8, 10, 'near'], [.8, 1, 'near'], [.24, .3, 'near'], [9.9, 10, 'near'], [10, 10, 'reached'], [9.9, null, undefined], [.2, .5, null],
+  ]) assert.deepEqual([used, budget, cost(used, budget)], [used, budget, expected]);
+  assert.equal(teamLimitUse({ autoWakeCount: 19, estimatedCostUsd: 0, costBudgetUsd: null, config: { maxTotalWakes: 20 } }).wakes.left, 1);
+  assert.equal(wakeLimitReached({ autoWakeCount: 19, estimatedCostUsd: 9.9, costBudgetUsd: 10, config: { maxTotalWakes: 20 } }), false);
+  assert.equal(wakeLimitReached({ autoWakeCount: 1, estimatedCostUsd: 10, costBudgetUsd: 10, config: { maxTotalWakes: 20 } }), true);
+});
+
+test('what was sent is cleared, what was typed meanwhile stays, and every page of the team hears of it', () => {
+  const link = { id: 't', title: 'T', status: 'ready' };
+  const sent = { ...EMPTY_MAIL, to: 'b', body: 'First', subject: 'S', inboxOnly: true, task: link, optionsOpen: true, mention: { to: 'w', key: 'w' } };
+  assert.deepEqual(clearSentMail(sent, sent), { ...EMPTY_MAIL, to: 'b' });
+  assert.equal(clearSentMail({ ...sent, body: 'First\nSecond' }, sent).body, 'Second');
+  assert.equal(clearSentMail({ ...sent, body: 'Other' }, sent).body, 'Other');
+  assert.deepEqual(clearSentMail({ ...sent, subject: 'New' }, sent), { ...EMPTY_MAIL, to: 'b', subject: 'New', optionsOpen: true });
+  const memory = newTeamViewMemory();
+  let heard = 0;
+  memory.listeners.add(() => { heard++; });
+  changeTeamView(memory, { search: 'x' }, { busy: 'send' });
+  assert.deepEqual([heard, memory.state.search, memory.action.busy], [1, 'x', 'send']);
 });

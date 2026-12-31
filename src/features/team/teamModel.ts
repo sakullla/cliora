@@ -389,10 +389,34 @@ export function formatReportedUsd(usd: number) {
   return '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 }
 
+/** A limit is near when at most this share of it is left. */
+const NEAR_LIMIT_SHARE = .2;
+
+type LimitState = 'reached' | 'near' | null;
+export type TeamLimitUse = { state: LimitState; left: number };
+
+/** Something must have been used, and more than is left: one wake of one or two is not near the end yet. */
+function limitUse(used: number, cap: number | null | undefined, least: number): TeamLimitUse | null {
+  if (cap == null) return null;
+  const left = Math.max(0, cap - used);
+  if (used >= cap) return { state: 'reached', left };
+  // Rounded, or 0.8 of a budget would miss the share by the last binary digit.
+  const share = Number((cap * NEAR_LIMIT_SHARE).toFixed(9));
+  return { state: Number(left.toFixed(9)) <= Math.max(least, share) && used > left ? 'near' : null, left };
+}
+
+/** The limits of the whole team that stop automatic work, null for one that is not set. */
+export function teamLimitUse(team: Pick<TeamRecord, 'autoWakeCount' | 'estimatedCostUsd' | 'costBudgetUsd'> & { config?: TeamRecord['config'] | null }) {
+  return {
+    wakes: limitUse(team.autoWakeCount, team.config?.maxTotalWakes, 1),
+    // Without a reported amount nothing is known about the cost.
+    cost: team.estimatedCostUsd > 0 ? limitUse(team.estimatedCostUsd, team.costBudgetUsd, 0) : null,
+  };
+}
+
 export function wakeLimitReached(team: TeamRecord) {
-  const cap = team.config?.maxTotalWakes;
-  return (cap != null && team.autoWakeCount >= cap)
-    || (team.costBudgetUsd != null && team.estimatedCostUsd >= team.costBudgetUsd);
+  const { wakes, cost } = teamLimitUse(team);
+  return wakes?.state === 'reached' || cost?.state === 'reached';
 }
 
 export function formatPromptBytes(bytes: number) {

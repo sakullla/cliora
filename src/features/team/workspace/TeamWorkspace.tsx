@@ -17,13 +17,14 @@ import { TeamCoordination, TeamLimitsEditor } from '../TeamCoordination';
 import { startTaskEdit, TeamTaskEditor } from '../TeamTaskEditor';
 import { TeamTaskPicker } from '../TeamTaskPicker';
 import { isTeamTerminal, TASK_STATUS_ORDER, wakeLimitReached } from '../teamModel';
-import { TeamComposer, TeamFeed } from './TeamActivity';
+import { TeamFeed } from './TeamActivity';
 import { TeamAttention } from './TeamAttention';
+import { TeamComposer } from './TeamComposer';
 import { TeamMembers, type TeamStarts } from './TeamMembers';
 import { TeamTaskDetail } from './TeamTaskDetail';
 import { FinishedTasks, Pager, TaskGroup, TaskRow } from './TeamTaskList';
-import { useKeptScroll, useTeamWorkspace } from './useTeamWorkspace';
-import { BROADCAST, EMPTY_MAIL, groupTasks, listQuery, teamWaits, type FinishedStatus, type TeamPanel, type TeamViewMemory, type TeamViewState } from './workspaceModel';
+import { useKeptScroll, useTeamMemory, useTeamWorkspace } from './useTeamWorkspace';
+import { BROADCAST, changeTeamView, clearSentMail, groupTasks, listQuery, teamWaits, type FinishedStatus, type TeamPanel, type TeamViewMemory, type TeamViewState } from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
 
 type Props = {
@@ -76,15 +77,9 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
   const { t } = useTranslation();
   const teamId = listed.id;
   const [memory] = useState(() => memoryOf(teamId));
-  const [view, setView] = useState(memory.state);
-  // Written at once, not in an effect: an answer that arrives after the page was left still clears its draft.
-  const update = useCallback((patch: Partial<TeamViewState>) => {
-    memory.state = { ...memory.state, ...patch };
-    setView(memory.state);
-  }, [memory]);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState('');
-  const acting = useRef(false);
+  const { view, action: { busy, error, failed, settled } } = useTeamMemory(memory);
+  const update = useCallback((patch: Partial<TeamViewState>) => changeTeamView(memory, patch), [memory]);
+  const clearError = () => changeTeamView(memory, {}, { error: '', failed: '' });
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -126,6 +121,13 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     seenStarts.current = starts;
     refresh();
   }, [starts, refresh]);
+  // Also after a refusal: it usually means that the page shows an older state.
+  const seenSettled = useRef(settled);
+  useEffect(() => {
+    if (seenSettled.current === settled) return;
+    seenSettled.current = settled;
+    refresh();
+  }, [settled, refresh]);
   const team = overview?.team ?? listed;
   const readOnly = isTeamTerminal(team.status);
   const members = useMemo(() => new Map((overview?.members ?? []).map((member) => [member.id, member])), [overview?.members]);
@@ -154,11 +156,15 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
   function openTask(taskId: string) {
     delete memory.scroll['task:' + taskId];
     update({ taskId, editing: null });
-    setError('');
+    clearError();
   }
   function openPanel(panel: TeamPanel) {
     update({ panel, panelOpen: true, taskId: null, editing: null });
-    setError('');
+    clearError();
+  }
+  function openLimits() {
+    openPanel('usage');
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-team-limits] [data-team-limit="maxTotalWakes"]')?.focus());
   }
   /** One step back: from a form to the task, from a task to the panel, and over the list back to it. */
   function closeSide() {
@@ -176,18 +182,19 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     const key = task?.id ?? 'new';
     const drafts = view.drafts[key] ? view.drafts : { ...view.drafts, [key]: startTaskEdit(task, data.task?.dependencies) };
     update({ drafts, editing: key });
-    setError('');
+    clearError();
   }
-  function dropDraft(key: string) {
+  /** After a save only the draft that was saved goes. */
+  function dropDraft(key: string, saved = memory.state.drafts[key]) {
+    if (memory.state.drafts[key] !== saved) return;
     const { [key]: _, ...drafts } = memory.state.drafts;
     update({ drafts, editing: memory.state.editing === key ? null : memory.state.editing });
   }
 
   async function run(key: string, action: () => Promise<unknown>, confirmation?: Confirmation, reread = true) {
-    if (acting.current) return;
-    acting.current = true;
-    setBusy(key);
-    setError('');
+    if (memory.action.busy) return;
+    changeTeamView(memory, {}, { busy: key, error: '', failed: '' });
+    let failure = '';
     try {
       if (confirmation && !await confirmAction(confirmation.message, () => mounted.current, {
         title: confirmation.title, confirmLabel: confirmation.title, destructive: true,
@@ -195,12 +202,9 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
       await action();
       if (reread) onTeamsChanged();
     } catch (reason) {
-      setError(formatFailure(reason, t('sessions.teamActionFailed'), ''));
+      failure = formatFailure(reason, t('sessions.teamActionFailed'), '');
     } finally {
-      // Also after a refusal: it usually means that the page shows an older state.
-      if (reread) refresh();
-      acting.current = false;
-      setBusy('');
+      changeTeamView(memory, {}, { busy: '', error: failure, failed: failure && key, settled: memory.action.settled + (reread ? 1 : 0) });
     }
   }
   const release = (task: Pick<TeamTaskRow, 'id' | 'title' | 'status' | 'startedAt' | 'gateRetries'>) => void run('approve:' + task.id, () => agentTeam.approveTaskGate(teamId, task),
@@ -208,14 +212,15 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
   const retry = (task: { id: string }) => void run('retry:' + task.id, () => agentTeam.retryTask(teamId, task.id));
   const resume = () => void run('resume', () => agentTeam.resume(teamId));
   const start = (member: TeamMemberRecord) => void onLaunchMember(team, member);
-  const send = () => void run('send', async () => {
-    const { to, subject, body, inboxOnly, task } = view.mail;
-    const recipient = to !== BROADCAST && members.has(to) ? to : null;
+  const send = (to: string) => void run('send', async () => {
+    const sent = memory.state.mail;
+    const { subject, body, inboxOnly, task } = sent;
+    const recipient = to === BROADCAST ? null : to;
     await agentTeam.sendMessage(teamId, subject.trim() || t('sessions.teamMailboxDefaultSubject'), body.trim(), {
       toMemberId: recipient, taskId: task?.id, inboxOnly, kind: recipient ? 'direct' : 'broadcast',
     });
-    // The recipient stays for the next message; what applied to this one does not.
-    update({ mail: { ...EMPTY_MAIL, to } });
+    // The recipient chosen in the list stays for the next message; what applied to this one does not.
+    update({ mail: clearSentMail(memory.state.mail, sent) });
     delete memory.scroll.activity;
     if (mounted.current && side === 'activity') sideScroll.ref.current?.scrollTo(0, 0);
   });
@@ -230,7 +235,9 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
   />;
   const filtering = list?.kind === 'filter';
   const filterCount = [view.status, view.memberId, view.dependsOn].filter(Boolean).length;
-  const errorNote = error && <p className={styles.error} role="alert" data-team-error="">{error}</p>;
+  const composerShown = side === 'activity' && sideShown && !!overview && !readOnly;
+  const sendFailed = composerShown && failed === 'send';
+  const errorNote = error && !sendFailed && <p className={styles.error} role="alert" data-team-error="">{error}</p>;
   const waits = teamWaits(team, wakeLimitReached(team));
 
   let content: ReactNode = null;
@@ -238,10 +245,10 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     if (draft && view.editing) {
       const key = view.editing;
       content = !readOnly && <TeamTaskEditor
-        key={key} detail={overview} editor={draft} busy={!!busy}
+        key={key} detail={overview} editor={draft} busy={!!busy} saving={busy === 'save-task:' + key}
         onChange={(next) => update({ drafts: { ...memory.state.drafts, [key]: next } })}
         onCancel={() => dropDraft(key)}
-        onSave={(save) => void run('save-task', async () => { await save(); dropDraft(key); })}
+        onSave={(save) => void run('save-task:' + key, async () => { await save(); dropDraft(key, draft); })}
       />;
     } else if (view.taskId) {
       content = data.task
@@ -297,8 +304,8 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
       {!split && errorNote}
       {content}
     </div>
-    {side === 'activity' && overview && !readOnly && <TeamComposer teamId={teamId} members={overview.members} hasTasks={overview.metrics.totalTasks > 0}
-      mail={view.mail} busy={!!busy} onChange={(patch) => update({ mail: { ...memory.state.mail, ...patch } })} onSend={send} />}
+    {composerShown && <TeamComposer teamId={teamId} members={overview.members} hasTasks={overview.metrics.totalTasks > 0}
+      mail={view.mail} busy={!!busy} sending={busy === 'send'} error={sendFailed ? error : ''} onChange={(patch) => update({ mail: { ...memory.state.mail, ...patch } })} onSend={send} />}
   </div>;
 
   const { totalTasks = 0, completedTasks = 0 } = overview?.metrics ?? {};
@@ -359,7 +366,7 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
             <TeamAttention
               team={team} waits={waits} approvals={approvals} tasks={readOnly || filtering ? [] : groups.attention} known={overview.tasks} members={members}
               failedStarts={failedStarts} busy={busy} selectedId={view.taskId}
-              onOpenTask={openTask} onOpenLimits={() => openPanel('usage')} onResume={resume} onRelease={release} onRetry={retry} onStart={start}
+              onOpenTask={openTask} onOpenLimits={openLimits} onResume={resume} onRelease={release} onRetry={retry} onStart={start}
               onDecide={onRespondInboxInline && !readOnly ? (item, decision) => void run(decision + item.id, () => onRespondInboxInline(item, decision), undefined, false) : undefined}
               onOpenRequest={onSelectInboxItem}
             />

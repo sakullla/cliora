@@ -4,6 +4,7 @@ import { Button } from '../../../components/ui';
 import type { TeamMemberRecord, TeamRecord, TeamTaskRow } from '../../../types/team';
 import type { GlobalInboxItem } from '../../sessions/GlobalInboxPopover';
 import { inlineActions, jumpReason } from '../../sessions/inboxDecision';
+import { formatReportedUsd, isTeamTerminal, teamLimitUse } from '../teamModel';
 import { TaskGroup, type StateTone } from './TeamTaskList';
 import { canRelease, canRetry } from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
@@ -53,7 +54,13 @@ type Props = {
 export function TeamAttention({ team, waits, approvals, tasks, known, members, failedStarts, busy, selectedId, onOpenTask, onOpenLimits, onResume, onRelease, onRetry, onStart, onDecide, onOpenRequest }: Props) {
   const { t } = useTranslation();
   const count = approvals.length + tasks.length + failedStarts.length + (waits ? 1 : 0);
-  if (!count) return null;
+  // One place for both limits. A limit that is reached says more than one that is near.
+  const { wakes, cost } = teamLimitUse(team);
+  const nearLimits = waits === 'limit' || isTeamTerminal(team.status) ? [] : [
+    wakes?.state === 'near' && t('sessions.teamWakesLeft', { count: wakes.left, used: team.autoWakeCount, cap: team.config.maxTotalWakes }),
+    cost?.state === 'near' && t('sessions.teamCostLeft', { left: formatReportedUsd(cost.left), used: formatReportedUsd(team.estimatedCostUsd), cap: formatReportedUsd(team.costBudgetUsd!) }),
+  ].filter(Boolean);
+  if (!count && !nearLimits.length) return null;
 
   function reason(task: TeamTaskRow) {
     if (!task.conflict) return task.statusReason;
@@ -64,7 +71,7 @@ export function TeamAttention({ team, waits, approvals, tasks, known, members, f
     });
   }
 
-  return <TaskGroup name="attention" label={t('sessions.teamGroupAttention')} count={count} tone="wait">
+  return <TaskGroup name="attention" label={t('sessions.teamGroupAttention')} count={count + (nearLimits.length ? 1 : 0)} tone="wait">
     <ul className={styles.needList}>
       {waits && <Item tone="wait" data-team-waits={waits}
         title={t(waits === 'limit' ? 'sessions.teamLimitReached' : 'sessions.teamStopped')}
@@ -107,6 +114,9 @@ export function TeamAttention({ team, waits, approvals, tasks, known, members, f
           {canRelease(task, !!task.gateKind) && <Button size="sm" disabled={!!busy} loading={busy === 'approve:' + task.id} onClick={() => onRelease(task)}>{t('sessions.teamApproveGate')}</Button>}
         </Item>;
       })}
+      {nearLimits.length > 0 && <Item tone="wait" data-team-limit-near="" title={t('sessions.teamLimitNear')} note={nearLimits.join(' · ')}>
+        <Button size="sm" onClick={onOpenLimits}>{t('sessions.teamEditLimits')}</Button>
+      </Item>}
     </ul>
   </TaskGroup>;
 }

@@ -30,11 +30,13 @@ type Props = {
   editor: TaskEditorState;
   onChange: (state: TaskEditorState) => void;
   busy: boolean;
+  /** This draft is being saved, maybe since before the page was left and opened again. */
+  saving: boolean;
   onCancel: () => void;
   onSave: (save: () => Promise<void>) => void;
 };
 
-export function TeamTaskEditor({ detail, editor, onChange, busy, onCancel, onSave }: Props) {
+export function TeamTaskEditor({ detail, editor, onChange, busy, saving, onCancel, onSave }: Props) {
   const { t } = useTranslation();
   const { draft, selected, original } = editor;
   const title = useRef<HTMLInputElement>(null);
@@ -72,7 +74,7 @@ export function TeamTaskEditor({ detail, editor, onChange, busy, onCancel, onSav
       <div className={styles.inlineFormActions}>
         <Button size="sm" variant="ghost" onClick={onCancel}>{t('common.dialog.cancel')}</Button>
         <Button
-          size="sm" variant="secondary" disabled={!!issue || busy}
+          size="sm" variant="secondary" disabled={!!issue || busy} loading={saving}
           data-team-submit-task="" data-dialog-save="" onClick={() => onSave(save)}
         >
           {original ? t('sessions.teamSaveTask') : t('sessions.teamAddTaskConfirm')}

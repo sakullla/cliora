@@ -26,14 +26,53 @@ export type TeamViewState = {
   /** One draft per task, `new` for one that does not exist yet. */
   drafts: Readonly<Record<string, TaskEditorState>>;
   editing: string | null;
-  mail: { to: string; subject: string; body: string; inboxOnly: boolean; task: TaskReference | null; optionsOpen: boolean };
+  mail: {
+    /** The recipient of a message that names nobody. */
+    to: string;
+    /** Who was chosen for the names in the text; other names ask again. */
+    mention: { to: string; key: string } | null;
+    subject: string; body: string; inboxOnly: boolean; task: TaskReference | null; optionsOpen: boolean;
+  };
 };
 
 export const BROADCAST = '__broadcast__';
-export const EMPTY_MAIL: TeamViewState['mail'] = { to: BROADCAST, subject: '', body: '', inboxOnly: false, task: null, optionsOpen: false };
+export const EMPTY_MAIL: TeamViewState['mail'] = { to: BROADCAST, mention: null, subject: '', body: '', inboxOnly: false, task: null, optionsOpen: false };
 
-/** Lives in the workbench until the app closes. `scroll` changes with every wheel turn, so it is no React state. */
-export type TeamViewMemory = { state: TeamViewState; scroll: Record<string, number> };
+/** The one write under way for a team, and how the last one ended. */
+export type TeamAction = {
+  busy: string;
+  error: string;
+  /** The action that `error` is about. */
+  failed: string;
+  /** Counts the ends after which the page has to read again. */
+  settled: number;
+};
+
+/**
+ * Lives in the workbench until the app closes. A write can outlast the page that started it, so the
+ * page that is in front then has to hear of it: change `state` and `action` through `changeTeamView`.
+ * `scroll` changes with every wheel turn and is not announced.
+ */
+export type TeamViewMemory = { state: TeamViewState; action: TeamAction; scroll: Record<string, number>; listeners: Set<() => void> };
+
+export function changeTeamView(memory: TeamViewMemory, state: Partial<TeamViewState>, action?: Partial<TeamAction>) {
+  memory.state = { ...memory.state, ...state };
+  if (action) memory.action = { ...memory.action, ...action };
+  for (const listener of memory.listeners) listener();
+}
+
+/** Clears what was sent, and only that: words typed meanwhile are the next message. */
+export function clearSentMail(mail: TeamViewState['mail'], sent: TeamViewState['mail']): TeamViewState['mail'] {
+  return {
+    to: mail.to,
+    mention: mail.mention === sent.mention ? null : mail.mention,
+    subject: mail.subject === sent.subject ? '' : mail.subject,
+    body: mail.body.startsWith(sent.body) ? mail.body.slice(sent.body.length).trimStart() : mail.body,
+    inboxOnly: mail.inboxOnly === sent.inboxOnly ? false : mail.inboxOnly,
+    task: mail.task === sent.task ? null : mail.task,
+    optionsOpen: mail !== sent && mail.optionsOpen,
+  };
+}
 
 export function newTeamViewMemory(): TeamViewMemory {
   return {
@@ -42,7 +81,9 @@ export function newTeamViewMemory(): TeamViewMemory {
       filtersOpen: false, finished: null, taskPages: 1, feedMember: null, feedPages: 1, openMessages: [], drafts: {}, editing: null,
       mail: EMPTY_MAIL,
     },
+    action: { busy: '', error: '', failed: '', settled: 0 },
     scroll: {},
+    listeners: new Set(),
   };
 }
 

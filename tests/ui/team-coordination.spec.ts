@@ -103,9 +103,10 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
   for (const density of ['compact', 'standard', 'relaxed']) {
     const variant = [language, theme, density].join('-');
     test('team layout scan ' + variant, async ({ page }) => {
-      test.setTimeout(120_000);
+      test.setTimeout(180_000);
       const team = sampleTeam();
       team.team.config.leadOnlyPlanning = true;
+      Object.assign(team.team, { autoWakeCount: 15, estimatedCostUsd: 9.9 });
       team.members[0].reportedInputTokens = 123456789;
       team.members[0].reportedOutputTokens = 9876543;
       team.members[0].reportedTurns = 2345;
@@ -131,12 +132,13 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
       await page.locator('[data-rail-team]').click();
       const dialog = page.locator('[data-stage-page]:visible');
       const issues: string[] = [];
-      const scan = async (view: string) => {
+      const scan = async (view: string, prepare?: () => Promise<void>) => {
         for (const [width, height] of [[720, 640], [760, 640], [761, 760], [900, 800], [1360, 900], [1920, 1080], [2560, 1440]]) {
           await page.setViewportSize({ width, height });
           // The page measures itself and moves its side over the list or beside it.
           if (view !== 'launch') await expect(page.locator('[data-team-workspace]')).toHaveAttribute('data-split', String(width >= 1360));
           if (!['list', 'launch'].includes(view) && !await side(page).isVisible()) await page.locator('[data-team-open-panel]').click();
+          await prepare?.();
           const errors = await dialog.evaluate(async (root) => {
             await document.fonts.ready;
             await new Promise(requestAnimationFrame);
@@ -185,6 +187,19 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
       await side(page).locator('[data-team-mail-options]').click();
       await side(page).locator('[data-team-message-toggle]').first().click();
       await scan('activity');
+      // The question about the recipient and the list of members are gone when the side moves.
+      const words = side(page).locator('[data-team-mailbox-input]');
+      await scan('recipient', async () => {
+        await words.fill('@' + team.members[1].name + ' @Planner ');
+        await side(page).locator('[data-team-mailbox-send]').click();
+        await expect(side(page).locator('[data-team-mail-who]')).toBeVisible();
+      });
+      await scan('mention', async () => {
+        await words.fill('');
+        await words.pressSequentially('@');
+        await expect(side(page).locator('[data-team-mentions]')).toBeVisible();
+      });
+      await words.fill('');
       await panel('members');
       await side(page).locator('[data-team-terminal-help] summary').click();
       await scan('members');

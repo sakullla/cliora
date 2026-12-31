@@ -1,13 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { FilterSelect } from '../../../components/FilterSelect';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
-import { Button, IconButton } from '../../../components/ui';
+import { Button } from '../../../components/ui';
 import type { TaskReference, TeamActivityItem, TeamMemberRecord } from '../../../types/team';
 import { relativeTime } from '../../home/relativeTime';
-import { MAX_MAILBOX_BYTES, utf8ByteLength } from '../teamModel';
-import { TeamTaskPicker } from '../TeamTaskPicker';
-import { activityKey, BROADCAST, messageExcerpt, messageLabel, type TeamViewState } from './workspaceModel';
+import { activityKey, messageExcerpt, messageLabel } from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
 
 type EntryProps = {
@@ -79,46 +76,4 @@ export function TeamFeed({ items, more, busy, members, opened, onToggle, onMore,
     </ul>
     {more && <Button size="sm" variant="ghost" loading={busy} data-team-feed-more="" onClick={onMore}>{t('sessions.teamFeedMore')}</Button>}
   </>;
-}
-
-type Mail = TeamViewState['mail'];
-
-export function TeamComposer({ teamId, members, hasTasks, mail, busy, onChange, onSend }: {
-  teamId: string;
-  members: readonly TeamMemberRecord[];
-  hasTasks: boolean;
-  mail: Mail;
-  busy: boolean;
-  onChange: (patch: Partial<Mail>) => void;
-  onSend: () => void;
-}) {
-  const { t } = useTranslation();
-  const bytes = utf8ByteLength(mail.body);
-  const tooLong = bytes > MAX_MAILBOX_BYTES;
-  const recipient = mail.to === BROADCAST || members.some((member) => member.id === mail.to) ? mail.to : BROADCAST;
-  return <div className={styles.composer} data-team-composer="" inert={busy}>
-    {mail.optionsOpen && <div className={styles.composerOptions}>
-      <input type="text" aria-label={t('sessions.teamMailboxSubjectPlaceholder')} placeholder={t('sessions.teamMailboxSubjectPlaceholder')}
-        value={mail.subject} onChange={(event) => onChange({ subject: event.currentTarget.value })} />
-      {hasTasks && <TeamTaskPicker teamId={teamId} label={t('sessions.teamMailLinkTask')} selected={mail.task ? [mail.task] : []} onChange={([task]) => onChange({ task: task ?? null })} />}
-      <label className={styles.check}>
-        <input type="checkbox" data-team-inbox-only="" checked={mail.inboxOnly} onChange={(event) => onChange({ inboxOnly: event.currentTarget.checked })} />
-        <span>{t('sessions.teamMailboxInboxOnly')}</span>
-      </label>
-    </div>}
-    <textarea rows={2} data-team-mailbox-input="" aria-label={t('sessions.teamMailboxBodyPlaceholder')} placeholder={t('sessions.teamMailboxBodyPlaceholder')}
-      value={mail.body} onChange={(event) => onChange({ body: event.currentTarget.value })} />
-    {bytes > MAX_MAILBOX_BYTES * .75 && <span className={styles.quiet} data-over={tooLong || undefined} role={tooLong ? 'alert' : undefined}>
-      {tooLong ? t('sessions.teamMailboxTooLarge') : `${bytes} / ${MAX_MAILBOX_BYTES} B`}
-    </span>}
-    <div className={styles.composerBar}>
-      <FilterSelect className={styles.recipient} label={t('sessions.teamMailboxRecipient')} value={recipient}
-        options={[{ value: BROADCAST, label: t('sessions.teamMailboxBroadcast') }, ...members.map((member) => ({ value: member.id, label: member.name }))]}
-        onChange={(to) => onChange({ to })} />
-      <IconButton size="sm" aria-label={t('sessions.teamMailOptions')} aria-expanded={mail.optionsOpen} data-team-mail-options=""
-        data-active={mail.inboxOnly || !!mail.task || !!mail.subject || undefined}
-        icon={<Icon name="sliders" size={15} />} onClick={() => onChange({ optionsOpen: !mail.optionsOpen })} />
-      <Button size="sm" data-team-mailbox-send="" disabled={!mail.body.trim() || tooLong || busy} onClick={onSend}>{t('sessions.teamMailboxSend')}</Button>
-    </div>
-  </div>;
 }
