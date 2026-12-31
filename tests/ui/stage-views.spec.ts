@@ -29,7 +29,7 @@ function team(id: string, status: TeamStatus = 'active'): TeamDetail {
 const teamCalls = (page: Page) => page.evaluate(() => (window as unknown as StubWindow).__featureStubState.teamCalls.slice());
 const statuses = (page: Page) => page.evaluate(() => [...(window as unknown as StubWindow).__featureStubState.teams.values()].map((item) => item.team.status));
 const teamPage = (page: Page) => page.locator('[data-stage-page="team"]');
-const trigger = (page: Page) => page.locator('[data-workbench-team-trigger]');
+const trigger = (page: Page) => page.locator('[data-rail-team]').first();
 const longTalk = Array.from({ length: 40 }, (_, n) => agentMessage('m' + n, `Paragraph ${n}\n\n` + 'text '.repeat(60)));
 const talk = (id: string, title: string, timeline = [agentMessage('m-' + id, 'Hello from ' + title)]) =>
   snapshot({ id, info: { title, updatedAt: null, usage: null }, timeline });
@@ -397,7 +397,7 @@ for (const width of [720, 1360]) test(`the team title bar carries the window and
   await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams: [team('one')] });
   await openWorkbench(page);
   const narrow = width <= 760;
-  if (narrow) await openPaneMenuItem(page, '团队总览台 (Mission Control)');
+  if (narrow) await openPaneMenuItem(page, '团队工作区');
   else await trigger(page).click();
   await expect(teamPage(page)).toBeVisible();
   const bar = teamPage(page).locator('header').first();
@@ -407,7 +407,7 @@ for (const width of [720, 1360]) test(`the team title bar carries the window and
     await bar.locator('[data-narrow-session-trigger]').click();
     await page.locator('[data-narrow-session-popover] [data-session-id="a1"]').click();
     await expect(teamPage(page)).toHaveCount(0);
-    await openPaneMenuItem(page, '团队总览台 (Mission Control)');
+    await openPaneMenuItem(page, '团队工作区');
     await bar.locator('[data-inbox-trigger]').click();
   } else {
     expect(Math.round(box.height)).toBe(40);

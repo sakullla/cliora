@@ -14,7 +14,7 @@ import {
 } from './fixtures';
 
 test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates, Quota & Host RTT', () => {
-  test('R1/R2: Agent Team zero chrome when empty, Launch Dialog cycle check, Mission Control DAG/Mailbox/Pause/Resume (1360px & 720px, dark & light)', async ({ page }) => {
+  test('R1/R2: Agent Team zero chrome when empty, launch form cycle check, tasks, messages, pause and resume (1360px & 720px, dark & light)', async ({ page }) => {
     await installAcpMock(page, {
       conversations: [snapshot({ id: 's1', info: { title: '主开发会话', updatedAt: null, usage: null }, timeline: [agentMessage('m1', 'Ready.')] })],
     });
@@ -23,7 +23,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await openWorkbench(page);
 
     // Zero chrome when no Agent Teams exist.
-    await expect(page.locator('[data-workbench-team-trigger]')).toHaveCount(0);
+    await expect(page.locator('[data-rail-team]')).toHaveCount(0);
 
     // Open Create Agent Team from Stage More -> Create & Branch submenu.
     await openPaneMenuItem(page, '创建自主 Agent Team');
@@ -33,7 +33,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await dialog.locator('[data-team-name-input]').fill('Auth Refactor Squad');
     await dialog.locator('[data-team-goal-input]').fill('Refactor auth with verification gate');
 
-    // Add 2 tasks and verify DAG cycle detection blocks submission.
+    // Add 2 tasks and verify cycle detection blocks submission.
     await dialog.locator('[data-team-add-task]').click();
     await dialog.locator('[data-team-add-task]').click();
     await dialog.locator('[data-team-task-draft="0"] input').first().fill('Design contract');
@@ -43,14 +43,14 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(dialog.locator('[data-team-cycle-error]')).toBeVisible();
     await expect(page.locator('[data-team-create-submit]')).toBeDisabled();
 
-    // Break cycle -> t2 depends on t1 only -> submit succeeds and opens Mission Control.
+    // Break cycle -> t2 depends on t1 only -> submit succeeds and opens the team.
     await dialog.locator('[data-team-task-draft="0"] button', { hasText: 't2' }).click();
     await expect(dialog.locator('[data-team-cycle-error]')).toHaveCount(0);
     await page.locator('[data-team-create-submit]').click();
 
-    const mc = page.locator('[data-team-mission-control]');
+    const mc = page.locator('[data-stage-page="team"]');
     await expect(mc).toBeVisible();
-    await expect(mc.locator('[data-team-metrics]')).toBeVisible();
+    await expect(mc.locator('[data-team-progress]')).toHaveText('0/2');
     await expect(mc.locator('[data-team-status="active"]')).toBeVisible();
 
     // Pause -> Resume lifecycle.
@@ -59,32 +59,32 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await mc.locator('[data-team-resume]').click();
     await expect(mc.locator('[data-team-status="active"]')).toBeVisible();
 
-    // Add a task inline in Mission Control.
+    // Add a task.
     await mc.locator('[data-team-toggle-add-task]').click();
     await mc.locator('[data-team-inline-task-form] input').first().fill('Verify regression suite');
     await mc.locator('[data-team-submit-task]').click();
     await expect(mc.locator('[data-team-tasks-panel]')).toContainText('Verify regression suite');
 
-    // Switch to Members tab: shows CLI, launch mode, transport (MCP / CLI env) and NO inline Git commit/merge/PR (R13).
-    await mc.getByRole('radio', { name: /成员/ }).click();
+    // The members show their CLI and mode, and NO inline Git commit/merge/PR (R13).
+    await mc.getByRole('radio', { name: '成员' }).click();
     await expect(mc.locator('[data-team-members-panel]')).toBeVisible();
     await expect(mc.locator('[data-team-members-panel]')).not.toContainText(/Commit|Merge|Create PR|提交代码|合并分支/);
 
-    // Switch to Mailbox tab and send a message.
-    await mc.getByRole('radio', { name: /Mailbox/ }).click();
-    await mc.locator('[data-team-mailbox-input]').fill('Please review ownedPaths before editing.');
+    // Send a message.
+    await mc.getByRole('radio', { name: '动态' }).click();
+    await mc.locator('[data-team-mailbox-input]').fill('Please review the paths before editing.');
     await mc.locator('[data-team-mailbox-send]').click();
-    await expect(mc.locator('[data-team-mailbox-panel]')).toContainText('Please review ownedPaths before editing.');
+    await expect(mc.locator('[data-team-feed]')).toContainText('Please review the paths before editing.');
 
     // Verify responsive width at 720px has no horizontal page overflow.
     await page.setViewportSize({ width: 720, height: 820 });
     const overflow720 = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow720).toBeLessThanOrEqual(2);
 
-    // Close Mission Control -> active Team pill is now visible in rail auxiliary footer.
+    // Back to the session: the team stays in the session list.
     await page.setViewportSize({ width: 1360, height: 860 });
     await page.keyboard.press('Escape');
-    await expect(page.locator('[data-workbench-team-trigger]')).toBeVisible();
+    await expect(page.locator('[data-rail-team]')).toBeVisible();
   });
 
   test('R3: GlobalInbox inline Approve/Deny for safe permission vs redline block for Prompt Secrets & AskUser', async ({ page }) => {
@@ -588,23 +588,25 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     // Add task with Reviewer gate.
     await dialog.locator('[data-team-add-task]').click();
     await dialog.locator('[data-team-task-draft="0"] input').first().fill('Implement auth guard');
-    await dialog.locator('[data-team-task-draft="0"]').getByRole('radio', { name: 'Reviewer 门禁' }).click();
+    await dialog.locator('[data-team-task-draft="0"]').getByRole('radio', { name: '成员复核' }).click();
     await dialog.locator('[data-team-task-gate-instructions="0"]').fill('Check lease isolation');
 
     // Uncheck auto launch so members start unlaunched.
     await page.getByLabel('创建后立即启动全部成员会话').uncheck();
     await page.locator('[data-team-create-submit]').click();
 
-    const mc = page.locator('[data-team-mission-control]');
+    const mc = page.locator('[data-stage-page="team"]');
     await expect(mc).toBeVisible();
-    await expect(mc.locator('[data-team-tasks-panel]')).toContainText('Reviewer 复核');
+    await mc.locator('[data-team-group="next"] [data-team-task]').click();
+    await expect(mc.locator('[data-team-task-detail]')).toContainText(/由 .+ 复核/);
+    await mc.locator('[data-team-side-back]').click();
 
-    // Switch to Members tab: idle badge is NOT green success, and unlaunched members expose Launch button.
-    await mc.getByRole('radio', { name: /成员/ }).click();
+    // Members: one that is not started says so in quiet words and offers the start.
+    await mc.getByRole('radio', { name: '成员' }).click();
     const memberCards = mc.locator('[data-team-member-card]');
     await expect(memberCards).toHaveCount(2);
     await expect(memberCards.first().locator('[data-team-member-model-badge]')).toContainText('gpt-5.4');
-    await expect(memberCards.first().locator('[data-team-member-status="idle"]')).toHaveAttribute('data-tone', 'neutral');
+    await expect(memberCards.first().locator('[data-team-member-status="not_started"]')).toHaveAttribute('data-tone', 'quiet');
 
     // Manually launch ACP member #0 -> sends acpInitialSettings model, systemPrompt rolePrompt and uses the member’s workspace_safe profile during launch.
     await memberCards.nth(0).locator('[data-team-launch-member]').click();
@@ -734,10 +736,10 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await page.setViewportSize({ width: 1360, height: 860 });
     await openWorkbench(page);
 
-    await page.locator('[data-workbench-team-trigger]').click();
-    const mc = page.locator('[data-team-mission-control]');
+    await page.locator('[data-rail-team]').click();
+    const mc = page.locator('[data-stage-page="team"]');
     await expect(mc).toBeVisible();
-    await mc.getByRole('radio', { name: /成员/ }).click();
+    await mc.getByRole('radio', { name: '成员' }).click();
 
     const cards = mc.locator('[data-team-member-card]');
     await expect(cards).toHaveCount(3);

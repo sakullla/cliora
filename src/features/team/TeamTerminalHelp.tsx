@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui';
 import { writeClipboard } from '../../lib/clipboard';
-import styles from './TeamMissionControl.module.css';
+import styles from './TeamWorkspace.module.css';
 
 export function TeamTerminalHelp() {
   const { t } = useTranslation();

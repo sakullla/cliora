@@ -10,12 +10,14 @@ import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
 import { acp, agentTeam, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT, workbenchMeta } from '../../lib/native';
-import type { TeamDetail, TeamMemberRecord, TeamRecord } from '../../types/team';
+import type { TeamDetail, TeamListItem, TeamMemberRecord, TeamRecord } from '../../types/team';
 import type { WorkbenchEdit, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../../types/workbenchMeta';
 import { TeamLaunchDialog } from '../team/TeamLaunchDialog';
-import { TeamMissionControl } from '../team/TeamMissionControl';
-import { isTeamActive } from '../team/teamModel';
-import { useTeamList } from '../team/useTeamBoard';
+import { isTeamActive, isTeamTerminal } from '../team/teamModel';
+import { useTeamList } from '../team/useTeamData';
+import type { TeamStarts } from '../team/workspace/TeamMembers';
+import { TeamWorkspace } from '../team/workspace/TeamWorkspace';
+import { newTeamViewMemory, type TeamViewMemory } from '../team/workspace/workspaceModel';
 import { useInboxDecisions } from './useInboxDecisions';
 import { compareEdits, createWorkbenchWriter, editSessionMetadata, hydrateWorkbench, legacyWorkbenchData, restoreStars } from './workbenchPersistence';
 import { mapSettled } from '../../lib/mapSettled';
@@ -648,6 +650,8 @@ function reviewResultKey(review: TwiglaneReviewState): string {
 const EMPTY_OPEN_NATIVE_IDS: ReadonlySet<string> = new Set();
 
 type RailHandlers = {
+  onOpenTeam: (teamId: string, memberId?: string) => void;
+  onStartMember: (teamId: string, memberId: string) => void;
   onSelect: (id: string, focusTerminal?: boolean) => void;
   onNewSession: () => void;
   onNewSessionForProject: (prefill: RailProjectPrefill) => void;
@@ -721,6 +725,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
 
 const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
+const NO_TEAM_STARTS: TeamStarts = { busy: new Set(), errors: {} };
 
 export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, onOpenRecords, onOpenUsage, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
@@ -1092,6 +1097,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const [canvasWidth, setCanvasWidth] = useState(0);
   const [canvasHeight, setCanvasHeight] = useState(0);
   const [compareGroups, setCompareGroups] = useState<CompareGroup[]>(readStoredCompareGroups);
+  const [collapsedTeams, setCollapsedTeams] = useState<Set<string>>(() => new Set());
   const [collapsedCompareGroups, setCollapsedCompareGroups] = useState<Set<string>>(() => new Set());
   const [compareMode, setCompareMode] = useState(false);
   const [compareCandidates, setCompareCandidates] = useState<CompareCandidateSpec[]>([]);
@@ -1114,10 +1120,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     if (agentTeamsEnabled) return;
     setTeamDraftOpen(false);
     setLastTeamId(null);
-    setTeamLaunchNotice(null);
+    teamViews.current.clear();
+    setTeamStarts(NO_TEAM_STARTS);
   }, [agentTeamsEnabled]);
-  function openTeam(teamId: string | null = lastTeamId) {
+  function openTeam(teamId: string | null = lastTeamId, memberId?: string) {
     setNarrowRailOpen(false);
+    if (teamId) {
+      setLastTeamId(teamId);
+      if (memberId) {
+        // The page reads this when it opens. One that is already in front opens anew.
+        const memory = teamViewOf(teamId);
+        memory.state = { ...memory.state, panel: 'members', panelOpen: true, taskId: null, editing: null };
+        setTeamViewSeq((seq) => seq + 1);
+      }
+    }
     setStageView({ kind: 'team', teamId });
   }
   function openTeamForm() {
@@ -1136,7 +1152,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       if (sessionsShownRef.current && !popupOwnsFocus() && !keyboardMovedToField(document.body)) focusSessionRef.current(selectedIdRef.current);
     });
   }, []);
-  const [teamLaunchNotice, setTeamLaunchNotice] = useState<string | null>(null);
+  /** What was chosen, typed and scrolled on each team's page. */
+  const teamViews = useRef(new Map<string, TeamViewMemory>());
+  const [teamViewSeq, setTeamViewSeq] = useState(0);
+  function teamViewOf(teamId: string): TeamViewMemory {
+    let memory = teamViews.current.get(teamId);
+    if (!memory) teamViews.current.set(teamId, memory = newTeamViewMemory());
+    return memory;
+  }
+  const [teamStarts, setTeamStarts] = useState<TeamStarts>(NO_TEAM_STARTS);
+  const startingMembers = useRef(new Set<string>());
   const [sessionMetaById, setSessionMetaById] = useState<ReadonlyMap<string, WorkbenchSessionMetaRecord>>(() => new Map());
   const [distillRequest, setDistillRequest] = useState<SessionDistillRequest | null>(null);
   const handoffGeneration = useRef(0);
@@ -7183,7 +7208,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
         group: actionGroup,
         category: 'actions',
         label: t('sessions.teamCreateTitle'),
-        keywords: 'agent team orchestrate dag mailbox 团队 编排 协作',
+        keywords: 'agent team orchestrate 团队 编排 协作',
         icon: 'user',
         contextBoost: 6,
         run: openTeamForm,
@@ -7191,11 +7216,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     }
     if (teams.length > 0) {
       items.push({
-        id: 'action:team-mission-control',
+        id: 'action:team-workspace',
         group: actionGroup,
         category: 'actions',
         label: t('sessions.teamMissionTitle'),
-        keywords: 'team mission control dag mailbox 团队 总览 任务板',
+        keywords: 'team workspace tasks 团队 总览 任务',
         icon: 'sliders',
         badge: String(teams.filter(isTeamActive).length || teams.length),
         contextBoost: 8,
@@ -8130,27 +8155,51 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     return sessionId;
   }
 
+  /** Starts one member and keeps the reason of a failure with it. Resolves with that reason, or null. */
+  async function startTeamMember(memberId: string, load: () => Promise<{ team: TeamRecord; member: TeamMemberRecord }>): Promise<string | null> {
+    if (startingMembers.current.has(memberId)) return null;
+    startingMembers.current.add(memberId);
+    const settle = (reason: string | null, starting: boolean) => setTeamStarts((current) => {
+      const { [memberId]: _, ...errors } = current.errors;
+      return { busy: toggleInSet(new Set(current.busy), memberId, starting), errors: reason === null ? errors : { ...errors, [memberId]: reason } };
+    });
+    settle(null, true);
+    let reason: string | null = null;
+    try {
+      const { team, member } = await load();
+      // Someone else may have started it since the list was read.
+      if (!member.sessionId) await launchTeamMember(team, member);
+    } catch (error) {
+      reason = formatFailure(error, t('sessions.teamStartFailedReason'), '');
+    }
+    startingMembers.current.delete(memberId);
+    settle(reason, false);
+    reloadTeams();
+    setReload((value) => value + 1);
+    return reason;
+  }
+
+  function startListedMember(teamId: string, memberId: string) {
+    void startTeamMember(memberId, async () => {
+      const { team, members } = await agentTeam.getOverview(teamId);
+      const member = members.find((item) => item.id === memberId);
+      if (!member) throw new Error(t('sessions.teamFormerMember'));
+      return { team, member };
+    });
+  }
+
   async function handleTeamCreated(detail: TeamDetail, autoLaunchMembers: boolean) {
     setLastTeamId(detail.team.id);
-    setTeams((prev) => [detail.team, ...prev.filter((item) => item.id !== detail.team.id)]);
-    setTeamLaunchNotice(null);
+    setTeams((prev) => [{ ...detail.team, members: detail.members }, ...prev.filter((item) => item.id !== detail.team.id)]);
     if (autoLaunchMembers && nativeAvailable) {
       // Workers should be ready to accept work when the Lead decomposes a
       // goal. Native worktree preparation still owns its repository lock.
       const members = [...detail.members].sort((a, b) => Number(a.isLead) - Number(b.isLead));
       const results = await mapSettled(members, Math.min(3, detail.team.maxConcurrency),
-        (member) => launchTeamMember(detail.team, member));
-      const failures = results.flatMap((result, index) => {
-        if (result.status === 'fulfilled') return [];
-        const name = members[index].name;
-        return [`${name} · ${formatFailure(result.reason, t('sessions.teamMemberLaunchFailed', { name }), '')}`];
-      });
-      if (failures.length > 0) {
-        const message = t('sessions.teamLaunchPartialFailure', { details: failures.join('；') });
-        setNotice(message);
-        setTeamLaunchNotice(message);
-      }
-      setReload((value) => value + 1);
+        (member) => startTeamMember(member.id, async () => ({ team: detail.team, member })));
+      // The page of the team explains each of them and offers another try.
+      const failed = members.filter((_, index) => { const result = results[index]; return result.status === 'rejected' || result.value !== null; });
+      if (failed.length > 0) setNotice(t('sessions.teamLaunchPartialFailure', { names: new Intl.ListFormat(i18n.language).format(failed.map((member) => member.name)) }));
     }
     // Starting the members takes a while; someone who went on to a session stays there.
     setStageView((current) => current.kind === 'team-new' ? { kind: 'team', teamId: detail.team.id } : current);
@@ -8509,6 +8558,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     }
   }
 
+  const toggleTeamCollapsed = useCallback((teamId: string) => {
+    setCollapsedTeams((current) => toggleInSet(current, teamId, !current.has(teamId)));
+  }, []);
+
   const toggleCompareGroupCollapsed = useCallback((groupId: string) => {
     setCollapsedCompareGroups((current) => {
       const next = new Set(current);
@@ -8566,7 +8619,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   }, [gridPickerOpen, gridPickerShown]);
 
   const railDocked = !!railHost;
-  const showRail = !focusMode && !(showEmpty && !listError);
+  // Members that are not started are listed there too, so a team keeps the list without any session.
+  const teamsListed = teams.some((team) => !isTeamTerminal(team.status));
+  const showRail = !focusMode && (teamsListed || !(showEmpty && !listError));
   const liveScopedCount = useMemo(() => scopedSessions.filter((item) => item.running).length, [scopedSessions]);
   useEffect(() => {
     onLiveCountChange?.(liveScopedCount);
@@ -8627,6 +8682,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       // moved into a text field such as the quick input; it must not take either back.
       if (selectedIdRef.current === id && !popupOwnsFocus() && !keyboardMovedToField(origin)) focusSession(id);
     });
+  }
+
+  /** Members run on this computer, whichever host the list shows. */
+  function showTeamSession(sessionId: string) {
+    if (activeTargetId === 'local') selectSession(sessionId, !acpStore.has(sessionId));
+    else jumpToSessionAcrossHosts({ sessionId, targetId: 'local', focusTerminal: !acpStore.has(sessionId) });
   }
 
   useEffect(() => {
@@ -8889,6 +8950,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
    */
   const railHandlers = useRef<RailHandlers>({
     onSelect: () => {},
+    onOpenTeam: () => {},
+    onStartMember: () => {},
     onNewSession: () => {},
     onNewSessionForProject: () => {},
     onOpenMenu: () => {},
@@ -8904,6 +8967,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   });
   railHandlers.current = {
     onSelect: selectSession,
+    onOpenTeam: openTeam,
+    onStartMember: startListedMember,
     onNewSession: () => { setNarrowRailOpen(false); openNewSessionDialog(); },
     onNewSessionForProject: (prefill) => { setNarrowRailOpen(false); openNewSessionDialog(prefill); },
     onOpenMenu: openRowMenu,
@@ -8918,6 +8983,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     onCancelRename: () => setRenamingSessionId(null),
   };
   const railSelect = useCallback((id: string, focusTerminal?: boolean) => railHandlers.current.onSelect(id, focusTerminal), []);
+  const railOpenTeam = useCallback((teamId: string, memberId?: string) => railHandlers.current.onOpenTeam(teamId, memberId), []);
+  const railStartMember = useCallback((teamId: string, memberId: string) => railHandlers.current.onStartMember(teamId, memberId), []);
   const railNewSession = useCallback(() => railHandlers.current.onNewSession(), []);
   const railNewSessionForProject = useCallback((prefill: RailProjectPrefill) => railHandlers.current.onNewSessionForProject(prefill), []);
   const railOpenMenu = useCallback((session: WorkbenchSession, x: number, y: number, trigger?: HTMLElement | null) => railHandlers.current.onOpenMenu(session, x, y, trigger ?? null), []);
@@ -8947,7 +9014,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     }
     return map;
   }, [conversations, remoteProjects, acpStore]);
+  /** Teams run on this computer. Elsewhere only the way to them is listed. */
+  const railTeams = useMemo<TeamListItem[]>(
+    () => activeTargetId === 'local' ? teams : teams.map((team) => ({ ...team, members: [] })), [teams, activeTargetId]);
   const railGroups = useMemo(() => groupRailSessions(railSessions, {
+    teams: railTeams,
+    collapsedTeams,
     compareGroups,
     collapsedCompareGroups,
     endedCollapsed,
@@ -8957,7 +9029,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     search: railSearch,
     filter: railStatusFilter,
     selectedId,
-  }), [railSessions, compareGroups, collapsedCompareGroups, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
+  }), [railSessions, railTeams, collapsedTeams, compareGroups, collapsedCompareGroups, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
   const railGroupsRef = useRef(railGroups);
   railGroupsRef.current = railGroups;
   switchableSessionIdsRef.current = railGroups.renderedIds;
@@ -8994,22 +9066,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       });
     }
   }
-  const activeTeamsCount = useMemo(() => teams.filter(isTeamActive).length, [teams]);
   const railFooterSlot = (
     <div className={styles.railAuxFooter}>
-      {teams.length > 0 && (
-        <button
-          type="button"
-          className={styles.railTeamBtn}
-          data-workbench-team-trigger=""
-          aria-current={stageView.kind === 'team' || undefined}
-          onClick={() => openTeam()}
-        >
-          <Icon name="user" size={13} />
-          <span>{t('sessions.teamMissionShort')}</span>
-          <span className={styles.railTeamCount}>{activeTeamsCount || teams.length}</span>
-        </button>
-      )}
       <WorkbenchQuotaHint
         activeToolId={selected?.toolId ?? null}
         tools={tools}
@@ -9019,7 +9077,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       />
     </div>
   );
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={openCompare} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} teams={railTeams} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onToggleTeam={toggleTeamCollapsed} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={openCompare} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   const narrowSwitcher = !railDocked && showRail && (
@@ -9536,6 +9594,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
                   </span>}
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
                   <span className={styles.actionGroup}>
+                    {(() => {
+                      const team = teams.find((item) => item.members?.some((member) => member.sessionId === current.id));
+                      return team && <Button variant="ghost" size="sm" className={styles.stageTeam} data-stage-team={team.id}
+                        aria-label={t('sessions.teamBackTo', { name: team.name })} title={t('sessions.teamBackTo', { name: team.name })}
+                        icon={<Icon name="grid" size={14} />} onClick={() => openTeam(team.id)}>{!narrowFrame && !compactFrame && !tightFrame && <span>{team.name}</span>}</Button>;
+                    })()}
                     {inboxTrigger}
                     {currentIsAcp && (
                       <IconButton
@@ -10166,47 +10230,35 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
               setStageView((current) => current.kind === 'team-new' ? SESSIONS_VIEW : current);
             }}
           />
-          <TeamMissionControl
-            open={stageView.kind === 'team'}
+          {stageView.kind === 'team' && <TeamWorkspace
+            key={teamViewSeq}
             frame={stageFrame}
             teams={teams}
-            selectedTeamId={stageView.kind === 'team' ? stageView.teamId : null}
+            selectedTeamId={stageView.teamId}
             tools={tools}
             inboxItems={globalInboxItems}
-            launchNotice={teamLaunchNotice}
-            onDismissLaunchNotice={() => setTeamLaunchNotice(null)}
-            onSelectTeam={(id) => {
-              setTeamLaunchNotice(null);
-              setLastTeamId(id);
-              setStageView({ kind: 'team', teamId: id });
-            }}
+            starts={teamStarts}
+            memoryOf={teamViewOf}
+            onSelectTeam={openTeam}
             onOpenCreateTeam={openTeamForm}
             onTeamsChanged={reloadTeams}
-            onLaunchMember={async (team, member) => {
-              await launchTeamMember(team, member);
-              setReload((value) => value + 1);
-            }}
-            onFocusSession={(sessionId) => selectSession(sessionId, !acpStore.has(sessionId))}
+            onLaunchMember={(team, member) => startTeamMember(member.id, async () => ({ team, member }))}
+            onFocusSession={showTeamSession}
             onInspectDiff={(sessionId) => {
-              if (acpStore.has(sessionId)) {
-                selectSession(sessionId, false);
-                requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
-                return;
-              }
-              const targetSession = scopedSessions.find((item) => item.id === sessionId);
-              if (targetSession) void startStageReview(targetSession);
+              showTeamSession(sessionId);
+              requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
             }}
             onReviewTwiglane={(sessionId) => {
-              const targetSession = scopedSessions.find((item) => item.id === sessionId);
-              if (targetSession) void startStageReview(targetSession);
+              const session = sessions.find((item) => item.id === sessionId) ?? conversationRows.find((item) => item.id === sessionId);
+              if (!session) return;
+              // A refused review explains itself beside the session.
+              showTeamSession(sessionId);
+              void startStageReview(session);
             }}
             onRespondInboxInline={respondInboxInline}
             onSelectInboxItem={selectInboxItem}
-            onClose={() => {
-              setTeamLaunchNotice(null);
-              leaveStageView();
-            }}
-          />
+            onClose={leaveStageView}
+          />}
         </>}
       </section>
     </div>

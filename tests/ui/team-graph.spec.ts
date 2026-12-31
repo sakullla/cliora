@@ -106,7 +106,7 @@ test('twelve tasks with branches and joins: lines stay off the tasks and a selec
   await expect(node(page, 'b')).toContainText('后端');
   await expect(node(page, 'b')).toContainText('执行中');
   await expect(node(page, 'e')).toContainText('未指派');
-  await expect(node(page, 'e')).toHaveAccessibleName('复核排序稳定性；未指派；阻塞中；前置任务：实现检索查询和增量索引迁移；后续任务：合并检索结果');
+  await expect(node(page, 'e')).toHaveAccessibleName('复核排序稳定性；未指派；等前置任务；前置任务：实现检索查询和增量索引迁移；后续任务：合并检索结果');
   const { found, points } = await collisions(page);
   expect(points).toBeGreaterThan(200);
   expect(found).toEqual([]);
@@ -130,7 +130,7 @@ test('names, owners and states fit in every density, language, theme and width',
   for (const [width, density, language, theme] of [[720, 'compact', 'en', 'light'], [1360, 'standard', 'zh', 'dark'], [2560, 'relaxed', 'en', 'dark']] as const) {
     await page.setViewportSize({ width, height: 700 });
     await page.evaluate((look) => (window as unknown as Hooks).__look(look), { density, language, theme });
-    await expect(node(page, 'd')).toContainText(language === 'en' ? 'Waiting human' : '待人工确认');
+    await expect(node(page, 'd')).toContainText(language === 'en' ? 'Needs you' : '等你确认');
     const problems = await page.evaluate(() => {
       const list: string[] = [];
       if (document.documentElement.scrollWidth > innerWidth) list.push('page overflows');

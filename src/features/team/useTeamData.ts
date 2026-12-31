@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentTeam, nativeAvailable, onTeamUpdated } from '../../lib/native';
-import type { TeamBoard, TeamBoardQuery, TeamRecord, TeamUpdate } from '../../types/team';
-import { mergeTeamUsage, mergeTokenUsage } from './teamModel';
+import type { TeamListItem, TeamUpdate } from '../../types/team';
 
 // Keep one request in flight per query. A burst (including the event emitted by
 // the action we just finished) needs at most one more snapshot. No polling.
-function useTeamRead<T>(
+export function useTeamRead<T>(
   read: (() => Promise<T>) | null,
   accept: (result: T) => void,
 ) {
@@ -14,7 +13,11 @@ function useTeamRead<T>(
   const request = useRef<() => void>(() => {});
   const refresh = useCallback(() => request.current(), []);
   useEffect(() => {
-    if (!nativeAvailable || !read) return;
+    setFailure(null);
+    if (!nativeAvailable || !read) {
+      setLoading(false);
+      return;
+    }
     let stopped = false;
     let pending = false;
     let again = false;
@@ -61,7 +64,7 @@ function useTeamRead<T>(
   return { loading, failure, refresh };
 }
 
-function useTeamEvents(enabled: boolean, listener: (event: TeamUpdate) => void, onReady?: () => void) {
+export function useTeamEvents(enabled: boolean, listener: (event: TeamUpdate) => void, onReady?: () => void) {
   useEffect(() => {
     if (!enabled || !nativeAvailable) return;
     let disposed = false;
@@ -83,12 +86,12 @@ function useTeamEvents(enabled: boolean, listener: (event: TeamUpdate) => void, 
   }, [enabled, listener, onReady]);
 }
 
-const NO_TEAMS: TeamRecord[] = [];
+const NO_TEAMS: TeamListItem[] = [];
 
 /** `enabled` is the feature switch: off, nothing is read or heard and no team is known. */
 export function useTeamList(active: boolean, enabled: boolean) {
-  const [teams, setTeams] = useState<TeamRecord[]>(NO_TEAMS);
-  const accept = useCallback((list: TeamRecord[]) => {
+  const [teams, setTeams] = useState<TeamListItem[]>(NO_TEAMS);
+  const accept = useCallback((list: TeamListItem[]) => {
     if (Array.isArray(list)) setTeams(list);
   }, []);
   const { refresh } = useTeamRead(active && enabled ? agentTeam.list : null, accept);
@@ -101,41 +104,4 @@ export function useTeamList(active: boolean, enabled: boolean) {
     if (!enabled) setTeams(NO_TEAMS);
   }, [enabled]);
   return { teams: enabled ? teams : NO_TEAMS, setTeams, reloadTeams: refresh };
-}
-
-// The page is keyed by team. A changed query cancels the previous response
-// but keeps the live event subscription, draft and cumulative usage intact.
-export function useTeamBoard(teamId: string | null, query: TeamBoardQuery) {
-  const [board, setBoard] = useState<TeamBoard | null>(null);
-  // Subscribe before taking the first snapshot. Otherwise an update can
-  // arrive after SQLite was read but before the async listener is attached.
-  const [eventsReady, setEventsReady] = useState(false);
-  const markReady = useCallback(() => setEventsReady(true), []);
-  const usage = useRef(new Map<string, NonNullable<TeamUpdate['usage']>>());
-  const read = useCallback(() => agentTeam.getBoard(teamId!, query), [teamId, query]);
-  const accept = useCallback((result: TeamBoard) => {
-    setBoard(mergeTeamUsage(result, usage.current.values()));
-    usage.current.clear();
-  }, []);
-  const state = useTeamRead(teamId && eventsReady ? read : null, accept);
-  const { refresh } = state;
-  const updated = useCallback((event: TeamUpdate) => {
-    if (event.teamId !== teamId) return;
-    const next = event.usage;
-    if (!next) {
-      refresh();
-      return;
-    }
-    const old = usage.current.get(next.memberId);
-    const latest = old ? {
-      memberId: next.memberId,
-      ...mergeTokenUsage(old, next),
-      estimatedCostUsd: Math.max(old.estimatedCostUsd, next.estimatedCostUsd),
-      teamCostUsd: Math.max(old.teamCostUsd ?? 0, next.teamCostUsd ?? 0),
-    } : next;
-    usage.current.set(next.memberId, latest);
-    setBoard((prev) => prev ? mergeTeamUsage(prev, [latest]) : prev);
-  }, [teamId, refresh]);
-  useTeamEvents(Boolean(teamId), updated, markReady);
-  return { ...state, loading: state.loading || Boolean(teamId && nativeAvailable && !eventsReady), board };
 }

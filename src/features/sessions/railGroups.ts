@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { WorkbenchSession } from '../../types/launch';
+import type { TeamListItem, TeamMemberSummary } from '../../types/team';
 import type { CompareGroup } from './compare/compareGroupModel';
 import type { TaskBucket, TaskState } from './sessionTaskState';
 import { remoteSessionMayExist } from './sessionState.ts';
@@ -89,6 +90,15 @@ export type RailProjectGroup = {
   count: number;
 };
 
+/** A member of a team as the list shows it: its session, or a place for the one that is not started. */
+export type RailTeamEntry = { member: TeamMemberSummary; item: RailSession | null };
+export type RailTeamGroup = {
+  team: TeamListItem;
+  entries: RailTeamEntry[];
+  items: RailSession[];
+  collapsed: boolean;
+};
+
 export type RailStatusFilter = 'all' | 'attention' | 'approval' | 'question' | 'login' | 'working' | 'error' | 'unread' | 'star';
 
 export function matchesRailFilter(item: RailSession, filter: RailStatusFilter): boolean {
@@ -132,6 +142,8 @@ export function groupRailSessions(
     endedCollapsed: boolean;
     archivedCollapsed?: boolean;
     collapsedProjects?: ReadonlySet<string>;
+    teams?: readonly TeamListItem[];
+    collapsedTeams?: ReadonlySet<string>;
     compareGroups?: readonly CompareGroup[];
     collapsedCompareGroups?: ReadonlySet<string>;
     narrow: boolean;
@@ -156,11 +168,18 @@ export function groupRailSessions(
       if (sessionId && !candidates.has(sessionId)) candidates.set(sessionId, group.id);
     }
   }
+  // A member's session stands under its team only, before every other group.
+  const teamOf = new Map<string, string>();
+  for (const team of options.teams ?? []) {
+    for (const { sessionId } of team.members ?? []) if (sessionId) teamOf.set(sessionId, team.id);
+  }
+  const memberRows = new Map<string, RailSession>();
   const archivedSessions: RailSession[] = [];
   const activeSessions: RailSession[] = [];
   for (const row of visibleSessions) {
     const comparison = candidates.get(row.session.id);
     if (row.archived) archivedSessions.push(row);
+    else if (teamOf.has(row.session.id)) memberRows.set(row.session.id, row);
     else if (comparison) {
       const rows = comparisons.get(comparison) ?? [];
       rows.push(row);
@@ -174,6 +193,19 @@ export function groupRailSessions(
     const collapsed = !!options.collapsedCompareGroups?.has(group.id) && !options.narrow && !hasSearch;
     const visibleItems = collapsed ? items.filter(staysVisible) : items;
     return [{ group, items, visibleItems, collapsed }];
+  });
+
+  const teamGroups: RailTeamGroup[] = (options.teams ?? []).flatMap((team) => {
+    const all: RailTeamEntry[] = (team.members ?? []).map((member) => ({
+      member, item: (member.sessionId && teamOf.get(member.sessionId) === team.id && memberRows.get(member.sessionId)) || null,
+    }));
+    const items = all.flatMap((entry) => entry.item ?? []);
+    // A finished team is listed as long as one of its sessions is; a search lists what it found.
+    const over = team.status === 'completed' || team.status === 'failed' || team.status === 'disbanded';
+    if (!items.length && (over || hasSearch)) return [];
+    const collapsed = !!options.collapsedTeams?.has(team.id) && !options.narrow && !hasSearch;
+    const entries = all.filter(({ member, item }) => item ? !collapsed || staysVisible(item) : !member.sessionId && !over && !collapsed && !hasSearch);
+    return [{ team, entries, items, collapsed }];
   });
 
   // Confirmed ended sessions (neither pinned nor unconfirmed remote) settle into the ended group.
@@ -236,6 +268,7 @@ export function groupRailSessions(
     ? archivedSessions.filter((item) => item.session.id === options.selectedId)
     : archivedSessions;
   const renderedRows = [
+    ...teamGroups.flatMap((group) => group.entries.flatMap((entry) => entry.item ?? [])),
     ...renderedCompareGroups.flatMap((group) => group.visibleItems),
     ...projectGroups.flatMap((group) => group.visibleItems),
     ...endedVisible,
@@ -246,6 +279,7 @@ export function groupRailSessions(
   return {
     hasSearch,
     renderedRows,
+    teamGroups,
     renderedCompareGroups,
     visibleSessions,
     projectGroups,

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui';
 import { agentTeam } from '../../lib/native';
 import type { TaskReference, TeamTaskChoices } from '../../types/team';
-import styles from './TeamMissionControl.module.css';
+import styles from './TeamWorkspace.module.css';
 
 type Props = {
   teamId: string;

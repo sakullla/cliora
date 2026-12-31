@@ -1,13 +1,13 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui';
 import { agentTeam } from '../../lib/native';
-import type { TaskReference, TeamBoard, TeamTaskRecord } from '../../types/team';
+import type { TaskReference, TeamOverview, TeamTaskRecord } from '../../types/team';
 import { editTask, taskInput, type EditableTask } from './taskDraft';
 import { taskIssue } from './teamModel';
 import { TeamTaskFields } from './TeamTaskFields';
 import { TeamTaskPicker } from './TeamTaskPicker';
-import styles from './TeamMissionControl.module.css';
+import styles from './TeamWorkspace.module.css';
 
 export type TaskEditorState = {
   original: TeamTaskRecord | null;
@@ -16,17 +16,17 @@ export type TaskEditorState = {
 };
 
 // Keep the version and dependency labels captured at the start of the edit.
-// Other tabs and refreshed pages do not necessarily contain these tasks.
-export function startTaskEdit(original: TeamTaskRecord | null, references: Map<string, TaskReference>): TaskEditorState {
+// A refreshed page does not necessarily contain these tasks.
+export function startTaskEdit(original: TeamTaskRecord | null, references: readonly TaskReference[] = []): TaskEditorState {
   return {
     original,
     draft: editTask('', original ?? undefined),
-    selected: (original?.dependsOn ?? []).map((id) => references.get(id) ?? { id, title: id, status: 'pending' }),
+    selected: (original?.dependsOn ?? []).map((id) => references.find((task) => task.id === id) ?? { id, title: id, status: 'pending' }),
   };
 }
 
 type Props = {
-  detail: TeamBoard;
+  detail: Pick<TeamOverview, 'team' | 'members' | 'metrics'>;
   editor: TaskEditorState;
   onChange: (state: TaskEditorState) => void;
   busy: boolean;
@@ -38,9 +38,8 @@ export function TeamTaskEditor({ detail, editor, onChange, busy, onCancel, onSav
   const { t } = useTranslation();
   const { draft, selected, original } = editor;
   const title = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
+  useEffect(() => {
     title.current?.focus({ preventScroll: true });
-    title.current?.scrollIntoView({ block: 'center' });
   }, []);
   const setDraft = (next: EditableTask) => onChange({ ...editor, draft: next });
   const input = taskInput(draft);

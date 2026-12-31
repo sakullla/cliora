@@ -11,11 +11,15 @@ import styles from './StagePage.module.css';
  * A view of the main area beside the sessions. The way back and Escape return to them; in a text field
  * Escape does nothing, so a draft is not left by accident. `hidden` keeps the content and its drafts.
  */
-export function StagePage({ frame, view, title, hint, hidden = false, backDisabled = false, onBack, actions, footer, children }: {
+export function StagePage({ frame, view, title, note, hint, wide = false, hidden = false, backDisabled = false, onBack, actions, footer, children }: {
   frame: StageFrame;
   view: Exclude<StageView['kind'], 'sessions'>;
   title: string;
+  /** State beside the title, in the title bar. */
+  note?: ReactNode;
   hint?: string;
+  /** The content lays out the whole page itself, up to its edges. */
+  wide?: boolean;
   hidden?: boolean;
   /** While a write is under way that has to be seen through. */
   backDisabled?: boolean;
@@ -61,10 +65,11 @@ export function StagePage({ frame, view, title, hint, hidden = false, backDisabl
       lead={<>
         <IconButton size="sm" data-stage-back="" disabled={backDisabled} aria-label={t('sessions.stageBack')} title={`${t('sessions.stageBack')} (Esc)`} onClick={onBack} icon={<Icon name="arrowLeft" size={15} />} />
         <h2 id={titleId} className={styles.title} title={title}>{title}</h2>
+        {note && <div className={styles.note}>{note}</div>}
       </>}
       tail={<>{actions}{frame.inbox}</>}
     />}
-    <div className={styles.body} data-stage-body="">
+    <div className={styles.body} data-stage-body="" data-wide={wide || undefined}>
       {hint && <p className={styles.hint}>{hint}</p>}
       {children}
     </div>

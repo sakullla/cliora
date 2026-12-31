@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui';
-import type { TeamDetail, TeamLimits, TeamMemberRecord, TeamRecord } from '../../types/team';
+import type { TeamLimits, TeamOverview, TeamMemberRecord, TeamRecord } from '../../types/team';
 import { limitDraft, parseLimits, TeamLimitFields } from './TeamLimitFields';
 import {
   computeCoordinationOverhead, formatPromptBytes, formatReportedUsd, invalidTeamLimit, wakeLimitReached,
 } from './teamModel';
-import styles from './TeamMissionControl.module.css';
+import styles from './TeamWorkspace.module.css';
 
 export function TeamLimitsEditor({ team, busy, onCancel, onSave }: {
   team: TeamRecord;
@@ -59,7 +59,7 @@ function coordinationStats(members: TeamMemberRecord[]) {
   return { bytes, wakes, deliveries, report };
 }
 
-export function TeamCoordination({ detail }: { detail: TeamDetail }) {
+export function TeamCoordination({ detail }: { detail: Pick<TeamOverview, 'team' | 'members' | 'metrics'> }) {
   const { t } = useTranslation();
   const overhead = computeCoordinationOverhead(detail);
   const { bytes, wakes, deliveries, report } = coordinationStats(detail.members);

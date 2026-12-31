@@ -231,7 +231,7 @@ export function validateTeamDraft(input: CreateTeamInput): TeamDraftValidationIs
   return issues;
 }
 
-/** Sorts and filters DAG tasks for Mission Control display. */
+/** Sorts and filters tasks for display. */
 export function filterAndSortTeamTasks(
   tasks: readonly TeamTaskRecord[],
   options: { status?: TaskStatus | 'all'; memberId?: string | 'all'; query?: string } = {},
@@ -259,8 +259,8 @@ export function filterAndSortTeamTasks(
     });
 }
 
-/** Computes coordination overhead and progress indicators for Mission Control. */
-export function computeCoordinationOverhead(detail: TeamDetail): TeamCoordinationSummary {
+/** Computes coordination overhead and progress indicators for the team workspace. */
+export function computeCoordinationOverhead(detail: Pick<TeamDetail, 'team' | 'metrics'>): TeamCoordinationSummary {
   const { team, metrics } = detail;
   const budget = team.costBudgetUsd != null && team.costBudgetUsd > 0 ? team.costBudgetUsd : null;
   const cost = metrics.estimatedCostUsd ?? team.estimatedCostUsd ?? 0;
@@ -353,7 +353,7 @@ export function mergeTokenUsage(a: TeamTokenUsage, b: TeamTokenUsage): TeamToken
 }
 
 /** Absolute member counters can arrive out of order or during a board read. */
-export function mergeTeamUsage<T extends TeamDetail>(
+export function mergeTeamUsage<T extends Pick<TeamDetail, 'team' | 'members' | 'metrics'>>(
   detail: T,
   updates: Iterable<NonNullable<TeamUpdate['usage']>>,
 ): T {
