@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import * as previewModule from '../../src/features/sessions/requestPreview.ts';
 import { clipText, plainText, requestPreview } from '../../src/features/sessions/requestPreview.ts';
 import { acpInboxRequests } from '../../src/features/sessions/acpStore.ts';
 import { createDecisionGate, inboxKey, inlineActions, sameInboxApproval } from '../../src/features/sessions/inboxDecision.ts';
@@ -127,6 +129,161 @@ test('a request that did not arrive whole can be refused here but not approved',
   assert.deepEqual(inlineActions(request({}, { subject: '命'.repeat(500) })), only);
   assert.deepEqual(inlineActions(request({ content: [{ type: 'text', text: 'npm', truncated: true }] })), only);
   assert.deepEqual(inlineActions(request({ title: 'n'.repeat(999) }, { subject: 'n'.repeat(499) })), { approve: true, deny: true });
+});
+
+const accessRequest = (extra) => acpInboxRequests({ state: 'waiting_permission', pending: ['a'], timeline: [
+  { kind: 'access', id: 'a', requestId: 'a', turnId: 't', accessKind: 'execute', path: '/out', detail: null, userPath: null, diff: null, decision: 'pending', ...extra },
+] })[0];
+
+test('a list or text that reached the limit of the host is not whole', () => {
+  const only = { approve: false, deny: true };
+  const both = { approve: true, deny: true };
+  // What the host sends for a command outside the directory: its first 2,000 characters.
+  const cut = accessRequest({ detail: ('echo ' + 'a'.repeat(2100) + ' && rm -rf ~').slice(0, 2000) });
+  assert.equal(cut.preview.incomplete, true);
+  assert.deepEqual(inlineActions(cut), only);
+  assert.deepEqual(inlineActions(accessRequest({ detail: '😀'.repeat(2000) })), only);
+  assert.deepEqual(inlineActions(accessRequest({ detail: '😀'.repeat(1999) })), both);
+  assert.deepEqual(inlineActions(accessRequest({ accessKind: 'read', path: '/' + 'p'.repeat(5000) })), both);
+  const place = (path) => ({ path, line: null });
+  const diff = (extra) => ({ type: 'diff', path: 'a', oldPath: null, oldText: 'a', newText: 'b', change: 'modify', truncated: false, partial: false, isBinary: false, ...extra });
+  const text = { type: 'text', text: 'x', truncated: false };
+  const long = 'p'.repeat(4096);
+  for (const [extra, expected] of [
+    [{ locations: Array.from({ length: 64 }, (_, at) => place('f' + at)) }, only],
+    [{ locations: Array.from({ length: 63 }, (_, at) => place('f' + at)) }, both],
+    [{ locations: [place(long)] }, only], [{ locations: [place(long.slice(1))] }, both],
+    [{ content: Array(64).fill(text) }, only], [{ content: Array(63).fill(text) }, both],
+    [{ content: [diff({ path: long })] }, only], [{ content: [diff({ oldPath: long })] }, only], [{ content: [diff({})] }, both],
+    [{ content: [{ type: 'terminal', terminalId: 'i'.repeat(200) }] }, only],
+  ]) assert.deepEqual(inlineActions(request(extra)), expected, JSON.stringify(extra).slice(0, 90));
+  const form = acpInboxRequests({ state: 'waiting_permission', pending: ['f'], timeline: [
+    { kind: 'elicitation', id: 'f', requestId: 'f', decision: 'pending', mode: 'form', message: 'm'.repeat(4000), requestedSchema: {}, url: null, turnId: 't' },
+  ] })[0];
+  assert.equal(form.preview.incomplete, true);
+});
+
+test('the limits are those of the host', () => {
+  const read = (path) => readFileSync(new URL('../../src-tauri/' + path, import.meta.url), 'utf8');
+  const timeline = read('crates/cliora-acp-core/src/timeline.rs');
+  const session = read('src/acp/mod.rs');
+  const number = (text) => Number(text.replaceAll('_', ''));
+  const constant = (source, name) => number(new RegExp('const ' + name + ': usize = ([\\d_]+);').exec(source)[1]);
+  /** Every limit that one function gives to `cap` for one expression. */
+  const caps = (source, name, value) => {
+    const start = source.search(new RegExp('fn ' + name + '\\b'));
+    assert.ok(start >= 0, name);
+    const body = source.slice(start, source.indexOf('\n}', start));
+    const found = [...body.matchAll(new RegExp('cap\\(' + value + ', ([\\w:]+)\\)', 'g'))].map((match) => match[1]);
+    assert.ok(found.length, name + ' ' + value);
+    return found.map((limit) => /^\d/.test(limit) ? number(limit) : limit);
+  };
+  const limits = previewModule.HOST_LIMITS;
+  const all = (found, limit) => assert.deepEqual([...new Set(found)], [limit]);
+  all([...caps(timeline, 'merge_tool', 'title'), ...caps(timeline, 'merge_tool_v2', 'title'), ...caps(session, 'apply_permission_subject', 'title')], limits.title);
+  all(caps(session, 'permission_subject', 'text'), limits.subject);
+  const opening = session.slice(session.indexOf('fn open_permission('));
+  assert.match(opening.slice(opening.indexOf('let description = params'), opening.indexOf('let subject = permission_subject')), /cap\(text, timeline::MAX_MESSAGE_CHARS\)/);
+  assert.equal(constant(timeline, 'MAX_MESSAGE_CHARS'), limits.description);
+  all([...caps(timeline, 'parse_diff', 'path'), ...caps(timeline, 'parse_diff', 'old'),
+    number(/fn parse_locations[\s\S]*?as_str\)\?, ([\d_]+)\)/.exec(timeline)[1])], limits.path);
+  all(caps(timeline, 'parse_content_item', 'id'), limits.contentId);
+  assert.deepEqual([...timeline.matchAll(/unwrap_or\("(?:image|audio)"\), ([\d_]+)\)/g)].map((match) => number(match[1])), [limits.mimeType, limits.mimeType]);
+  assert.equal(constant(timeline, 'MAX_TOOL_ENTRIES'), limits.toolEntries);
+  const terminal = read('src/acp/terminal.rs');
+  all(caps(terminal, 'label', 'text'), 'MAX_LABEL_CHARS');
+  assert.equal(constant(terminal, 'MAX_LABEL_CHARS'), limits.accessDetail);
+  const elicitation = read('src/acp/elicitation.rs');
+  assert.equal([...elicitation.matchAll(/cap\((?:message|text), MAX_MESSAGE_CHARS\)/g)].length, 2);
+  assert.equal(constant(elicitation, 'MAX_MESSAGE_CHARS'), limits.elicitationMessage);
+  // A cut input is marked, which is how it is told from a whole one.
+  assert.match(timeline.slice(timeline.indexOf('fn raw_input(')), /cap\(&text, MAX_RAW_INPUT_CHARS\);\s*if cut \{\s*text\.push\('…'\)/);
+});
+
+const NAMES = ['AWS_SECRET_ACCESS_KEY', 'SECRET_KEY_BASE', 'DB_PASSWORD_PROD', 'secretAccessKey', 'authorizationHeader', 'password', 'api_key', 'Cookie', 'GITHUB_TOKEN', 'refreshToken'];
+const VALUES = ['canary/abc+def', 'canary two, canary} three', 'canary "quoted" canary', 'canary\\', 'canary\ncanary', ['canary one', 'canary]'], { a: { b: 'canary' }, c: ['canary'] }, [{ v: 'canary' }]];
+
+test('a damaged input hides under the same names what the whole one hides', () => {
+  for (const name of NAMES) for (const value of VALUES) {
+    const input = { env: { [name]: value, MODE: 'x' }, [name]: value, list: [{ name, value }], argv: ['--' + name, 'canary four'], body: JSON.stringify({ [name]: value }), then: 'deploy' };
+    const whole = JSON.stringify(input);
+    const forms = {
+      whole, open: whole.slice(0, -1), twice: whole.slice(0, -1) + ',"then":"deploy"}', array: '[' + whole + ']',
+      pretty: JSON.stringify(input, null, 2).slice(0, -1), nested: JSON.stringify(whole.slice(0, -1)),
+      nestedCut: JSON.stringify(whole).slice(0, -1), string: JSON.stringify(whole.slice(0, -1) + ',"then":1}'),
+      lines: JSON.stringify({ note: JSON.stringify(input, null, 2) }).slice(0, -1),
+    };
+    for (const [form, raw] of Object.entries(forms)) {
+      for (const permission of [{}, { userQuestion: true }]) {
+        const shown = request({ rawInput: raw }, permission);
+        assert.doesNotMatch(JSON.stringify(permission.userQuestion ? shown : shown.preview), /canary/, [form, name, raw].join(' '));
+        assert.equal(inlineActions(shown).approve, false, form);
+        assert.ok(shown.preview.masked > 0, form);
+      }
+    }
+    for (let end = 1; end < whole.length; end += 1) {
+      const shown = everything(preview(whole.slice(0, end) + '…'));
+      assert.doesNotMatch(shown, /can/, whole.slice(0, end));
+    }
+  }
+  // The reported input, and values that a later quote or a missing one makes longer.
+  for (const raw of [
+    '{"env":{"AWS_SECRET_ACCESS_KEY":"canary/abc+def","SECRET_KEY_BASE":"canary2","DB_PASSWORD_PROD":"canary3"},"command":"deploy …',
+    '{"password":["canary"],"a":1,"a":2}', '{"password":"x"canary","a":1}', "{'password': 'canary', 'a': 1}", '{password: "canary"', '{"password":canary two}', '{"DB_PASSWORD"_PROD":"canary"', '{"password"\\:"canary"',
+    '{"pass\\u0077ord":"canary"', '{"command":"curl -H \\"Cookie: a=canary; b=canary\\" x"', '{"command":"DB_PASSWORD_PROD=\\"canary two\\" deploy"',
+    '{"command":"run --password \\"canary two\\" x"', '{"text":"a\\nsk-canary0123456789012345"',
+  ]) assert.doesNotMatch(everything(preview(raw)), /canary/, raw);
+  // The rest stays readable, and what only sounds alike is not hidden.
+  assert.match(preview('{"password":"canary","command":"npm test"').raw, /"command":"npm test"/);
+  const plain = '{"max_tokens":5,"token_count":7,"path":"/srv/secret/app.ts","command":"cat /run/secrets/x"';
+  assert.deepEqual([preview(plain).raw, preview(plain).masked], [plain, 0]);
+  const reference = '{"password":"{{cliora-secret:11111111-1111-4111-8111-111111111111}}"';
+  assert.deepEqual([preview(reference).raw, preview(reference).masked], [reference, 0]);
+});
+
+test('an input that could not be read is refused here, also without a secret in it', () => {
+  for (const rawInput of ['{"command":"npm test"', '{"command":"rm -rf /","command":"ls"}', '["npm","test"]', '5']) {
+    const shown = request({ rawInput });
+    assert.deepEqual([shown.preview.raw, shown.preview.masked], [rawInput, 0]);
+    assert.deepEqual(inlineActions(shown), { approve: false, deny: true }, rawInput);
+  }
+  assert.equal(inlineActions(request({ rawInput: '"npm test"' })).approve, true);
+});
+
+test('assignments inside a command are hidden by name, and nothing else is', () => {
+  for (const name of NAMES) for (const command of [
+    `${name}=canary deploy`, `export ${name}="canary two"; deploy`, `${name}='canary two' deploy`, `curl -d '{"${name}":["canary"]}' x`, `curl -H "${name}: canary" x`,
+  ]) {
+    const shown = request({ rawInput: JSON.stringify({ command }) });
+    assert.doesNotMatch(everything(shown.preview), /canary/, command);
+    assert.match(everything(shown.preview), /deploy| x/);
+    assert.equal(inlineActions(shown).approve, false, command);
+  }
+  for (const command of ['run --max_tokens=5 token_count=7', 'cat /srv/secret/app.ts', 'docker run -v /run/secrets:/data x', 'git log --format=%H', 'MODE=release npm test', 'echo {{cliora-ref}}']) {
+    const shown = preview({ command });
+    assert.deepEqual([texts(shown, 'command'), shown.masked], [[command], 0]);
+  }
+});
+
+test('a command in a form of its own is shown, and the title does not stand for it', () => {
+  for (const command of [{ program: 'rm', args: ['-rf', '/'] }, [{ program: 'rm', args: ['-rf', '/'] }], ['rm', { args: ['-rf', '/'] }]]) {
+    const shown = preview({ command });
+    assert.deepEqual(texts(shown, 'title'), ['Run it']);
+    assert.match(texts(shown, 'command').join('\n'), /rm[\s\S]*-rf[\s\S]*\//);
+    assert.equal(texts(shown, 'command').length, 1);
+    assert.equal(shown.more.length, 0);
+  }
+  const other = preview({ program: 'rm', args: ['-rf', '/'] });
+  assert.deepEqual([texts(other, 'title'), texts(other, 'command')], [['Run it'], []]);
+  assert.doesNotMatch(everything(preview({ command: { program: 'x', env: { DB_PASSWORD: 'canary' } } })), /canary/);
+});
+
+test('content that is not shown here is named', () => {
+  const shown = preview({ command: 'x' }, { content: [
+    { type: 'image', mimeType: 'image/png', mediaId: null }, { type: 'audio', mimeType: 'audio/wav', mediaId: 'm' },
+    { type: 'terminal', terminalId: 'term-1' }, { type: 'session', sessionId: 'child-1' },
+  ] });
+  assert.deepEqual(['image', 'audio', 'terminal', 'session'].map((role) => texts(shown, role)), [['image/png'], ['audio/wav'], ['term-1'], ['child-1']]);
 });
 
 test('the readable form is no part of the identity, and any change of the request is', () => {

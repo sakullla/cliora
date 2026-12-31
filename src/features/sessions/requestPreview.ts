@@ -1,7 +1,7 @@
 import type { AcpAccessKind, AcpDiffChange, AcpPermissionOption, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../types/acp';
-import { maskDetectedSecrets } from '../../lib/contextText.ts';
 import { buildNumberedDiffRows } from '../../lib/textDiff.ts';
 import { commandTitleWithoutVerb } from './acp/acpView.ts';
+import { hideSecrets, hideSecretValues, isSecretName } from './acp/requestSecrets.ts';
 
 /**
  * What a waiting request says, as the agent sent it. It identifies the request and is never
@@ -21,7 +21,7 @@ export type RequestSource = {
 };
 
 export type PreviewRole = 'title' | 'command' | 'args' | 'file' | 'target' | 'cwd' | 'env' | 'elevated' | 'url' | 'reason'
-  | 'question' | 'options' | 'tool' | 'change' | 'content' | 'input' | 'other';
+  | 'question' | 'options' | 'tool' | 'change' | 'content' | 'image' | 'audio' | 'terminal' | 'session' | 'input' | 'other';
 
 export type PreviewField = {
   role: PreviewRole;
@@ -47,11 +47,33 @@ export type RequestPreview = {
   marked: boolean;
 };
 
-const MASK = '[REDACTED]';
-const REFERENCE = /^\{\{cliora-secret:[0-9a-f-]+\}\}$/i;
-const SENSITIVE_KEY = /authorization|api[_-]?key|(?:access|refresh|auth|id|session)[_-]?token|(?:^|[_-])token$|[a-z]Token$|bearer|secret|passw(?:or)?d|(?:^|[_-])pwd$|cookie|credential|private[_-]?key/i;
-/** The same names inside text that is no valid JSON, where quotes can be escaped or cut off. */
-const LOOSE_SECRET = /((?:authorization|api[_-]?key|token|secret|password|passwd|pwd|cookie|credentials?|private[_-]?key)\\*["']\s*:\s*)(\\*["'])((?:(?!\2)[\s\S])*)/gi;
+/**
+ * Where the host cuts what a request shows without marking it. A text or list that long may go on.
+ * `tests/native/request-preview.test.mjs` compares these with the Rust sources. The host marks the
+ * other cuts itself: `rawInput` ends with `…`, a text and a diff are sent with `truncated`.
+ */
+export const HOST_LIMITS = {
+  title: 1_000, subject: 500, description: 200_000, path: 4_096, accessDetail: 2_000,
+  elicitationMessage: 4_000, mimeType: 100, contentId: 200, toolEntries: 64,
+} as const;
+
+/** The host counts characters, not UTF-16 units. */
+const reaches = (text: string | null | undefined, limit: number) => !!text && text.length >= limit && Array.from(text).length >= limit;
+
+function reachesLimit(source: RequestSource): boolean {
+  const { title, subject, description, path, accessDetail, elicitationMessage, mimeType, contentId, toolEntries } = HOST_LIMITS;
+  // The paths of an access arrive whole, and its title is such a path.
+  if (source.kind === 'access') return reaches(source.access?.detail, accessDetail);
+  if (source.kind === 'elicitation') return reaches(source.title, elicitationMessage);
+  const { locations = [], content = [] } = source;
+  return reaches(source.title, title) || reaches(source.subject, subject) || reaches(source.description, description)
+    || locations.length >= toolEntries || content.length >= toolEntries
+    || locations.some((entry) => reaches(entry.path, path))
+    || content.some((entry) => entry.type === 'diff' ? reaches(entry.path, path) || reaches(entry.oldPath, path)
+      : entry.type === 'terminal' ? reaches(entry.terminalId, contentId)
+        : entry.type === 'session' ? reaches(entry.sessionId, contentId)
+          : entry.type !== 'text' && reaches(entry.mimeType, mimeType));
+}
 
 const norm = (key: string) => key.replace(/[\s_-]/g, '').toLowerCase();
 const COMMAND = new Set(['command', 'cmd', 'script', 'commandline', 'shellcommand', 'commands']);
@@ -67,10 +89,6 @@ const ELEVATED = /sandbox|escalat|elevat|privileg|sudo|admin|permission|danger|b
 /** Parameters that hold a call back: here `false` or nothing is what widens it. */
 const PROTECTIVE = /verif|validat|check|readonly|confirm|safe|secure|restrict|protect|dryrun|isolat|guard|strict|^ask/;
 const BODY = /^(?:(?:old|new)(?:string|text|str)|content|filetext|text|patch|diff|edits|code|sql|query|prompt|body|message)$/;
-/** Where the host cuts these texts without a mark (`timeline::cap` in Rust): one that long may go on. */
-const CUT_AT = { title: 1_000, subject: 500, description: 200_000 } as const;
-const wasCut = (source: RequestSource) => (Object.keys(CUT_AT) as Array<keyof typeof CUT_AT>)
-  .some((key) => (source[key]?.length ?? 0) >= CUT_AT[key] && Array.from(source[key]!).length >= CUT_AT[key]);
 /** An unnamed short value is shown beside the others, up to this many. */
 const SHORT_FIELDS = 4;
 const SHORT_VALUE = 80;
@@ -182,22 +200,17 @@ export function requestPreview(source: RequestSource): RequestPreview {
   const more: PreviewField[] = [];
   let masked = 0;
   let marked = false;
-  let incomplete = source.kind === 'permission' && wasCut(source);
+  let incomplete = reachesLimit(source);
   let raw: string | null = null;
 
   /** Hides values under a secret's name, before they are joined into text. */
   function hide(value: unknown, key = ''): unknown {
-    if (SENSITIVE_KEY.test(key) && value != null && value !== '' && typeof value !== 'boolean'
-      && !(typeof value === 'string' && REFERENCE.test(value.trim()))) {
-      masked += 1;
-      return MASK;
-    }
-    if (Array.isArray(value)) return value.map((entry) => hide(entry));
-    if (!isRecord(value)) return value;
-    return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, hide(entry, name)]));
+    const hidden = hideSecretValues(value, key);
+    masked += hidden.count;
+    return hidden.value;
   }
-  function clean(text: string, line = false): string {
-    const safe = maskDetectedSecrets(text);
+  function clean(text: string, line = false, damaged = false): string {
+    const safe = hideSecrets(text, damaged);
     masked += safe.count;
     const shown = plainText(safe.text, line);
     if (shown.includes('⟨U+')) marked = true;
@@ -219,7 +232,14 @@ export function requestPreview(source: RequestSource): RequestPreview {
     for (const [key, value] of Object.entries(record)) {
       const name = norm(key);
       if (ENVELOPE.has(name) && isRecord(value) && depth < 2) { readRecord(value, depth + 1); continue; }
-      const secret = SENSITIVE_KEY.test(key);
+      const secret = isSecretName(key);
+      const words = Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value as string[] : null;
+      // A command in a form of its own is shown as it is, and never folded away behind the title.
+      const action = COMMAND.has(name) ? 'command' : ARGS.has(name) ? 'args' : null;
+      if (!secret && action && !empty(value) && typeof value !== 'string' && !words) {
+        add(main, action, readable(hide(value, key)));
+        continue;
+      }
       // Shown whatever the value is: `sandbox: false` widens a call as much as `sudo: true`.
       if (guards(key) || holdsGuard(value)) {
         add(main, 'elevated', empty(value) ? literal(value) : readable(hide(value, key)), { key });
@@ -231,7 +251,6 @@ export function requestPreview(source: RequestSource): RequestPreview {
         else add(more, 'other', literal(value), { key });
         continue;
       }
-      const words = Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value as string[] : null;
       if (!secret && COMMAND.has(name) && (typeof value === 'string' || words)) {
         const command = typeof value === 'string' ? value : words!.map(shellWord).join(' ');
         commands.push(command);
@@ -247,6 +266,10 @@ export function requestPreview(source: RequestSource): RequestPreview {
           paths.add(path);
           add(main, 'file', path);
         }
+        continue;
+      }
+      if (!secret && FILE.has(name) && typeof value === 'object') {
+        add(main, 'file', readable(hide(value, key)));
         continue;
       }
       if (ENV.has(name) && isRecord(value)) {
@@ -312,7 +335,12 @@ export function requestPreview(source: RequestSource): RequestPreview {
       ].join('\n'), { change: diff.change });
     }
     for (const entry of contents) {
-      if (entry.type !== 'text') continue;
+      if (entry.type === 'diff') continue;
+      if (entry.type !== 'text') {
+        // Only named here; the session shows it.
+        add(main, entry.type, (entry.type === 'terminal' ? entry.terminalId : entry.type === 'session' ? entry.sessionId : entry.mimeType) || '—');
+        continue;
+      }
       if (entry.truncated) incomplete = true;
       if (!commands.includes(entry.text.trim())) add(main, 'content', entry.text);
     }
@@ -324,7 +352,7 @@ export function requestPreview(source: RequestSource): RequestPreview {
     const title = source.title.trim();
     if (title && !commands.some((command) => repeatsTitle(title, command.trim()))) {
       // Without parameters the title is all there is to say what would run.
-      const only = source.toolKind === 'execute' && !commands.length && !raw;
+      const only = source.toolKind === 'execute' && !input;
       const list: PreviewField[] = [];
       add(list, only ? 'command' : 'title', title);
       main.unshift(...list);
@@ -334,11 +362,7 @@ export function requestPreview(source: RequestSource): RequestPreview {
 
   if (raw !== null) {
     if (raw.endsWith('…')) incomplete = true;
-    raw = clean(raw.replace(LOOSE_SECRET, (all, prefix: string, quote: string, value: string) => {
-      if (!value || REFERENCE.test(value)) return all;
-      masked += 1;
-      return prefix + quote + MASK;
-    }));
+    raw = clean(raw, false, true);
   }
   const order: PreviewRole[] = ['title', 'command', 'args', 'elevated', 'cwd', 'env'];
   const rank = (field: PreviewField) => { const at = order.indexOf(field.role); return at < 0 ? order.length : at; };

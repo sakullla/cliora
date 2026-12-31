@@ -40,6 +40,20 @@ test('credential-shaped content stays out of transferable context, including mes
   assert.doesNotMatch(terminal, /old|hidden-canary|progress|\x1b/);
 });
 
+test('a longer variable name hides its value, and names that only sound alike do not', () => {
+  for (const name of ['AWS_SECRET_ACCESS_KEY', 'SECRET_KEY_BASE', 'DB_PASSWORD_PROD', 'secretAccessKey', 'authorizationHeader']) {
+    for (const text of [name + '=hidden-canary', name + ': "hidden-canary two"', '{"' + name + '":"hidden-canary"}']) {
+      const clean = redactContextText(text);
+      assert.doesNotMatch(clean, /canary/, text);
+      assert.equal(redactContextText(clean), clean);
+    }
+    assert.equal(redactContextText(name + '=' + reference), name + '=' + reference);
+  }
+  for (const text of ['max_tokens=5 token_count: 7', 'open /srv/secret/app.ts', 'PASSWORD_MIN_LENGTH=8', 'SECRET_FILE=/run/x', 'secretary: Ann', 'password-reset: done']) {
+    assert.equal(redactContextText(text), text);
+  }
+});
+
 test('both ends of a bounded handoff keep unicode and secret references whole', () => {
   const text = '🌍'.repeat(22) + reference + '🍥'.repeat(7) + reference + 'test';
   for (let n = 0; n <= text.length; n++) {

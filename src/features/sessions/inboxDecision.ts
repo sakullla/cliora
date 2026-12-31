@@ -4,8 +4,8 @@ const jumpOnly = { approve: false, deny: false };
 
 export function inlineActions(request?: AcpInboxRequest) {
   if (request?.kind !== 'approval' || !request.id || request.redline || request.redlineReason) return jumpOnly;
-  // What is hidden or did not arrive whole cannot be judged here. Refusing stays possible.
-  const readable = !request.preview?.masked && !request.preview?.incomplete;
+  // What is hidden, could not be read or did not arrive whole cannot be judged here. Refusing stays possible.
+  const readable = !request.preview?.masked && !request.preview?.incomplete && (request.preview?.raw ?? null) === null;
   if (request.actionKind === 'access') return { approve: readable, deny: true };
   if (request.actionKind !== 'permission') return jumpOnly;
   return { approve: readable && !!request.allowOptionId, deny: !!request.rejectOptionId };

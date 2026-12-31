@@ -245,6 +245,27 @@ test('long commands open in full, and other parameters are named', async ({ page
   await expect(row(page, 'broken').locator('[data-request-field="raw"]')).toContainText('{"command":"npm test"');
 });
 
+test('unread parameters, a command in parts and other content are shown, and the unread one is refused here', async ({ page }) => {
+  await openInbox(page, [
+    ask('broken', '{"env":{"DB_PASSWORD_PROD":"canary-1"},"command":"npm test"'),
+    ask('parts', { command: { program: 'rm', args: ['-rf', 'out'] } }, { title: 'Run it', content: [{ type: 'image', mimeType: 'image/png', mediaId: null }] }),
+  ]);
+  const broken = row(page, 'broken');
+  await expect(broken.locator('[data-request-unread]')).toContainText('不能在这里批准');
+  await expect(broken.locator('[data-request-field="raw"]')).toContainText('npm test');
+  await expect(broken).not.toContainText('canary');
+  await expect(broken.locator('[data-inbox-inline-approve]')).toHaveCount(0);
+  await expect(broken.locator('[data-inbox-inline-deny]')).toBeVisible();
+  const parts = row(page, 'parts');
+  await expect(parts.locator('[data-request-field="title"]')).toContainText('Run it');
+  await expect(parts.locator('[data-request-field="command"]')).toContainText('-rf');
+  await expect(parts.locator('[data-request-field="image"]')).toContainText('图片');
+  await opener(page, 'broken').focus();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(broken.locator('[data-inbox-error]')).toBeVisible();
+  expect(await answers(page)).toEqual([]);
+});
+
 // CLIORA_LAYOUT_SCAN=<folder> covers every width, theme, language and density, with a picture of each.
 const scanFolder = process.env.CLIORA_LAYOUT_SCAN;
 const layouts = scanFolder
@@ -262,7 +283,7 @@ for (const { width, theme, language, density } of layouts) {
       localStorage.setItem('cliora:language', values.language);
       localStorage.setItem('cliora:interface-density', values.density);
     }, { language, density });
-    await openInbox(page, [run('one'), ask('long', LONG), ask('secret', 'read_secret x'), ask('q', { question: 'Which one?' }, {}, { userQuestion: true })],
+    await openInbox(page, [run('one'), ask('broken', '{"env":{"DB_PASSWORD_PROD":"canary"},"command":"npm test"', { content: [{ type: 'image', mimeType: 'image/png', mediaId: null }] }), ask('long', LONG), ask('secret', 'read_secret x'), ask('q', { question: 'Which one?' }, {}, { userQuestion: true })],
       { theme }, language === 'en' ? ['Pages', 'Workbench'] : undefined);
     await expect(page.locator('html')).toHaveAttribute('data-density', density);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);

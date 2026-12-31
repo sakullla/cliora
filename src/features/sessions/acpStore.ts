@@ -1,7 +1,7 @@
 import { needsSecretReview } from './acp/approvalPolicy.ts';
 import { pendingCards } from './acp/pendingCards.ts';
 import { requestPreview, type RequestPreview, type RequestSource } from './requestPreview.ts';
-import { redactContextText } from '../../lib/contextText.ts';
+import { hideSecrets } from './acp/requestSecrets.ts';
 import type { AcpEvent, AcpSessionSnapshot, AcpTimelineItem } from '../../types/acp';
 import { acpLivePendingCount, acpPendingAttentionKind, applyAcpEvents, type AcpConversation } from './acpSession.ts';
 import { acpRunPhase, isAskUserItem, pendingRequest, type AcpRunPhase } from './acp/acpView.ts';
@@ -211,7 +211,7 @@ function inboxRequest(item: AcpTimelineItem, id: string): AcpInboxRequest | null
         rawInput: item.rawInput, options: item.permission!.options };
     // A question is only ever opened, so its texts need no raw form.
     const summary = item.kind === 'elicitation' ? item.message : item.permission!.description ?? item.rawInput ?? item.title;
-    return { ...base, label: redactContextText(source.title), summary: compactInboxSummary(redactContextText(summary)),
+    return { ...base, label: hideSecrets(source.title).text, summary: compactInboxSummary(hideSecrets(summary, true).text),
       redlineReason: actionKind, preview: requestPreview(source) };
   }
   if (item.kind === 'access') {

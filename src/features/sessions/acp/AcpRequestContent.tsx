@@ -20,6 +20,7 @@ export function AcpRequestContent({ request, id }: { request?: AcpInboxRequest; 
   const preview = request?.preview;
   if (!preview) return null;
   const { main, more, raw, incomplete, masked, marked } = preview;
+  const unread = raw !== null && request.kind === 'approval';
   const foldable = more.length > 0 || main.some((field) => clipText(field.text).hidden > 0) || (raw !== null && clipText(raw).hidden > 0);
 
   function label(field: PreviewField) {
@@ -47,9 +48,10 @@ export function AcpRequestContent({ request, id }: { request?: AcpInboxRequest; 
         <dd>{value(raw)}</dd>
       </div>}
     </dl>
-    {(masked > 0 || incomplete || marked) && <ul className={styles.notes}>
+    {(masked > 0 || incomplete || unread || marked) && <ul className={styles.notes}>
       {masked > 0 && <li data-request-masked={masked}>{t(request.kind === 'approval' ? 'sessions.inboxMaskedApproval' : 'sessions.inboxMasked', { count: masked })}</li>}
       {incomplete && <li data-request-incomplete="">{t(request.kind === 'approval' ? 'sessions.inboxIncompleteApproval' : 'sessions.inboxIncomplete')}</li>}
+      {unread && <li data-request-unread="">{t('sessions.inboxUnreadApproval')}</li>}
       {marked && <li data-request-marked="">{t('sessions.inboxMarked')}</li>}
     </ul>}
     {!open && more.length > 0 && <p className={styles.rest} data-request-rest={more.length}>

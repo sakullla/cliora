@@ -5,7 +5,8 @@ const EXACT_REFERENCE = /^\{\{cliora-secret:[0-9a-f-]+\}\}$/i;
 const PEM = /-----BEGIN [^\r\n-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\r\n-]*PRIVATE KEY-----|$)/g;
 const AUTH = /(\b(?:Bearer|Basic)[ \t]+)([a-z0-9._~+/=-]{6,})/gi;
 const URL_CREDENTIALS = /(\b[a-z][a-z0-9+.-]*:\/\/)[^/:\s@]+:[^/\s@]+@/gi;
-const ASSIGNMENT = /\{\{cliora-secret:[0-9a-f-]+\}\}|((?:\b|--)(?:[\w-]{1,128}[_-])?(?:api[_-]?key|(?:access|refresh|auth|id|session)[_-]?token|token|password|passwd|client[_-]?secret|secret[_-]?key|private[_-]?key|secret|authorization)["']?[ \t]*[=:][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\{\{cliora-secret:[0-9a-f-]+\}\}|[^\s,;&"']+)/gi;
+/** A word after the secret's name belongs to it (`SECRET_KEY_BASE`), unless it says where or how long. */
+const ASSIGNMENT = /\{\{cliora-secret:[0-9a-f-]+\}\}|((?:\b|--)(?:[\w-]{1,128}[_-])?(?:api[_-]?key|(?:access|refresh|auth|id|session)[_-]?token|token|password|passwd|client[_-]?secret|secret[_-]?key|private[_-]?key|secret|authorization|secret[_-]?access[_-]?key|authorization[_-]?header|(?:api_?key|password|passwd|private_?key|secret)_(?!\w*(?:file|path|dir|name|id|count|length|size|limit|ttl|type|version|policy|url)\b)\w{1,64})["']?[ \t]*[=:][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\{\{cliora-secret:[0-9a-f-]+\}\}|[^\s,;&"']+)/gi;
 const LABELLED = /((?:密码|口令|密钥|\bpwd|\bapi key|\baccess token|\bauth token)[ \t]*(?:[:：=]|是)[ \t]*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s，。；、]+)/gi;
 const FLAG = /(--(?:api[-_]key|(?:access[-_])?token|secret|password|passwd|client[-_]secret)[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s;&]+)/gi;
 const TOKEN = /\b(?:sk-(?:proj-|ant-)?[\w-]{16,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[\w]{20,}|glpat-[\w-]{16,}|xox[baprs]-[\w-]{12,}|AKIA[A-Z0-9]{16}|AIza[\w-]{30,}|eyJ[\w-]{8,}\.[\w-]{6,}\.[\w-]{8,})/gi;
@@ -24,8 +25,8 @@ export function maskDetectedSecrets(text: string, preview = false) {
     const value = all.slice(prefix.length);
     const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
     const body = quote ? value.slice(1, -1) : value;
-    if (EXACT_REFERENCE.test(body) || /^(?:Bearer|Basic)$/i.test(body)
-      || (preview && (/^\{\{[^{}]+\}\}$/.test(body) || body === '[REDACTED]'))) return all;
+    if (EXACT_REFERENCE.test(body) || /^(?:Bearer|Basic)$/i.test(body) || /^\[REDACTED\][)\]}]*$/.test(body)
+      || (preview && /^\{\{[^{}]+\}\}$/.test(body))) return all;
     return mask(all, prefix + quote + masked + quote);
   };
   const result = text.replace(PEM, all => mask(all, preview ? masked : '[REDACTED_PRIVATE_KEY]'))
