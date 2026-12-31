@@ -188,7 +188,23 @@ fn pending_transaction_count(db: &Database) -> usize {
     .unwrap_or(0)
 }
 
-fn resolve_command_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+fn has_windows_exec_extension(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("cmd")
+                || ext.eq_ignore_ascii_case("bat")
+                || ext.eq_ignore_ascii_case("com")
+        })
+}
+
+fn resolve_command_in_dirs_for_platform(
+    command: &str,
+    dirs: &[PathBuf],
+    windows: bool,
+) -> Option<PathBuf> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return None;
@@ -197,8 +213,12 @@ fn resolve_command_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     if direct.components().count() > 1 || direct.is_absolute() {
         return direct.is_file().then(|| direct.to_path_buf());
     }
-    let suffixes: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat", ".com"]
+    let suffixes: &[&str] = if windows {
+        if has_windows_exec_extension(trimmed) {
+            &[""]
+        } else {
+            &[".exe", ".cmd", ".bat", ".com"]
+        }
     } else {
         &[""]
     };
@@ -211,6 +231,10 @@ fn resolve_command_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn resolve_command_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    resolve_command_in_dirs_for_platform(command, dirs, cfg!(windows))
 }
 
 fn sanitize_proxy_url(raw: &str) -> Result<String, String> {
@@ -575,14 +599,9 @@ fn check_tool(
     }
 
     // --- 2. Native configuration syntax, conflicts, permissions (strictly read-only) ---
-    let scope_key = match scope {
-        Scope::Global => "global".to_owned(),
-        Scope::Project => format!(
-            "project:{}",
-            project.map(|p| p.display().to_string()).unwrap_or_default()
-        ),
-    };
-    let binding = apply::get_registered_binding(db, tool_id, &scope_key).ok().flatten();
+    let binding = apply::scope_key(scope, project)
+        .ok()
+        .and_then(|key| apply::get_registered_binding(db, tool_id, &key).ok().flatten());
     let file_state = apply::applied_file_state(adapter, binding.as_ref(), &probe.native_files);
     if file_state == apply::AppliedFileState::Changed {
         items.push(DoctorCheckItem {
@@ -1272,5 +1291,87 @@ mod tests {
 
         // Ensure scanning did not adopt any accounts into SQLite
         assert!(accounts::list(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn windows_command_resolution_skips_extensionless_unix_shim_for_cmd() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("npx"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.path().join("npx.cmd"), "@echo off\r\n").unwrap();
+
+        let resolved =
+            resolve_command_in_dirs_for_platform("npx", &[dir.path().to_path_buf()], true)
+                .expect("should resolve npx.cmd on windows");
+        assert_eq!(resolved, dir.path().join("npx.cmd"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_scope_doctor_detects_conflict_through_symlinked_project_path() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        let real_project = dir.path().join("real-project");
+        let symlink_project = dir.path().join("link-project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&real_project).unwrap();
+        std::os::unix::fs::symlink(&real_project, &symlink_project).unwrap();
+
+        let creds = crate::credentials::LocalCredentialStore::new(dir.path().join("creds"));
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("codex", "0.118.0");
+        let saved: crate::native::profile::RegisteredProfile = serde_json::from_value(
+            serde_json::json!({
+                "id": "",
+                "tool": "codex",
+                "name": "Project Work",
+                "version": 0,
+                "inheritCommon": false,
+                "files": { "settings": "model = \"gpt-5\"\n" },
+                "connection": null,
+                "nativeCredentials": {}
+            }),
+        )
+        .unwrap();
+        let saved =
+            crate::native::profile::save_registered_profile(&db, &registry, saved, None).unwrap();
+
+        apply::apply_registered_profile(
+            &registry,
+            &db,
+            &creds,
+            "codex",
+            &saved.id,
+            Scope::Project,
+            &home,
+            Some(&real_project),
+            None,
+            true,
+        )
+        .unwrap();
+
+        // Externally modify the project-scope native file so AppliedFileState becomes Changed.
+        let config_path = real_project.join(".codex").join("config.toml");
+        std::fs::write(&config_path, "model = \"gpt-5-modified-externally\"\n").unwrap();
+
+        let report = run_doctor_with_env(
+            &db,
+            &registry,
+            &home,
+            Some("codex"),
+            Some(&symlink_project),
+            &[dir.path().to_path_buf()],
+            &|_| None,
+        )
+        .unwrap();
+
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|item| item.id == "config-conflict:codex"
+                    && item.severity == DoctorSeverity::Warning),
+            "expected project conflict via symlink path, got: {:?}",
+            report.items.iter().map(|i| &i.id).collect::<Vec<_>>()
+        );
     }
 }

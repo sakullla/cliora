@@ -2186,11 +2186,19 @@ pub fn resolve_saved_profile_connection(
     profile: &RegisteredProfile,
 ) -> Option<Connection> {
     registry.get(&profile.tool)?;
+    if matches!(
+        profile.authentication,
+        profile::ProfileAuthentication::OAuth { .. }
+            | profile::ProfileAuthentication::RebindRequired
+    ) {
+        return None;
+    }
     let common = if profile.inherit_common {
         profile::get_registered_common(db, &profile.tool).ok().flatten()
     } else {
         None
     };
+    let original_connection = profile.connection.clone();
     let mut source = profile.clone();
     let _ = configuration::normalize_legacy(registry, &mut source, Scope::Global, None);
     let baseline_files = source.files.clone();
@@ -2218,8 +2226,24 @@ pub fn resolve_saved_profile_connection(
     };
     let refreshed = refresh(registry, draft);
     refreshed
-        .draft_connection
-        .or(refreshed.profile.connection)
+        .profile
+        .connection
+        .or_else(|| {
+            refreshed.draft_connection.map(|mut candidate| {
+                if let Some(previous) = original_connection
+                    .as_ref()
+                    .filter(|previous| same_connection(previous, &candidate))
+                {
+                    if candidate.secret_ref.is_none() {
+                        candidate.secret_ref = previous.secret_ref.clone();
+                    }
+                    if candidate.auth_env_var.is_none() {
+                        candidate.auth_env_var = previous.auth_env_var.clone();
+                    }
+                }
+                candidate
+            })
+        })
         .filter(|connection| !connection.base_url.trim().is_empty())
 }
 
@@ -2260,20 +2284,29 @@ where
                 });
             }
             None => {
+                let (format_msg, conn_msg) = if matches!(
+                    item.authentication,
+                    profile::ProfileAuthentication::OAuth { .. }
+                        | profile::ProfileAuthentication::RebindRequired
+                ) {
+                    (
+                        "此配置使用受管账号登录，跳过 API 测速",
+                        "受管账号配置不发起 API 密钥探测",
+                    )
+                } else {
+                    (
+                        "此配置未设置远程 API 地址，跳过测速",
+                        "无独立 API 连接可测试",
+                    )
+                };
                 results_by_id.insert(
                     item.id.clone(),
                     super::models::BatchConnectionCheckResult {
                         id: item.id.clone(),
                         tool_id: item.tool.clone(),
                         check: super::models::ConnectionCheck {
-                            format: super::models::CheckStep::new(
-                                "skipped",
-                                "此配置未设置远程 API 地址，跳过测速",
-                            ),
-                            connectivity: super::models::CheckStep::new(
-                                "skipped",
-                                "无独立 API 连接可测试",
-                            ),
+                            format: super::models::CheckStep::new("skipped", format_msg),
+                            connectivity: super::models::CheckStep::new("skipped", conn_msg),
                             model_request: super::models::CheckStep::new(
                                 "skipped",
                                 "未发送模型请求",
@@ -2303,6 +2336,239 @@ where
 #[cfg(test)]
 #[path = "workspace_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod batch_check_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct TestCredStore {
+        values: Mutex<BTreeMap<String, String>>,
+    }
+
+    impl CredentialStore for TestCredStore {
+        fn put(&self, id: &str, secret: &str) -> Result<(), String> {
+            self.values.lock().unwrap().insert(id.into(), secret.into());
+            Ok(())
+        }
+        fn get(&self, id: &str) -> Result<String, String> {
+            self.values
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "missing credential".into())
+        }
+        fn lookup(&self, id: &str) -> Result<Option<String>, String> {
+            Ok(self.values.lock().unwrap().get(id).cloned())
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.values.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn batch_check_saved_profiles_preserves_secret_ref_auth_header_and_skips_oauth_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("db")).unwrap();
+        let registry = Registry::builtins();
+        let store = TestCredStore::default();
+        let secret_id = "connection-11111111-1111-4111-8111-111111111111";
+        store.put(secret_id, "sk-codex-valid-98765").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}/v1");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_server = Arc::clone(&hits);
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            hits_server.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            let mut auth_header = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    auth_header = line.trim().to_owned();
+                }
+            }
+            if auth_header.contains("Bearer sk-codex-valid-98765") {
+                let body = r#"{"data":[{"id":"gpt-5"}]}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            } else {
+                let body = r#"{"error":"unauthorized"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+
+        let codex_settings = format!(
+            "model_provider = \"custom\"\nmodel = \"gpt-5\"\n\n[model_providers.custom]\nname = \"Custom\"\nbase_url = \"{base_url}\"\nwire_api = \"responses\"\n"
+        );
+        let api_profile: RegisteredProfile = serde_json::from_value(json!({
+            "id": "",
+            "tool": "codex",
+            "name": "API Profile",
+            "version": 0,
+            "inheritCommon": false,
+            "files": { "settings": codex_settings },
+            "connection": {
+                "providerId": "custom",
+                "interfaceFormat": "openai_responses",
+                "baseUrl": base_url,
+                "model": "gpt-5",
+                "secretRef": secret_id,
+                "authEnvVar": null,
+                "modelRecords": []
+            },
+            "authentication": { "kind": "api_key" },
+            "nativeCredentials": {}
+        }))
+        .unwrap();
+        let oauth_profile: RegisteredProfile = serde_json::from_value(json!({
+            "id": "",
+            "tool": "codex",
+            "name": "OAuth Profile",
+            "version": 0,
+            "inheritCommon": false,
+            "files": { "settings": codex_settings },
+            "connection": null,
+            "authentication": { "kind": "oauth", "accountId": "acct-1" },
+            "nativeCredentials": {}
+        }))
+        .unwrap();
+        let rebind_profile: RegisteredProfile = serde_json::from_value(json!({
+            "id": "",
+            "tool": "codex",
+            "name": "Rebind Profile",
+            "version": 0,
+            "inheritCommon": false,
+            "files": { "settings": codex_settings },
+            "connection": null,
+            "authentication": { "kind": "rebind_required" },
+            "nativeCredentials": {}
+        }))
+        .unwrap();
+
+        let account = crate::accounts::AuthAccount {
+            id: "acct-1".into(),
+            tool_id: "codex".into(),
+            provider: "openai".into(),
+            label: "Work Account".into(),
+            version: 1,
+            state: crate::accounts::AccountState::SignedIn,
+            identity: Some(crate::accounts::AccountIdentity {
+                subject: "sub-1".into(),
+                email: Some("dev@example.com".into()),
+                plan: Some("plus".into()),
+                source: "test".into(),
+            }),
+            context: None,
+            retired_contexts: Vec::new(),
+            pending_login: None,
+            checked_at: Some(1),
+            detail: None,
+        };
+        let account_json = serde_json::to_string(&account).unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO auth_accounts(id, tool, version, data) VALUES(?1, ?2, ?3, ?4)",
+                rusqlite::params![account.id, account.tool_id, account.version, account_json],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        let api_profile =
+            profile::save_registered_profile(&db, &registry, api_profile, None).unwrap();
+        let oauth_profile =
+            profile::save_registered_profile(&db, &registry, oauth_profile, None).unwrap();
+        let rebind_profile =
+            profile::save_registered_profile(&db, &registry, rebind_profile, None).unwrap();
+
+        // OAuth & RebindRequired must return None instead of falling back to draft_connection.
+        assert!(resolve_saved_profile_connection(&registry, &db, &oauth_profile).is_none());
+        assert!(resolve_saved_profile_connection(&registry, &db, &rebind_profile).is_none());
+        let resolved_api =
+            resolve_saved_profile_connection(&registry, &db, &api_profile).expect("api connection");
+        assert_eq!(resolved_api.secret_ref.as_deref(), Some(secret_id));
+
+        let results =
+            batch_check_saved_profiles(&registry, &db, "codex", None, &store, || false).unwrap();
+        server.join().unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "only API profile should hit server");
+        let api_res = results.iter().find(|r| r.id == api_profile.id).unwrap();
+        assert_eq!(api_res.check.connectivity.state, "passed", "{:?}", api_res.check);
+        assert_eq!(api_res.check.connectivity.http_status, Some(200));
+
+        let oauth_res = results.iter().find(|r| r.id == oauth_profile.id).unwrap();
+        assert_eq!(oauth_res.check.connectivity.state, "skipped");
+        let rebind_res = results.iter().find(|r| r.id == rebind_profile.id).unwrap();
+        assert_eq!(rebind_res.check.connectivity.state, "skipped");
+    }
+
+    #[test]
+    fn resolve_saved_profile_connection_backfills_secret_ref_when_falling_back_to_draft_connection()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("db")).unwrap();
+        let registry = Registry::builtins();
+
+        // Codex profile without `model`: port.connection() returns None, port.draft_connection()
+        // returns Some with empty model. Backfill must preserve original secret_ref when identity matches.
+        let codex_settings = "model_provider = \"custom\"\n\n[model_providers.custom]\nname = \"Custom\"\nbase_url = \"https://api.example.test/v1\"\nwire_api = \"responses\"\n";
+        let profile_without_model: RegisteredProfile = serde_json::from_value(json!({
+            "id": "p-no-model",
+            "tool": "codex",
+            "name": "No Model Yet",
+            "version": 1,
+            "inheritCommon": false,
+            "files": { "settings": codex_settings },
+            "connection": {
+                "providerId": "custom",
+                "interfaceFormat": "openai_responses",
+                "baseUrl": "https://api.example.test/v1",
+                "model": "",
+                "secretRef": "cred-fallback-1",
+                "authEnvVar": null,
+                "modelRecords": []
+            },
+            "authentication": { "kind": "api_key" },
+            "nativeCredentials": {}
+        }))
+        .unwrap();
+
+        let resolved = resolve_saved_profile_connection(&registry, &db, &profile_without_model)
+            .expect("draft fallback connection");
+        assert_eq!(resolved.base_url, "https://api.example.test/v1");
+        assert_eq!(resolved.secret_ref.as_deref(), Some("cred-fallback-1"));
+    }
+}
 
 /// Pure public deltas are applied with the existing native formatter. This is
 /// not an external merge: the private baseline has already passed exact CAS.

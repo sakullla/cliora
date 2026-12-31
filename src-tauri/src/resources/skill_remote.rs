@@ -725,6 +725,71 @@ pub fn preview_github_skill(
     skills::preview_candidate(db, &candidate)
 }
 
+fn import_github_spec_from_outcome(
+    db: &Database,
+    spec: &GitHubSkillSource,
+    outcome: DownloadOutcome,
+    subpath: Option<&str>,
+    source_kind: Option<&str>,
+    expected_new: Option<&str>,
+    expected_existing: Option<&str>,
+) -> Result<SkillPackage, String> {
+    let DownloadOutcome::Modified {
+        bytes,
+        etag,
+        resolved_ref,
+    } = outcome
+    else {
+        return Err("未获取到远程仓库归档内容".into());
+    };
+    let kind = source_kind.unwrap_or("github");
+    let candidate =
+        build_github_candidate_from_zip_bytes(spec, &resolved_ref, etag, kind, subpath, bytes)?;
+    skills::save_candidate(db, candidate, expected_new, expected_existing)
+}
+
+fn import_github_spec(
+    db: &Database,
+    spec: &GitHubSkillSource,
+    subpath: Option<&str>,
+    source_kind: Option<&str>,
+    expected_new: Option<&str>,
+    expected_existing: Option<&str>,
+) -> Result<SkillPackage, String> {
+    let outcome = download_github_archive(spec, None)?;
+    import_github_spec_from_outcome(
+        db,
+        spec,
+        outcome,
+        subpath,
+        source_kind,
+        expected_new,
+        expected_existing,
+    )
+}
+
+fn github_spec_from_package(pkg: &SkillPackage) -> Result<GitHubSkillSource, String> {
+    let repo = pkg
+        .upstream_repo
+        .as_deref()
+        .ok_or("该 Skill 缺少上游仓库元数据")?;
+    let (owner, repo_name) = repo
+        .split_once('/')
+        .filter(|(o, r)| valid_github_segment(o) && valid_github_segment(r))
+        .ok_or("该 Skill 的上游仓库格式无效")?;
+    if let Some(git_ref) = pkg.upstream_ref.as_deref() {
+        if !valid_git_ref(git_ref) {
+            return Err("该 Skill 的上游分支或引用名称无效".into());
+        }
+    }
+    Ok(GitHubSkillSource {
+        owner: owner.to_owned(),
+        repo: repo_name.to_owned(),
+        git_ref: pkg.upstream_ref.clone(),
+        subpath: pkg.upstream_subpath.clone(),
+    })
+}
+
 /// Imports a previewed GitHub Skill into the local library with CAS digest
 /// verification and persists upstream tracking metadata.
 pub fn import_github_skill(
@@ -736,18 +801,14 @@ pub fn import_github_skill(
     expected_existing: Option<&str>,
 ) -> Result<SkillPackage, String> {
     let spec = parse_github_source(source)?;
-    let DownloadOutcome::Modified {
-        bytes,
-        etag,
-        resolved_ref,
-    } = download_github_archive(&spec, None)?
-    else {
-        return Err("未获取到远程仓库归档内容".into());
-    };
-    let kind = source_kind.unwrap_or("github");
-    let candidate =
-        build_github_candidate_from_zip_bytes(&spec, &resolved_ref, etag, kind, subpath, bytes)?;
-    skills::save_candidate(db, candidate, expected_new, expected_existing)
+    import_github_spec(
+        db,
+        &spec,
+        subpath,
+        source_kind,
+        expected_new,
+        expected_existing,
+    )
 }
 
 fn parse_public_index_entries(json: &Value) -> Vec<PublicSkillEntry> {
@@ -935,22 +996,22 @@ pub fn check_skill_updates(db: &Database, package_id: &str) -> Result<SkillUpdat
     let checked_at = now_secs();
     match pkg.source_kind.as_str() {
         "github" | "registry" => {
-            let Some(repo) = pkg.upstream_repo.as_deref() else {
-                return Ok(SkillUpdateCheck {
-                    package_id: pkg.id,
-                    name: pkg.name,
-                    status: "unsupported_source",
-                    current_digest: pkg.digest,
-                    upstream_digest: None,
-                    upstream_etag: pkg.upstream_etag,
-                    preview: None,
-                    error: Some("该 Skill 缺少上游仓库元数据".into()),
-                    checked_at,
-                });
+            let spec = match github_spec_from_package(&pkg) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    return Ok(SkillUpdateCheck {
+                        package_id: pkg.id,
+                        name: pkg.name,
+                        status: "unsupported_source",
+                        current_digest: pkg.digest,
+                        upstream_digest: None,
+                        upstream_etag: pkg.upstream_etag,
+                        preview: None,
+                        error: Some(error),
+                        checked_at,
+                    });
+                }
             };
-            let mut spec = parse_github_source(repo)?;
-            spec.git_ref = pkg.upstream_ref.clone();
-            spec.subpath = pkg.upstream_subpath.clone();
             match download_github_archive(&spec, pkg.upstream_etag.as_deref()) {
                 Ok(DownloadOutcome::NotModified { etag }) => {
                     let _ = skills::update_last_checked(db, &pkg.id, checked_at, etag.as_deref());
@@ -995,81 +1056,7 @@ pub fn check_skill_updates(db: &Database, package_id: &str) -> Result<SkillUpdat
         "https_zip" => {
             let base_url = pkg.source.split('#').next().unwrap_or(&pkg.source);
             let subpath = pkg.source.split_once('#').map(|(_, s)| s);
-            match fetch_archive_url(base_url, pkg.upstream_etag.as_deref(), true) {
-                Ok((304, etag, _)) => {
-                    let _ = skills::update_last_checked(db, &pkg.id, checked_at, etag.as_deref());
-                    Ok(SkillUpdateCheck {
-                        package_id: pkg.id,
-                        name: pkg.name,
-                        status: "up_to_date",
-                        current_digest: pkg.digest.clone(),
-                        upstream_digest: Some(pkg.digest),
-                        upstream_etag: etag.or(pkg.upstream_etag),
-                        preview: None,
-                        error: None,
-                        checked_at,
-                    })
-                }
-                Ok((status, etag, bytes)) if (200..300).contains(&status) => {
-                    let archive_files = skills::zip_files(bytes)?;
-                    let prefix = subpath.unwrap_or("").to_owned();
-                    let candidate = skills::candidate_from_zip_files(
-                        base_url,
-                        prefix,
-                        archive_files,
-                        SkillUpstreamMeta::https_zip(etag.clone(), Some(checked_at)),
-                    )?;
-                    let _ = skills::update_last_checked(db, &pkg.id, checked_at, None);
-                    if candidate.digest == pkg.digest {
-                        Ok(SkillUpdateCheck {
-                            package_id: pkg.id,
-                            name: pkg.name,
-                            status: "up_to_date",
-                            current_digest: pkg.digest,
-                            upstream_digest: Some(candidate.digest),
-                            upstream_etag: etag,
-                            preview: None,
-                            error: None,
-                            checked_at,
-                        })
-                    } else {
-                        let preview = skills::preview_candidate(db, &candidate)?;
-                        Ok(SkillUpdateCheck {
-                            package_id: pkg.id,
-                            name: pkg.name,
-                            status: "update_available",
-                            current_digest: pkg.digest,
-                            upstream_digest: Some(candidate.digest),
-                            upstream_etag: etag,
-                            preview: Some(preview),
-                            error: None,
-                            checked_at,
-                        })
-                    }
-                }
-                Ok((status, _, _)) => Ok(SkillUpdateCheck {
-                    package_id: pkg.id,
-                    name: pkg.name,
-                    status: "error",
-                    current_digest: pkg.digest,
-                    upstream_digest: None,
-                    upstream_etag: pkg.upstream_etag,
-                    preview: None,
-                    error: Some(format!("远程 ZIP 返回 HTTP {status}")),
-                    checked_at,
-                }),
-                Err(error) => Ok(SkillUpdateCheck {
-                    package_id: pkg.id,
-                    name: pkg.name,
-                    status: "error",
-                    current_digest: pkg.digest,
-                    upstream_digest: None,
-                    upstream_etag: pkg.upstream_etag,
-                    preview: None,
-                    error: Some(error),
-                    checked_at,
-                }),
-            }
+            check_https_zip_update_at(db, &pkg, base_url, subpath, checked_at, true)
         }
         _ => Ok(SkillUpdateCheck {
             package_id: pkg.id,
@@ -1080,6 +1067,92 @@ pub fn check_skill_updates(db: &Database, package_id: &str) -> Result<SkillUpdat
             upstream_etag: None,
             preview: None,
             error: Some("本地目录或本地 ZIP 导入的 Skill 无远程上游".into()),
+            checked_at,
+        }),
+    }
+}
+
+fn check_https_zip_update_at(
+    db: &Database,
+    pkg: &SkillPackage,
+    base_url: &str,
+    subpath: Option<&str>,
+    checked_at: u64,
+    enforce_public_https: bool,
+) -> Result<SkillUpdateCheck, String> {
+    match fetch_archive_url(base_url, pkg.upstream_etag.as_deref(), enforce_public_https) {
+        Ok((304, etag, _)) => {
+            let _ = skills::update_last_checked(db, &pkg.id, checked_at, etag.as_deref());
+            Ok(SkillUpdateCheck {
+                package_id: pkg.id.clone(),
+                name: pkg.name.clone(),
+                status: "up_to_date",
+                current_digest: pkg.digest.clone(),
+                upstream_digest: Some(pkg.digest.clone()),
+                upstream_etag: etag.or_else(|| pkg.upstream_etag.clone()),
+                preview: None,
+                error: None,
+                checked_at,
+            })
+        }
+        Ok((status, etag, bytes)) if (200..300).contains(&status) => {
+            let archive_files = skills::zip_files(bytes)?;
+            let prefix = subpath.unwrap_or("").to_owned();
+            let candidate = skills::candidate_from_zip_files(
+                base_url,
+                prefix,
+                archive_files,
+                SkillUpstreamMeta::https_zip(etag.clone(), Some(checked_at)),
+            )?;
+            if candidate.digest == pkg.digest {
+                let _ = skills::update_last_checked(db, &pkg.id, checked_at, etag.as_deref());
+                Ok(SkillUpdateCheck {
+                    package_id: pkg.id.clone(),
+                    name: pkg.name.clone(),
+                    status: "up_to_date",
+                    current_digest: pkg.digest.clone(),
+                    upstream_digest: Some(candidate.digest),
+                    upstream_etag: etag.or_else(|| pkg.upstream_etag.clone()),
+                    preview: None,
+                    error: None,
+                    checked_at,
+                })
+            } else {
+                let _ = skills::update_last_checked(db, &pkg.id, checked_at, None);
+                let preview = skills::preview_candidate(db, &candidate)?;
+                Ok(SkillUpdateCheck {
+                    package_id: pkg.id.clone(),
+                    name: pkg.name.clone(),
+                    status: "update_available",
+                    current_digest: pkg.digest.clone(),
+                    upstream_digest: Some(candidate.digest),
+                    upstream_etag: etag,
+                    preview: Some(preview),
+                    error: None,
+                    checked_at,
+                })
+            }
+        }
+        Ok((status, _, _)) => Ok(SkillUpdateCheck {
+            package_id: pkg.id.clone(),
+            name: pkg.name.clone(),
+            status: "error",
+            current_digest: pkg.digest.clone(),
+            upstream_digest: None,
+            upstream_etag: pkg.upstream_etag.clone(),
+            preview: None,
+            error: Some(format!("远程 ZIP 返回 HTTP {status}")),
+            checked_at,
+        }),
+        Err(error) => Ok(SkillUpdateCheck {
+            package_id: pkg.id.clone(),
+            name: pkg.name.clone(),
+            status: "error",
+            current_digest: pkg.digest.clone(),
+            upstream_digest: None,
+            upstream_etag: pkg.upstream_etag.clone(),
+            preview: None,
+            error: Some(error),
             checked_at,
         }),
     }
@@ -1155,19 +1228,10 @@ pub fn apply_skill_update(
     let (pkg, _) = skills::package(db, package_id)?;
     match pkg.source_kind.as_str() {
         "github" | "registry" => {
-            let repo = pkg
-                .upstream_repo
-                .as_deref()
-                .ok_or("该 Skill 缺少上游仓库元数据")?;
-            let spec = GitHubSkillSource {
-                owner: repo.split('/').next().unwrap_or("").to_owned(),
-                repo: repo.split('/').nth(1).unwrap_or("").to_owned(),
-                git_ref: pkg.upstream_ref.clone(),
-                subpath: pkg.upstream_subpath.clone(),
-            };
-            import_github_skill(
+            let spec = github_spec_from_package(&pkg)?;
+            import_github_spec(
                 db,
-                &spec.canonical_url(),
+                &spec,
                 pkg.upstream_subpath.as_deref(),
                 Some(&pkg.source_kind),
                 Some(expected_new),
@@ -1177,7 +1241,19 @@ pub fn apply_skill_update(
         "https_zip" => {
             let base_url = pkg.source.split('#').next().unwrap_or(&pkg.source);
             let subpath = pkg.source.split_once('#').map(|(_, s)| s);
-            skills::import_https_zip(db, base_url, subpath, Some(expected_new), Some(expected_existing))
+            let (status, etag, bytes) = fetch_archive_url(base_url, None, true)?;
+            if !(200..300).contains(&status) {
+                return Err(format!("远程 ZIP 返回 HTTP {status}"));
+            }
+            let archive_files = skills::zip_files(bytes)?;
+            let prefix = subpath.unwrap_or("").to_owned();
+            let candidate = skills::candidate_from_zip_files(
+                base_url,
+                prefix,
+                archive_files,
+                SkillUpstreamMeta::https_zip(etag, Some(now_secs())),
+            )?;
+            skills::save_candidate(db, candidate, Some(expected_new), Some(expected_existing))
         }
         _ => Err("本地来源的 Skill 不支持远程自动更新".into()),
     }
@@ -1186,7 +1262,7 @@ pub fn apply_skill_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Cursor, Write};
+    use std::io::{BufRead, Cursor, Write};
     use std::net::TcpListener;
     use zip::write::SimpleFileOptions;
 
@@ -1412,6 +1488,165 @@ mod tests {
         assert!(limited.degraded);
         assert!(limited.entries.is_empty());
         assert!(limited.notice.as_deref().unwrap_or("").contains("429"));
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn github_slash_branch_update_preserves_git_ref_without_url_roundtrip_truncation() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let spec = parse_github_source("acme/skills-pack@release/v1#skills/alpha-skill").unwrap();
+        assert_eq!(spec.git_ref.as_deref(), Some("release/v1"));
+        assert_eq!(spec.subpath.as_deref(), Some("skills/alpha-skill"));
+
+        let zip_v1 = make_zip(&[(
+            "skills-pack-release-v1/skills/alpha-skill/SKILL.md",
+            b"---\nname: alpha-skill\ndescription: Alpha v1\n---\n# v1\n",
+            None,
+        )]);
+        let saved = import_github_spec_from_outcome(
+            &db,
+            &spec,
+            DownloadOutcome::Modified {
+                bytes: zip_v1,
+                etag: Some("\"etag-v1\"".into()),
+                resolved_ref: "release/v1".into(),
+            },
+            spec.subpath.as_deref(),
+            Some("github"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(saved.upstream_ref.as_deref(), Some("release/v1"));
+        assert_eq!(saved.upstream_subpath.as_deref(), Some("skills/alpha-skill"));
+
+        // Reconstructing spec directly from saved package must NOT truncate `release/v1`.
+        let reconstructed = github_spec_from_package(&saved).unwrap();
+        assert_eq!(reconstructed.git_ref.as_deref(), Some("release/v1"));
+        assert_eq!(reconstructed.subpath.as_deref(), Some("skills/alpha-skill"));
+
+        let zip_v2 = make_zip(&[(
+            "skills-pack-release-v1/skills/alpha-skill/SKILL.md",
+            b"---\nname: alpha-skill\ndescription: Alpha v2\n---\n# v2\n",
+            None,
+        )]);
+        let check = evaluate_update_from_archive(
+            &db,
+            &saved,
+            &reconstructed,
+            "release/v1",
+            Some("\"etag-v2\"".into()),
+            zip_v2.clone(),
+            now_secs(),
+        )
+        .unwrap();
+        assert_eq!(check.status, "update_available");
+        let preview = check.preview.unwrap();
+
+        let updated = import_github_spec_from_outcome(
+            &db,
+            &reconstructed,
+            DownloadOutcome::Modified {
+                bytes: zip_v2,
+                etag: Some("\"etag-v2\"".into()),
+                resolved_ref: "release/v1".into(),
+            },
+            saved.upstream_subpath.as_deref(),
+            Some(&saved.source_kind),
+            Some(&preview.digest),
+            Some(&saved.digest),
+        )
+        .unwrap();
+        assert_eq!(updated.digest, preview.digest);
+        assert_eq!(updated.upstream_ref.as_deref(), Some("release/v1"));
+        assert_eq!(updated.upstream_etag.as_deref(), Some("\"etag-v2\""));
+    }
+
+    #[test]
+    fn https_zip_check_persists_etag_when_unchanged_and_hits_304_on_next_check() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let zip_bytes = make_zip(&[(
+            "gamma-skill/SKILL.md",
+            b"---\nname: gamma-skill\ndescription: Gamma v1\n---\n# Gamma\n",
+            None,
+        )]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/gamma.zip");
+        let zip_for_server = zip_bytes.clone();
+        let server = std::thread::spawn(move || {
+            for step in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut if_none_match = None;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("if-none-match") {
+                            if_none_match = Some(v.trim().to_owned());
+                        }
+                    }
+                }
+                if step == 0 {
+                    assert!(if_none_match.is_none());
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nETag: \"zip-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        zip_for_server.len()
+                    )
+                    .unwrap();
+                    stream.write_all(&zip_for_server).unwrap();
+                } else {
+                    assert_eq!(if_none_match.as_deref(), Some("\"zip-v1\""));
+                    write!(
+                        stream,
+                        "HTTP/1.1 304 Not Modified\r\nETag: \"zip-v1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+        });
+
+        // Initial saved https_zip package without persisted etag
+        let archive_files = skills::zip_files(zip_bytes).unwrap();
+        let candidate = skills::candidate_from_zip_files(
+            &url,
+            "gamma-skill".into(),
+            archive_files,
+            SkillUpstreamMeta::https_zip(None, Some(now_secs())),
+        )
+        .unwrap();
+        let saved = skills::save_candidate(&db, candidate, None, None).unwrap();
+        assert_eq!(saved.upstream_etag, None);
+
+        // First check: HTTP 200 with matching digest must persist ETag
+        let check1 =
+            check_https_zip_update_at(&db, &saved, &url, Some("gamma-skill"), now_secs(), false)
+                .unwrap();
+        assert_eq!(check1.status, "up_to_date");
+        assert_eq!(check1.upstream_etag.as_deref(), Some("\"zip-v1\""));
+
+        let (reloaded, _) = skills::package(&db, &saved.id).unwrap();
+        assert_eq!(reloaded.upstream_etag.as_deref(), Some("\"zip-v1\""));
+
+        // Second check: sends If-None-Match and receives HTTP 304
+        let check2 = check_https_zip_update_at(
+            &db,
+            &reloaded,
+            &url,
+            Some("gamma-skill"),
+            now_secs(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(check2.status, "up_to_date");
+        assert_eq!(check2.upstream_etag.as_deref(), Some("\"zip-v1\""));
 
         server.join().unwrap();
     }

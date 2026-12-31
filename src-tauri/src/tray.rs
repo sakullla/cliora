@@ -771,27 +771,7 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
                 true,
             )?)
             .map_err(|error| error.to_string())?;
-        if !quota_summaries.is_empty() {
-        menu.append(&separator(app)?).map_err(|error| error.to_string())?;
-        menu.append(&section_label(app, "额度摘要")?)
-            .map_err(|error| error.to_string())?;
-        for summary in quota_summaries.iter().take(QUOTA_SUMMARY_ROWS) {
-            menu.append(&register_action(
-                app,
-                &mut actions,
-                &mut counter,
-                generation,
-                Action::OpenQuota {
-                    tool_id: summary.tool_id.clone(),
-                },
-                &summary.display_text,
-                true,
-            )?)
-            .map_err(|error| error.to_string())?;
-        }
-    }
-
-    if !tools.is_empty() {
+        if !tools.is_empty() {
             submenu.append(&separator(app)?).map_err(|error| error.to_string())?;
             submenu
                 .append(&section_label(app, "项目配置")?)
