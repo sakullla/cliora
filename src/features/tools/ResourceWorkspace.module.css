@@ -95,6 +95,7 @@ details.distribution:not([open]) { display: block; }
 .resultList > .actions { margin-top: var(--space-1); }
 
 .fileChange { padding: var(--space-2_5) var(--space-3); border: 0; border-radius: var(--radius-sm); background: var(--surface); font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.resultList > details.fileChange { padding: var(--space-2) 0 0; border-top: 1px solid var(--line-subtle); border-radius: 0; background: transparent; }
 .fileChange > summary { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .fileChange > p { margin-top: var(--space-1); }
 .fileChange > button { margin-top: var(--space-2); }
@@ -102,6 +103,7 @@ details.distribution:not([open]) { display: block; }
 .fileDiff > div { display: grid; align-content: start; gap: var(--space-1_5); min-width: 0; }
 .fileDiff strong { color: var(--text-2); font-size: var(--fs-body); }
 .fileDiff pre { max-height: 240px; margin: 0; padding: var(--space-2_5); overflow: auto; border-radius: var(--radius-sm); background: var(--surface-2); font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: pre-wrap; overflow-wrap: anywhere; }
+.resultList > details.fileChange .fileDiff pre { background: var(--surface); }
 .fileDiff small { font-size: var(--fs-body); font-weight: var(--fw-regular); }
 
 .error, .notice { margin: 0; padding: var(--space-2_5) var(--space-3); border: 0; border-radius: var(--radius); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.55; animation: reveal var(--medium) var(--ease); }

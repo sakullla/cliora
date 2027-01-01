@@ -307,7 +307,10 @@ test('deleting an active sole profile unbinds it, keeps native files visible, an
   await expect(liveStrip).toHaveCount(0);
   const activeRow = page.locator('[data-profile-id="ag-active"]');
   await expect(activeRow).toHaveAttribute('data-active', 'true');
+  const moreMenu = page.locator('[data-tools-actions]').getByRole('button', { name: '更多配置操作' });
+  await moreMenu.click();
   await expect(page.locator('[data-kind="native"]')).toBeVisible();
+  await page.keyboard.press('Escape');
 
   // Opening delete on an active profile explains unbinding while keeping native files on disk.
   await activeRow.getByRole('button', { name: 'Antigravity 配置 更多操作', exact: true }).click();
@@ -327,7 +330,9 @@ test('deleting an active sole profile unbinds it, keeps native files visible, an
   await expect(page.locator('[data-profile-id="ag-active"]')).toHaveCount(0);
   await expect(liveStrip).toHaveAttribute('data-live-state', 'unapplied');
   await expect(liveStrip).toContainText('未应用');
+  await moreMenu.click();
   await expect(page.locator('[data-kind="native"]')).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(page.getByText('还没有命名配置', { exact: true })).toBeVisible();
   await expect(page.getByText('已删除正在使用的配置记录并解除绑定；当前原生文件已保留。', { exact: true })).toBeVisible();
   const deleteCalls = await page.evaluate(() =>

@@ -31,16 +31,18 @@ function failureText(error: unknown, fallback: string): string {
 export function SkillDiffList({
   changes,
   afterLabel,
+  nested = false,
 }: {
   changes: SkillFileChange[];
   afterLabel?: string;
+  nested?: boolean;
 }) {
   const { t } = useTranslation();
   const nextLabel = afterLabel ?? t('tools.skills.importAfterLabel');
 
   if (!changes.length) return null;
   return (
-    <div className={styles.diffList}>
+    <div className={styles.diffList} data-nested={nested || undefined}>
       {changes.map((file) => {
         const added = file.before === null && file.beforeSize === null;
         const removed = file.after === null && file.afterSize === null;
@@ -96,16 +98,16 @@ export function hasSkillUpstream(pkg: SkillPackage) {
 }
 
 /** What a preview contains: the counts, the digest, the manifest with its issues, and every changed file. */
-export function SkillPreview({ preview }: { preview: SkillImportPreview }) {
+export function SkillPreview({ preview, nested = false }: { preview: SkillImportPreview; nested?: boolean }) {
   const { t } = useTranslation();
-  return <div className={styles.stack} data-skill-preview={preview.name}>
+  return <div className={styles.stack} data-skill-preview={preview.name} data-nested={nested || undefined}>
     <div className={styles.metaRow}>
       <Badge>{t('tools.skillRemote.previewFiles', { count: preview.fileCount })}</Badge>
       <Badge title={preview.digest}>{t('tools.skillRemote.previewDigest', { digest: preview.digest.slice(0, 12) })}</Badge>
       <span className={styles.muted}>{preview.source}</span>
     </div>
     {isSkillManifest(preview.manifest) && <SkillManifestView manifest={preview.manifest} directory={preview.name} />}
-    <SkillDiffList changes={preview.changes} />
+    <SkillDiffList changes={preview.changes} nested={nested} />
   </div>;
 }
 
@@ -363,7 +365,7 @@ export function SkillRemoteDialog({
         {idle && (item.state === 'failed' || item.state === 'unread' || item.state === 'duplicate') && <Button size="sm" aria-label={`${t('tools.skillRemote.readAgain')} · ${name}`} onClick={() => readAgain(item)}>{t('tools.skillRemote.readAgain')}</Button>}
         {item.imported && <Button size="sm" disabled={!idle} aria-label={`${t('common.flow.open')} · ${name}`} onClick={() => { onClose(); onOpen(item.imported!); }}>{t('common.flow.open')}</Button>}
       </>}>
-      {shown && preview && <SkillPreview preview={preview} />}
+      {shown && preview && <SkillPreview preview={preview} nested />}
     </FlowRow>;
   }
 

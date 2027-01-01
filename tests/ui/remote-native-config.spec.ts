@@ -193,10 +193,12 @@ test('remote claude can open and apply the native file in use', async ({ page })
   await page.goto('/');
   await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：原生配置主机' })).toBeVisible();
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await expect(page.getByRole('button', { name: '正在使用的文件' })).toBeVisible();
   const use = page.getByRole('button', { name: '使用', exact: true });
   await expect(use).toBeEnabled();
-  await page.getByRole('button', { name: '正在使用的文件' }).click();
+  await page.locator('[data-tools-actions]').getByRole('button', { name: '更多配置操作' }).click();
+  const nativeItem = page.getByRole('menuitem', { name: '正在使用的文件', exact: true });
+  await expect(nativeItem).toBeVisible();
+  await nativeItem.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: '修改正在使用的文件' })).toBeVisible();
   await expect(dialog.getByText('直接填写正在使用的原生配置')).toBeVisible();
@@ -243,7 +245,9 @@ test('remote authentication, permission and connection failures stay errors with
     await retry.click();
     await expect(page.getByText(`fixture ${reason} failure`, { exact: true })).toHaveCount(0);
   }
-  await expect(page.getByRole('button', { name: '正在使用的文件' })).toBeVisible();
   await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
+  await page.locator('[data-tools-actions]').getByRole('button', { name: '更多配置操作' }).click();
+  await expect(page.getByRole('menuitem', { name: '正在使用的文件', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
 });
 

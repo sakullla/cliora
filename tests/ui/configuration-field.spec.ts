@@ -19,7 +19,11 @@ async function compileCjs(input: string): Promise<string> {
 
 test('Qoder settings edit and restore native values without a provider or credential chain', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'qoder_cn');
-  await page.getByRole('button', { name: '正在使用的文件', exact: true }).click();
+  const openCurrentFile = async () => {
+    await page.locator('[data-tools-actions]').getByRole('button', { name: '更多配置操作' }).click();
+    await page.getByRole('menuitem', { name: '正在使用的文件', exact: true }).click();
+  };
+  await openCurrentFile();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(dialog.getByRole('button', { name: '连接与模型', exact: true })).toHaveCount(0);
@@ -45,7 +49,7 @@ test('Qoder settings edit and restore native values without a provider or creden
   expect(settings.general.defaultPermissionMode).toBe('accept_edits');
   expect(settings.ui.language).toBe('en');
   expect(settings.customUserField).toEqual({ keep: true });
-  await page.getByRole('button', { name: '正在使用的文件', exact: true }).click();
+  await openCurrentFile();
   await expect(page.getByRole('dialog').getByLabel('模型', { exact: true })).toHaveValue('my-model');
 });
 

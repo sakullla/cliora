@@ -257,10 +257,11 @@ test('the configurations are one choice: the one in use leads and is checked, a 
   await page.keyboard.press('Escape');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   expect(await applied()).toBe(1);
-  // The raw file is kept in the configuration toolbar instead of a redundant card below the rows.
+  // The raw file is kept in the configuration toolbar More menu instead of a redundant card below the rows.
   await expect(page.locator('[data-tools-overview]')).toHaveCount(0);
   await expect(group.getByText('正在使用的文件')).toHaveCount(0);
-  await page.locator('[data-tools-toolbar]').getByRole('button', { name: '正在使用的文件', exact: true }).click();
+  await page.locator('[data-tools-toolbar]').getByRole('button', { name: '更多配置操作' }).click();
+  await page.getByRole('menuitem', { name: '正在使用的文件', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '修改正在使用的文件' })).toBeVisible();
 });
 
@@ -353,7 +354,7 @@ test('the page has no second sidebar, and a short list leaves no empty panel', a
   expect(places.board.bottom - places.last.bottom).toBeLessThanOrEqual(8);
 });
 
-test('the native files entry lives in the toolbar and narrow menu, without redundant overview cards or idle dots', async ({ page }) => {
+test('the native files entry lives in the toolbar More menu across widths, without redundant overview cards or idle dots', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   await setup(page, { editor: true, latest: '2.1.300' });
   await expect(page.locator('[data-tools-overview]')).toHaveCount(0);
@@ -362,12 +363,13 @@ test('the native files entry lives in the toolbar and narrow menu, without redun
   await expect(page.locator('[data-tool-id="claude_code"] i')).toHaveCount(0);
   // Ordinary active rows without version mismatch omit the redundant version-history toggle.
   await expect(page.locator('[data-profile-id="p1"] [class*="profileDetails"]')).toHaveCount(0);
-  // Wide viewports offer the native file directly in the toolbar.
-  await page.locator('[data-tools-toolbar]').getByRole('button', { name: '正在使用的文件', exact: true }).click();
+  // Both wide and narrow viewports keep the native file entry inside the toolbar More menu.
+  await expect(page.locator('[data-tools-toolbar]').getByRole('button', { name: '正在使用的文件', exact: true })).toHaveCount(0);
+  await page.locator('[data-tools-toolbar]').getByRole('button', { name: '更多配置操作' }).click();
+  await page.getByRole('menuitem', { name: '正在使用的文件', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '修改正在使用的文件' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
-  // Narrow viewports fold the native file into the toolbar More menu.
   await resize(page, 720, 780);
   await page.locator('[data-tools-toolbar]').getByRole('button', { name: '更多配置操作' }).click();
   await page.getByRole('menuitem', { name: '正在使用的文件', exact: true }).click();
