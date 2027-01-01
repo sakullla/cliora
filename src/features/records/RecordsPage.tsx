@@ -33,6 +33,7 @@ import { cappedLaunchMode } from '../../types/launch';
 import { canResumeRemoteAsConversation, failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { QuotaOverview, type QuotaFocus } from '../tools/QuotaOverview';
 import { UsageDashboard, type UsageNotify } from './UsageDashboard';
+import type { SavedAsset } from '../../lib/savedAsset';
 import { SessionReader, type ReaderTools } from './SessionReader';
 import { childTitle, childTrail } from './SessionAssociation';
 import { DateRangeFilter, type RangeKey } from './DateRangeFilter';
@@ -125,7 +126,7 @@ type ShownResume = { mode: 'normal' | 'yolo'; picked: boolean; interaction: 'acp
 export type RecordsTab = 'sessions' | 'usage' | 'quota';
 export type RecordsTabIntent = { tab: RecordsTab; sessionId?: string; /** The quota to find in the 额度 tab. */ focus?: { queryId?: string | null; toolId?: string | null }; token: number };
 
-export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent = null, onOpenProjects, onOpenConnections, onWorkbenchSession, onWorkbenchFailure }: { active: boolean; remoteTargetId?: string; tools: AdapterDescriptor[]; tabIntent?: RecordsTabIntent | null; onOpenProjects: () => void; onOpenConnections?: (toolId?: string, profileId?: string | null) => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
+export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent = null, onOpenProjects, onOpenConnections, onOpenSaved, onWorkbenchSession, onWorkbenchFailure }: { onOpenSaved?: (asset: SavedAsset) => void; active: boolean; remoteTargetId?: string; tools: AdapterDescriptor[]; tabIntent?: RecordsTabIntent | null; onOpenProjects: () => void; onOpenConnections?: (toolId?: string, profileId?: string | null) => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
   const { t } = useTranslation();
   const remoteReads = useRemoteReads(remoteTargetId, '', active);
   const native = remoteReads.native;
@@ -1573,7 +1574,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           })}
         </nav> : null}
         {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead(null)}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={readerKey} detail={readerDetail}
-          visit={visiting ? { query: visiting.query, current: visitIndex, onReturn: finishVisit } : undefined} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} distillEnabled={remoteTargetId === 'local'} tools={tools} onDistillSuccess={(msg) => showNotice(msg, true)} />}
+          visit={visiting ? { query: visiting.query, current: visitIndex, onReturn: finishVisit } : undefined} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} distillEnabled={remoteTargetId === 'local'} tools={tools} onOpenSaved={onOpenSaved} />}
       </> : detailError ? <StatePanel className={styles.detailState} state="error" title={t('records.page.openFailed')} detail={detailError} action={<Button size="sm" onClick={retryDetail}>{t('records.page.reloadSession')}</Button>} /> : (selectedId && sessions.some((item) => item.id === selectedId)) || (remoteLoading && !sessions.length) ? <div className={styles.detailLoading} role="status" aria-label={t('records.page.loadingSession')}><span className={styles.detailSkeleton} /><span className={styles.detailSkeleton} data-size="short" /><span className={styles.detailSkeleton} data-size="block" /></div>
       : sessions.length > 0 && <StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.page.pickSessionTitle')} detail={t('records.page.pickSession')} />}</div>
       </div>

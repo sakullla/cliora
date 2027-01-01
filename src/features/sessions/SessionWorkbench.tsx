@@ -25,6 +25,7 @@ import { mapSettled } from '../../lib/mapSettled';
 import { contextExcerpt, redactContextText, safeTruncatePreservingSecrets, terminalHandoffExcerpt } from '../../lib/contextText';
 import { beginAcpSend, endAcpSend } from './acp/acpQueue';
 import { broadcastToCandidates, terminalBroadcastInput } from './compare/compareBroadcast';
+import type { SavedAsset } from '../../lib/savedAsset';
 import { SessionDistillDialog, type SessionDistillKind, type SessionDistillRequest } from './SessionDistillDialog';
 import { QuickHandoffDialog, type QuickHandoffLaunchPayload, type QuickHandoffSource } from './QuickHandoffDialog';
 import { WorkbenchQuotaHint, WorkbenchQuotaMark } from './WorkbenchQuotaHint';
@@ -738,7 +739,7 @@ const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 const NO_TEAM_STARTS: TeamStarts = { busy: new Set(), errors: {} };
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, toolSetup, onOpenRecords, onOpenQuotaPlace, onSwitchProfile, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, toolSetup, onOpenRecords, onOpenQuotaPlace, onSwitchProfile, onOpenLibrary, onOpenSaved, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -802,6 +803,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   onOpenQuotaPlace?: ComponentProps<typeof WorkbenchQuotaHint>['onOpenPlace'];
   onSwitchProfile?: ComponentProps<typeof WorkbenchQuotaHint>['onSwitchProfile'];
   onOpenLibrary?: () => void;
+  /** Opens a prompt, memory or Skill that was just saved from a session. */
+  onOpenSaved?: (asset: SavedAsset) => void;
   onOpenTool?: (toolId: string, resource?: 'config' | 'skills') => void;
   /** Opens the lightweight "Continue on phone" handoff dialog targeting the given session. */
   onOpenMobileHandoff?: (target?: MobileHandoffTarget) => void;
@@ -11050,7 +11053,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     {distillRequest && <SessionDistillDialog
       request={distillRequest}
       tools={tools}
-      onSaved={(message) => setNotice(message)}
+      onOpenSaved={onOpenSaved}
+      fallbackFocus={stageMoreRef}
       onClose={() => setDistillRequest(null)}
     />}
     <QuickHandoffDialog

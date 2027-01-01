@@ -145,7 +145,7 @@ function ruleReportSettled(report: RuleReport) {
 /** Locate request emitted by the command palette; consumed once per token. */
 export type LibrarySpotlight = { kind: LibraryKind; id: string; token: number };
 export type LibraryMcpSpotlight = { id: string; token: number; source: 'connections' };
-export type LibrarySkillSpotlight = { id: string; token: number; source: 'connections' };
+export type LibrarySkillSpotlight = { id: string; token: number; source?: 'connections' };
 
 export function LibraryPage({ managedTools = [], remoteTargetId = 'local', active = true, spotlight = null, mcpSpotlight = null, skillSpotlight = null, sectionIntent = null, onOpenConnections, onOpenToolSkills, onWorkbenchSession, onWorkbenchFailure }: { managedTools?: AdapterDescriptor[]; remoteTargetId?: string; active?: boolean; spotlight?: LibrarySpotlight | null; mcpSpotlight?: LibraryMcpSpotlight | null; skillSpotlight?: LibrarySkillSpotlight | null; sectionIntent?: { section: 'mcp' | 'skill'; token: number } | null; onOpenConnections?: () => void; onOpenToolSkills?: () => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
   const { t } = useTranslation();

@@ -4,7 +4,7 @@ import { MatchedText, matchesWords, searchWords } from '../../components/Matched
 import { useTranslation } from 'react-i18next';
 import { confirmAction } from '../../lib/confirm';
 import type { Scope } from '../../types/native';
-import type { McpCommitResult, McpDefinition, McpDraft, McpDraftPreview, McpProbeResult, McpProbeTarget, McpTargetRequest, NativeMcpEntry } from '../../types/resources';
+import type { McpCommitResult, McpDefinition, McpDraft, McpDraftPreview, McpProbeResult, McpTargetRequest, NativeMcpEntry } from '../../types/resources';
 import { mcpComparisonText } from '../../lib/mcpMask';
 import { SearchField } from '../../components/SearchField';
 import { modLabel, saveShortcutHint, searchShortcutHint, withMod } from '../../lib/shortcut';
@@ -21,6 +21,7 @@ import { SkeletonRows } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
 import { SecretMcpPanel } from './SecretMcpPanel';
 import { McpProbeResultPanel } from './McpProbeResultPanel';
+import { failedProbe, McpProbePanel, type McpProbeItem } from './McpProbePanel';
 import i18n from '../../i18n';
 import { DocumentFoot, DocumentHeader, DocumentWorkspace, ModeSwitch, Toggle, documentStyles as doc, type DocumentMode } from './DocumentWorkspace';
 import styles from './McpWorkspace.module.css';
@@ -93,13 +94,18 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   const [search, setSearch] = useState('');
   const [probeResults, setProbeResults] = useState(() => new Map<string, McpProbeResult>());
   const [probingName, setProbingName] = useState<string | null>(null);
-  const [probingAll, setProbingAll] = useState(false);
+  const [batchProbeOpen, setBatchProbeOpen] = useState(false);
+  const batchProbeButton = useRef<HTMLButtonElement>(null);
   const probeScopeSeq = useRef(0);
-  const pendingQueue = useRef<{ stop: boolean } | null>(null);
-  const [stopping, setStopping] = useState(false);
   const project = scope === 'project' ? projectPath || null : null;
   const target = useMemo<McpTargetRequest>(() => ({ toolId, scope, projectPath: project, enabled, contextId }), [toolId, scope, project, enabled, contextId]);
   const readTarget = useMemo<McpTargetRequest>(() => ({ toolId, scope, projectPath: project, contextId, enabled: true }), [toolId, scope, project, contextId]);
+  // Every read of the entries starts a new revision, because an edited secret looks the same behind its mask.
+  const entriesRead = useRef(0);
+  const probeItems = useMemo<McpProbeItem[]>(() => {
+    const revision = String(++entriesRead.current);
+    return entries.map(item => ({ key: item.name, name: item.name, transport: item.transport, enabled: item.enabled, global: scope === 'global', summary: mcpSummary(item), revision }));
+  }, [entries, scope]);
   const hasEntries = useRef(false); hasEntries.current = entries.length > 0;
   const feedback = useFeedback();
   const mounted = useRef(true);
@@ -111,11 +117,8 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
   useLayoutEffect(() => {
     // Results describe the saved entries that were actually probed.
     probeScopeSeq.current++;
-    pendingQueue.current = null;
-    setStopping(false);
     setProbeResults(new Map());
     setProbingName(null);
-    setProbingAll(false);
   }, [toolId, scope, project, contextId, remoteTargetId, entries]);
 
   const opened = creating || !!selected;
@@ -466,7 +469,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
           data-probing={rowProbing || undefined}
           aria-label={`${t('tools.mcpProbe.action')} · ${item.name}`}
           title={rowProbing ? t('tools.mcpProbe.probing') : t('tools.mcpProbe.action')}
-          disabled={busy || !!probingName || probingAll}
+          disabled={busy || !!probingName}
           icon={<Icon name="plug" size={14} />}
           onClick={() => void probeEntry(item)}
         />
@@ -528,67 +531,18 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       </DocumentFoot>
       : null;
 
-  async function runNativeProbe(entry: NativeMcpEntry, seq: number) {
-    // Always probe the actual native entry effective in this tool/scope rather than a same-named library definition.
-    const probeTarget: McpProbeTarget = { kind: 'native', target: readTarget, name: entry.name };
-    try {
-      const result = await native.probeMcpServer(probeTarget);
-      if (!mounted.current || seq !== probeScopeSeq.current) return;
-      setProbeResults(current => new Map(current).set(entry.name, result));
-    } catch (err) {
-      if (!mounted.current || seq !== probeScopeSeq.current) return;
-      setProbeResults(current => new Map(current).set(entry.name, {
-        ok: false, transport: entry.transport, latencyMs: 0, tools: [],
-        estimatedContextTokens: 0, estimatedContextIsApproximate: true,
-        errorCategory: 'probe_error', error: errorText(err), stderrExcerpt: null,
-        checkedAt: Math.floor(Date.now() / 1000),
-      }));
-    }
-  }
+  // Always the native entry in effect for this tool and scope, never a library definition of the same name.
+  const nativeProbe = (name: string) => native.probeMcpServer({ kind: 'native', target: readTarget, name });
 
   async function probeEntry(entry: NativeMcpEntry) {
-    if (remoteTargetId || probingName || probingAll) return;
+    if (remoteTargetId || probingName) return;
     const seq = probeScopeSeq.current;
     setProbingName(entry.name);
-    try {
-      await runNativeProbe(entry, seq);
-    } finally {
-      if (mounted.current && seq === probeScopeSeq.current) {
-        setProbingName(current => (current === entry.name ? null : current));
-      }
-    }
+    const result = await nativeProbe(entry.name).catch(error => failedProbe(entry.transport, error, i18n.t('common.operationFailed')));
+    if (!mounted.current || seq !== probeScopeSeq.current) return;
+    setProbeResults(current => new Map(current).set(entry.name, result));
+    setProbingName(null);
   }
-
-  async function probeScope() {
-    if (pendingQueue.current) {
-      pendingQueue.current.stop = true;
-      setStopping(true);
-      return;
-    }
-    if (remoteTargetId || probingName || probingAll || !shown.length) return;
-    const seq = probeScopeSeq.current;
-    const queue = { stop: false };
-    pendingQueue.current = queue;
-    setProbingAll(true);
-    let index = 0;
-    try {
-      const worker = async () => {
-        while (!queue.stop && index < shown.length && mounted.current && seq === probeScopeSeq.current) {
-          await runNativeProbe(shown[index++], seq);
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(2, shown.length) }, worker));
-    } finally {
-      if (mounted.current && seq === probeScopeSeq.current) {
-        pendingQueue.current = null;
-        setStopping(false);
-        setProbingAll(false);
-      }
-    }
-  }
-
-  const probeLabel = stopping ? t('tools.mcpProbe.finishing')
-    : probingAll ? t('tools.mcpProbe.stopQueue') : t('tools.mcpProbe.probeScope');
 
   const errorStrip = error ? <p className={doc.strip} data-tone="error" role="alert"><Icon name="alert" size={14} /><span>{error}</span></p> : null;
 
@@ -615,7 +569,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
                 size="sm"
                 variant="ghost"
                 loading={probingName === selected.name}
-                disabled={busy || !!probingName || probingAll}
+                disabled={busy || !!probingName}
                 icon={<Icon name="plug" size={14} />}
                 onClick={() => void probeEntry(selected)}
               >
@@ -637,7 +591,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
                   result={probeResults.get(selected.name) ?? null}
                   loading={probingName === selected.name}
                   isGlobalScope={scope === 'global'}
-                  onReprobe={probingAll || probingName || busy ? undefined : () => void probeEntry(selected)}
+                  onReprobe={probingName || busy ? undefined : () => void probeEntry(selected)}
                   onDismiss={() => setProbeResults(current => { const next = new Map(current); next.delete(selected.name); return next; })}
                 />
               )}
@@ -656,17 +610,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       heading={t('tools.mcp.title')}
       count={entries.length > 0 ? words.length ? t('tools.mcp.countFiltered', { filtered: shown.length, total: entries.length }) : t('tools.mcp.activeCount', { count: entries.length }) : undefined}
       actions={<>
-        {!remoteTargetId && (shown.length > 0 || probingAll) && (
-          <IconButton
-            size="sm"
-            className={doc.iconButton}
-            aria-label={probeLabel}
-            title={probeLabel}
-            disabled={stopping || (!probingAll && (listLoading || busy || !!probingName))}
-            onClick={() => void probeScope()}
-            icon={<Icon name={probingAll ? "close" : "plug"} size={15} />}
-          />
-        )}
+        {entries.length > 0 && <IconButton ref={batchProbeButton} size="sm" className={doc.iconButton} aria-label={t('tools.mcpProbe.batchOpen')} title={t('tools.mcpProbe.batchOpen')} disabled={listLoading || busy} onClick={() => setBatchProbeOpen(true)} icon={<Icon name="plug" size={15} />} />}
         <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.rescan')} title={t('tools.plugins.rescan')} disabled={listLoading || busy} data-spinning={listLoading || undefined} onClick={() => void refreshNative()} icon={<Icon name="refresh" size={15} />} />
         {entries.length > 0 && <IconButton variant={opened ? 'secondary' : 'primary'} size="sm" aria-label={t('tools.mcp.add')} title={t('tools.mcp.add')} disabled={!canAdd} onClick={() => void startNew()} icon={<Icon name="plus" size={16} />} />}
       </>}
@@ -691,6 +635,11 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
       closeLabel={t('tools.workspace.closeDocument')}
       onKeyDown={onKey}
     />
+    <McpProbePanel key={JSON.stringify([remoteTargetId, toolId, scope, project, contextId])} open={batchProbeOpen} items={probeItems}
+      unsupported={remoteTargetId ? t('tools.mcpProbe.remoteUnsupported') : undefined}
+      probe={item => nativeProbe(item.name)}
+      onResult={(item, result) => setProbeResults(current => new Map(current).set(item.name, result))}
+      onClose={() => setBatchProbeOpen(false)} fallbackFocus={batchProbeButton} />
     {batchItems && <McpBatchImport
       items={batchItems}
       targets={[target]}

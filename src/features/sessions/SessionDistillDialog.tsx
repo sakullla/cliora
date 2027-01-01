@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFolder } from '@tauri-apps/plugin-dialog';
-import { ConflictCompare } from '../../components/configuration/ConflictCompare';
 import { FilterSelect } from '../../components/FilterSelect';
-import { GuideDialog } from '../../components/GuideDialog';
+import { FlowGap, FlowPanel, type FlowStep } from '../../components/FlowPanel';
+import { StatusBanner } from '../../components/StatusBanner';
+import { WritePreview } from '../../components/WritePreview';
+import type { FocusFallback } from '../../components/useModalSurface';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../components/ui';
 import { formatFailure } from '../../lib/feedback';
 import { native, nativeAvailable } from '../../lib/native';
 import type { AdapterDescriptor, MemoryTarget } from '../../types/native';
-import type { SkillPackage } from '../../types/resources';
+import type { SavedAsset } from '../../lib/savedAsset';
+import { displayPath } from '../../lib/paths';
+import type { SkillManifest, SkillPackage } from '../../types/resources';
+import { SkillManifestView, isSkillManifest } from '../tools/SkillManifestView';
 import { contextExcerpt, safeTruncatePreservingSecrets } from '../../lib/contextText';
-import { writeMemoryDraft, type MemoryConflict } from '../memory/memoryWrites';
+import { inspectMemory, writeMemoryDraft, type MemoryConflict } from '../memory/memoryWrites';
 import { maskPlainSecrets } from '../prompts/plainSecrets';
 import { notifyPromptsChanged } from '../prompts/usePromptQuery';
 import styles from './SessionDistillDialog.module.css';
@@ -107,20 +112,25 @@ function buildMemoryDraftText(title: string, sourceText: string): string {
   ].join('\n');
 }
 
+type Checked = { conflict: MemoryConflict | null; again: boolean; manifest: SkillManifest | null };
+type Draft = { title: string; tags: string; body: string; memoryId: string; skillName: string };
+
 /**
- * Reusable workbench session knowledge distill dialog (R9):
- * Save to Prompt Library, Extract to CLI Memory (with conflict check & `cliora:memories-changed`
- * invalidation event), or Generate Skill Draft (reusing `native.saveSkillDraft` and frontmatter sync).
+ * Turns text of a session into a prompt, a memory of a CLI, or a Skill draft, in a side panel: edit the
+ * draft, see exactly what will be written and where, confirm, then open the new entry or stay here.
  */
 export function SessionDistillDialog({
   request,
   tools,
-  onSaved,
+  onOpenSaved,
+  fallbackFocus,
   onClose,
 }: {
   request: SessionDistillRequest;
   tools?: AdapterDescriptor[];
-  onSaved?: (message: string) => void;
+  /** Opens the new entry. Without it the result only says where it is. */
+  onOpenSaved?: (asset: SavedAsset) => void;
+  fallbackFocus?: FocusFallback;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -137,7 +147,10 @@ export function SessionDistillDialog({
   const [memoryScope, setMemoryScope] = useState<'global' | 'project'>('global');
   const [memoryProjectPath, setMemoryProjectPath] = useState('');
   const [memoryId, setMemoryId] = useState('');
-  const [memoryConflict, setMemoryConflict] = useState<MemoryConflict | null>(null);
+  /** What the preview found at the destination; null while the draft is being edited. */
+  const [checked, setChecked] = useState<Checked | null>(null);
+  const [saved, setSaved] = useState<{ asset: SavedAsset; message: string; path: string | null } | null>(null);
+  const [seed, setSeed] = useState<Draft | null>(null);
   const [skillName, setSkillName] = useState('');
   const [skillOverwrite, setSkillOverwrite] = useState(false);
   const [existingSkills, setExistingSkills] = useState<SkillPackage[]>([]);
@@ -168,15 +181,18 @@ export function SessionDistillDialog({
     setTargetToolId('');
     setMemoryProjectPath(request.projectPath?.trim() ?? '');
     setMemoryId(slugifyAscii(baseTitle, '_', 'session_note'));
-    setMemoryConflict(null);
+    setChecked(null);
+    setSaved(null);
     setSkillName(slugSkill);
     setSkillOverwrite(false);
     setExistingSkills([]);
     setSaving(false);
     setError('');
-    setBody(request.kind === 'prompt' ? safeBody.text : request.kind === 'memory'
+    const nextBody = request.kind === 'prompt' ? safeBody.text : request.kind === 'memory'
       ? buildMemoryDraftText(baseTitle, safeBody.text)
-      : buildSkillSkeleton(slugSkill, baseTitle, safeBody.text));
+      : buildSkillSkeleton(slugSkill, baseTitle, safeBody.text);
+    setBody(nextBody);
+    setSeed({ title: baseTitle, tags: request.tags ?? '', body: nextBody, memoryId: slugifyAscii(baseTitle, '_', 'session_note'), skillName: slugSkill });
   }, [request, t]);
 
   // A catalog refresh or locale change must never reset an edited draft.
@@ -186,7 +202,6 @@ export function SessionDistillDialog({
     const scope = selected.management?.memory?.scope;
     setTargetToolId(selected.id);
     setMemoryScope(request.projectPath && scope?.project ? 'project' : scope?.global ? 'global' : 'project');
-    setMemoryConflict(null);
   }, [request, memoryTools, targetToolId]);
 
   const needsCatalog = request.kind === 'memory' && !tools?.length;
@@ -223,143 +238,129 @@ export function SessionDistillDialog({
     [existingSkills, skillName],
   );
 
-  async function handleSubmit(confirmMemoryOverwrite = false) {
+  const cleanSkill = skillName.trim();
+  const cleanMemoryId = memoryId.trim();
+  const cleanProject = memoryProjectPath.trim();
+  const memoryTarget: MemoryTarget | null = selectedMemoryTool && (memoryScope === 'global' || cleanProject)
+    ? { toolId: selectedMemoryTool.id, scope: memoryScope, projectPath: memoryScope === 'project' ? cleanProject : null } : null;
+  const skillBody = request.kind === 'skill' ? syncSkillFrontmatterName(body, cleanSkill) : body;
+  const complete = !!body.trim() && (request.kind === 'prompt' ? !!title.trim()
+    : request.kind === 'memory' ? !!memoryTarget && validMemorySlug(cleanMemoryId)
+      : !loadingSkills && validSkillSlug(cleanSkill));
+  const dirty = !saved && !!seed && (title !== seed.title || tags !== seed.tags || body !== seed.body && skillBody !== syncSkillFrontmatterName(seed.body, cleanSkill)
+    || memoryId !== seed.memoryId || skillName !== seed.skillName);
+
+  /** One read or write at a time; an answer only counts while its request is still on screen. */
+  async function act(run: (current: () => boolean) => Promise<void>) {
     const current = () => liveRequest.current === request;
-    if (writing.current || !current() || !nativeAvailable) return;
+    if (writing.current || !current() || !nativeAvailable || !complete) return;
     writing.current = true;
     setSaving(true);
     setError('');
-    try {
-      if (request.kind === 'prompt') {
-        const cleanTitle = title.trim();
-        const cleanBody = body.trim();
-        if (!cleanTitle || !cleanBody) return;
-        const tagList = tags.split(/[,，、]/).map((item) => item.trim()).filter(Boolean);
-        await native.savePrompt(
-          { targetId: null },
-          {
-            id: null,
-            title: cleanTitle,
-            body: cleanBody,
-            tags: tagList,
-            scope: { kind: 'global' },
-            expectedVersion: null,
-          },
-        );
-        notifyPromptsChanged();
-        if (!current()) return;
-        onSaved?.(t('records.reader.distillPromptSaved', { title: cleanTitle }));
-        onClose();
-        return;
-      }
-
-      if (request.kind === 'memory') {
-        if (!selectedMemoryTool) return;
-        const cleanId = memoryId.trim();
-        if (!validMemorySlug(cleanId)) {
-          setError(t('common.memory.idInvalid'));
-          return;
-        }
-        const cleanProject = memoryProjectPath.trim();
-        if (memoryScope === 'project' && !cleanProject) {
-          setError(t('records.reader.distillMemoryPickProject'));
-          return;
-        }
-        const target: MemoryTarget = {
-          toolId: selectedMemoryTool.id,
-          scope: memoryScope,
-          projectPath: memoryScope === 'project' ? cleanProject : null,
-        };
-        const result = await writeMemoryDraft(target, cleanId, body, confirmMemoryOverwrite ? memoryConflict : null, current);
-        if (!result) return;
-        if (result.conflict) {
-          if (current()) setMemoryConflict(result.conflict);
-          return;
-        }
-        window.dispatchEvent(new CustomEvent('cliora:memories-changed', { detail: { toolId: selectedMemoryTool.id } }));
-        if (!current()) return;
-        onSaved?.(t('records.reader.distillMemorySaved', { tool: selectedMemoryTool.name, id: cleanId }));
-        onClose();
-        return;
-      }
-
-      const cleanName = skillName.trim();
-      if (!validSkillSlug(cleanName)) {
-        setError(t('records.reader.distillSkillNameInvalid'));
-        return;
-      }
-      if (skillMatch && !skillOverwrite) {
-        setError(t('records.reader.distillSkillConflictNote', { name: cleanName }));
-        return;
-      }
-      const syncedBody = syncSkillFrontmatterName(body, cleanName);
-      await native.saveSkillDraft(cleanName, syncedBody, skillMatch && skillOverwrite ? skillMatch.digest : null);
-      if (!current()) return;
-      onSaved?.(t('records.reader.distillSkillSaved', { name: cleanName }));
-      onClose();
-    } catch (err) {
-      if (current()) setError(formatFailure(err, t('records.page.operationFailed'), ''));
-    } finally {
+    try { await run(current); }
+    catch (err) { if (current()) setError(formatFailure(err, t('records.page.operationFailed'), '')); }
+    finally {
       writing.current = false;
       if (current()) setSaving(false);
     }
   }
 
+  function preview() {
+    return act(async current => {
+      const conflict = request.kind === 'memory' ? await inspectMemory(memoryTarget!, cleanMemoryId) : null;
+      // The issues are a hint: without them the text itself is still there to review.
+      const manifest = request.kind === 'skill' ? await native.analyzeSkillDocument(cleanSkill, skillBody).catch(() => null) : null;
+      if (current()) setChecked({ conflict, again: false, manifest: isSkillManifest(manifest) ? manifest : null });
+    });
+  }
+
+  function write() {
+    if (!checked || skillMatch && !skillOverwrite && request.kind === 'skill') return;
+    return act(async current => {
+      if (request.kind === 'prompt') {
+        const cleanTitle = title.trim();
+        const document = await native.savePrompt({ targetId: null }, {
+          id: null, title: cleanTitle, body: body.trim(),
+          tags: tags.split(/[,，、]/).map((item) => item.trim()).filter(Boolean),
+          scope: { kind: 'global' }, expectedVersion: null,
+        });
+        notifyPromptsChanged();
+        if (current()) setSaved({ asset: { kind: 'prompt', id: document.id }, message: t('records.reader.distillPromptSaved', { title: cleanTitle }), path: null });
+      } else if (request.kind === 'memory') {
+        const target = memoryTarget!;
+        const result = await writeMemoryDraft(target, cleanMemoryId, body, checked.conflict, current);
+        if (!result) return;
+        if (result.conflict) {
+          if (current()) setChecked({ conflict: result.conflict, again: true, manifest: null });
+          return;
+        }
+        window.dispatchEvent(new CustomEvent('cliora:memories-changed', { detail: { toolId: target.toolId } }));
+        const path = result.saved?.path ?? null;
+        if (current()) setSaved({
+          asset: { kind: 'memory', toolId: target.toolId, scope: target.scope, projectPath: target.projectPath ?? null, id: result.saved?.id ?? cleanMemoryId, path },
+          message: t('records.reader.distillMemorySaved', { tool: selectedMemoryTool!.name, id: cleanMemoryId }), path,
+        });
+      } else {
+        const pkg = await native.saveSkillDraft(cleanSkill, skillBody, skillMatch ? skillMatch.digest : null).catch(error => {
+          // The package of that name may have changed: read the list again and ask for the overwrite anew.
+          if (current()) { setSkillOverwrite(false); setRetry(value => value + 1); }
+          throw error;
+        });
+        if (current()) setSaved({ asset: { kind: 'skill', id: pkg.id }, message: t('records.reader.distillSkillSaved', { name: cleanSkill }), path: null });
+      }
+    });
+  }
+
+  const conflict = checked?.conflict ?? null;
+  const step: FlowStep = saved ? 'result' : !checked ? 'source' : saving || conflict || request.kind === 'skill' && skillMatch ? 'confirm' : 'preview';
   const dialogTitle = request.kind === 'prompt' ? t('records.reader.distillPromptTitle')
     : request.kind === 'skill' ? t('records.reader.distillSkillTitle')
-      : memoryConflict ? t('records.reader.distillMemoryConflictTitle') : t('records.reader.distillMemoryTitle');
+      : conflict && !saved ? t('records.reader.distillMemoryConflictTitle') : t('records.reader.distillMemoryTitle');
   const hint = request.kind === 'prompt' ? t('records.reader.distillPromptHint')
     : request.kind === 'skill' ? t('records.reader.distillSkillHint')
-      : memoryConflict ? t('records.reader.distillMemoryConflictHint') : t('records.reader.distillMemoryHint');
+      : conflict && !saved ? t('records.reader.distillMemoryConflictHint') : t('records.reader.distillMemoryHint');
+  const place = request.kind === 'prompt' ? t('records.reader.distillPlacePrompt')
+    : request.kind === 'skill' ? t('records.reader.distillPlaceSkill', { name: cleanSkill })
+      : [selectedMemoryTool?.name, memoryScope === 'project' ? cleanProject : t('records.reader.distillMemoryScopeGlobal'), cleanMemoryId].filter(Boolean).join(' · ');
 
   return (
-    <GuideDialog
+    <FlowPanel
       open
-      wide
+      step={step}
       title={dialogTitle}
       hint={hint}
-      closeDisabled={saving}
+      busy={saving}
+      dirty={dirty}
+      fallbackFocus={fallbackFocus}
       onClose={() => { if (!writing.current) onClose(); }}
-      footer={
-        request.kind === 'memory' && memoryConflict ? (
-          <>
-            <Button disabled={saving} onClick={() => setMemoryConflict(null)}>{t('common.dialog.back')}</Button>
-            <span className="dialog-footer-gap" />
-            <Button
-              variant="primary"
-              loading={saving}
-              disabled={saving}
-              data-distill-confirm-overwrite=""
-              onClick={() => void handleSubmit(true)}
-            >
-              {t('records.reader.distillMemoryConflictConfirm')}
-            </Button>
-          </>
-        ) : (
-          <>
-            <span className="dialog-footer-gap" />
-            <Button disabled={saving} onClick={onClose}>{t('common.dialog.cancel')}</Button>
-            <Button
-              variant="primary"
-              loading={saving}
-              disabled={
-                saving
-                || !body.trim()
-                || (request.kind === 'prompt' && !title.trim())
-                || (request.kind === 'memory' && (!selectedMemoryTool || !validMemorySlug(memoryId.trim()) || (memoryScope === 'project' && !memoryProjectPath.trim())))
-                || (request.kind === 'skill' && (loadingSkills || !validSkillSlug(skillName.trim()) || (Boolean(skillMatch) && !skillOverwrite)))
-              }
-              data-distill-save=""
-              data-distill-confirm=""
-              onClick={() => void handleSubmit(false)}
-            >
-              {saving ? t('records.reader.distillSaving') : t('records.reader.distillSave')}
-            </Button>
-          </>
-        )
-      }
+      footer={close => saved ? <>
+        <Button onClick={onClose}>{t('records.reader.distillStay')}</Button>
+        <FlowGap />
+        {onOpenSaved && <Button variant="primary" data-flow-open="" onClick={() => { onClose(); onOpenSaved(saved.asset); }}>{t(`records.reader.distillOpen.${request.kind}`)}</Button>}
+      </> : checked ? <>
+        <Button disabled={saving} onClick={() => { setChecked(null); setError(''); }}>{t('records.reader.distillEditAgain')}</Button>
+        <FlowGap />
+        <Button
+          variant="primary"
+          loading={saving}
+          disabled={request.kind === 'skill' && !!skillMatch && !skillOverwrite}
+          data-distill-confirm=""
+          data-distill-confirm-overwrite={conflict ? '' : undefined}
+          onClick={() => void write()}
+        >
+          {saving ? t('records.reader.distillSaving') : t(conflict ? 'records.reader.distillMemoryConflictConfirm' : 'records.reader.distillSave')}
+        </Button>
+      </> : <>
+        <Button disabled={saving} onClick={close}>{t('common.dialog.cancel')}</Button>
+        <FlowGap />
+        <Button variant="primary" loading={saving} disabled={!complete} data-distill-preview="" onClick={() => void preview()}>{t('records.reader.distillPreview')}</Button>
+      </>}
     >
       <div className={styles.form} data-session-distill-dialog={request.kind} data-distill-dialog={request.kind}>
+        {saved ? <>
+          <StatusBanner tone="success">{saved.message}</StatusBanner>
+          {saved.path && <p className={styles.place}>{displayPath(saved.path)}</p>}
+        </> : <>
         {request.fromSelection && <span className={styles.note}>{t('records.reader.distillFromSelection')}</span>}
         {hiddenSecrets > 0 && <div className={styles.warning} role="status" data-distill-masked="">
           <Icon name="lock" size={14} />
@@ -371,8 +372,25 @@ export function SessionDistillDialog({
             <span>{t('records.reader.distillPlainSecretWarn', { count: plainSecrets.count })}</span>
           </div>
         )}
+        {checked && <>
+          <p className={styles.place}><strong>{t('records.reader.distillPlace')}</strong> {place}</p>
+          {conflict?.path && <p className={styles.place}>{displayPath(conflict.path)}</p>}
+          {request.kind === 'prompt' && tags.trim() && <p className={styles.place}><strong>{t('records.reader.distillTagsShort')}</strong> {maskPlainSecrets(tags).text}</p>}
+          {request.kind === 'skill' && skillMatch && <>
+            <p className={styles.conflictNote} role="status">{t('records.reader.distillSkillConflictNote', { name: skillMatch.name })}</p>
+            <label className={styles.checkboxRow}>
+              <input disabled={saving} type="checkbox" checked={skillOverwrite} onChange={(event) => setSkillOverwrite(event.currentTarget.checked)} />
+              <span>{t('records.reader.distillSkillOverwrite')}</span>
+            </label>
+          </>}
+          {checked.manifest && <SkillManifestView manifest={checked.manifest} directory={cleanSkill} />}
+          <WritePreview
+            title={request.kind === 'prompt' ? maskPlainSecrets(title.trim()).text : request.kind === 'skill' ? 'SKILL.md' : cleanMemoryId}
+            current={conflict?.currentContent ?? null} next={request.kind === 'skill' ? skillBody : request.kind === 'prompt' ? body.trim() : body} changedAgain={checked.again}
+            note={request.kind === 'prompt' ? t('records.reader.distillNewPrompt') : request.kind === 'skill' ? skillMatch ? t('records.reader.distillSkillReplaces', { count: skillMatch.fileCount }) : t('records.reader.distillNewSkill') : undefined} />
+        </>}
 
-        {request.kind === 'prompt' && (
+        {!checked && request.kind === 'prompt' && (
           <>
             <div className={styles.grid}>
               <label className={styles.field}>
@@ -403,7 +421,7 @@ export function SessionDistillDialog({
                 disabled={saving}
                 className={styles.textarea}
                 data-distill-body=""
-                rows={10}
+                rows={16}
                 value={body}
                 onChange={(event) => setBody(event.currentTarget.value)}
               />
@@ -411,20 +429,8 @@ export function SessionDistillDialog({
           </>
         )}
 
-        {request.kind === 'memory' && (
-          memoryConflict ? (
-            <div className={styles.conflictBox}>
-              <ConflictCompare
-                title={`${selectedMemoryTool?.name ?? targetToolId} · ${memoryId}`}
-                currentContent={memoryConflict.currentContent}
-                nextContent={body}
-                format="markdown"
-                actions={false}
-                onUseNext={() => undefined}
-                onKeepCurrent={() => undefined}
-              />
-            </div>
-          ) : !memoryTools.length ? (
+        {!checked && request.kind === 'memory' && (
+          !memoryTools.length ? (
             <p className={styles.alert} role="alert">{t('records.reader.distillMemoryNoTarget')}</p>
           ) : (
             <>
@@ -441,7 +447,6 @@ export function SessionDistillDialog({
                       const nextScope: 'global' | 'project' = adapter?.management?.memory?.scope.global ? 'global' : 'project';
                       setTargetToolId(next);
                       setMemoryScope(nextScope);
-                      setMemoryConflict(null);
                     }}
                   />
                 </div>
@@ -455,7 +460,7 @@ export function SessionDistillDialog({
                       ...(selectedMemoryTool?.management?.memory?.scope.global ? [{ value: 'global', label: t('records.reader.distillMemoryScopeGlobal') }] : []),
                       ...(selectedMemoryTool?.management?.memory?.scope.project ? [{ value: 'project', label: t('records.reader.distillMemoryScopeProject') }] : []),
                     ]}
-                    onChange={(next) => { setMemoryScope(next as 'global' | 'project'); setMemoryConflict(null); }}
+                    onChange={(next) => { setMemoryScope(next as 'global' | 'project'); }}
                   />
                 </div>
               </div>
@@ -467,7 +472,7 @@ export function SessionDistillDialog({
                       disabled={saving}
                       type="text"
                       value={memoryProjectPath}
-                      onChange={(event) => { setMemoryProjectPath(event.currentTarget.value); setMemoryConflict(null); }}
+                      onChange={(event) => { setMemoryProjectPath(event.currentTarget.value); }}
                     />
                     {nativeAvailable && (
                       <Button
@@ -477,7 +482,6 @@ export function SessionDistillDialog({
                           void pickFolder({ directory: true, multiple: false }).then((picked) => {
                             if (liveRequest.current === request && !writing.current && typeof picked === 'string' && picked) {
                               setMemoryProjectPath(picked);
-                              setMemoryConflict(null);
                             }
                           }).catch(failure => {
                             if (liveRequest.current === request) setError(formatFailure(failure, t('common.memory.pickFailed'), ''));
@@ -497,7 +501,7 @@ export function SessionDistillDialog({
                   type="text"
                   data-distill-memory-id=""
                   value={memoryId}
-                  onChange={(event) => { setMemoryId(event.currentTarget.value); setMemoryConflict(null); }}
+                  onChange={(event) => { setMemoryId(event.currentTarget.value); }}
                 />
               </label>
               <label className={styles.field}>
@@ -506,7 +510,7 @@ export function SessionDistillDialog({
                   disabled={saving}
                   className={styles.textarea}
                   data-distill-body=""
-                  rows={10}
+                  rows={16}
                   value={body}
                   onChange={(event) => setBody(event.currentTarget.value)}
                 />
@@ -515,7 +519,7 @@ export function SessionDistillDialog({
           )
         )}
 
-        {request.kind === 'skill' && (
+        {!checked && request.kind === 'skill' && (
           <>
             <div className={styles.grid}>
               <label className={styles.field}>
@@ -534,17 +538,6 @@ export function SessionDistillDialog({
                 />
               </label>
               {skillMatch && <p className={styles.conflictNote} role="status">{t('records.reader.distillSkillConflictNote', { name: skillMatch.name })}</p>}
-              {skillMatch && (
-                <label className={styles.checkboxRow}>
-                  <input
-                    disabled={saving}
-                    type="checkbox"
-                    checked={skillOverwrite}
-                    onChange={(event) => setSkillOverwrite(event.currentTarget.checked)}
-                  />
-                  <span>{t('records.reader.distillSkillOverwrite')}</span>
-                </label>
-              )}
             </div>
             <label className={styles.field}>
               <span>{t('records.reader.distillSkillBodyLabel')}</span>
@@ -552,7 +545,7 @@ export function SessionDistillDialog({
                 disabled={saving}
                 className={styles.textarea}
                 data-distill-body=""
-                rows={10}
+                rows={16}
                 value={body}
                 onChange={(event) => setBody(event.currentTarget.value)}
               />
@@ -564,7 +557,8 @@ export function SessionDistillDialog({
         {error && ((loadingSkills && request.kind === 'skill') || (needsCatalog && !catalog.length)) && (
           <Button size="sm" onClick={() => { setError(''); setRetry(n => n + 1); }}>{t('common.editor.retry')}</Button>
         )}
+        </>}
       </div>
-    </GuideDialog>
+    </FlowPanel>
   );
 }

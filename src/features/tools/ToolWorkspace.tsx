@@ -60,6 +60,7 @@ import { MatchedText, matchesWords, searchWords } from '../../components/Matched
 import { ConflictCompare } from '../../components/configuration/ConflictCompare';
 import { displayPath, shortPath } from '../../lib/paths';
 import { Badge, Button, FilterChip, IconButton, InlineMeta, StatePanel, StatusBadge, tabPanelProps, Tabs } from '../../components/ui';
+import type { SavedMemory } from '../../lib/savedAsset';
 import i18n from '../../i18n';
 import styles from './ToolWorkspace.module.css';
 
@@ -83,6 +84,8 @@ export type WorkspaceOpenIntent = {
   compareProfileId?: string;
   comparison?: ApplyComparison;
   preserveFeedback?: boolean;
+  /** Select this entry on the memory tab. */
+  memory?: SavedMemory;
 };
 
 const resourceViews: ResourceView[] = ['config', 'accounts', 'mcp', 'skills', 'agents', 'plugins', 'memory'];
@@ -160,6 +163,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const [resourceEpoch, setResourceEpoch] = useState(0);
   // A jump between tabs (a plugin's bundled agent or skill, an agent's owning plugin) opens the
   // target tab on that item once; `token` keeps a later revisit from re-applying it.
+  const [memoryFocus, setMemoryFocus] = useState<{ memory: SavedMemory; token: number } | null>(null);
   const [resourceFocus, setResourceFocus] = useState<{ resource: ResourceView; key: string; token: number } | null>(null);
   const focusToken = useRef(0);
   const page = useRef<HTMLElement>(null);
@@ -674,6 +678,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       setScope(nextScope); setProjectPath(nextPath);
       if (initialTool) setTool(initialTool);
       setProfileFocus(openIntent?.focusProfileId ? { context: targetContext, id: openIntent.focusProfileId } : null);
+      setMemoryFocus(openIntent?.memory ? { memory: openIntent.memory, token: openSequence } : null);
       if (openIntent?.openInstall) {
         if (nextTool === toolId && workspace?.probe.tool === nextTool && nextResource === 'config') {
           setInstallOpenRequest({ tool: nextTool, token: ++installOpenToken.current });
@@ -1357,7 +1362,8 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     {resource === 'plugins' && supported.plugins && <PluginsWorkspace key={`${context}:${resourceEpoch}:${resourceContext?.effectiveContextId}`} toolId={toolId} scope={scope} projectPath={projectPath} contextId={resourceContext?.effectiveContextId ?? null} remoteTargetId={isRemote ? remoteTargetId : null} focusPlugin={resourceFocus?.resource === 'plugins' ? { id: resourceFocus.key, token: resourceFocus.token } : null} onOpenItem={(tab, path) => void openResourceItem(tab, path)} openTabs={pluginTabs} />}
     </>}</div>}
     {resource === 'memory' && <div {...tabPanelProps('tools', 'memory')}>{supported.memory && (management?.memory
-      ? <MemoryWorkspace key={toolId} toolId={toolId} toolName={descriptor.name} memory={management.memory} active={active} remoteTargetId={isRemote ? remoteTargetId : null} suggestedProjectPath={scope === 'project' && projectPath ? projectPath : readStoredContexts()[toolId]?.projectPath ?? null} projects={memoryProjects} onDirtyChange={memoryDirty} />
+      ? <MemoryWorkspace key={toolId} toolId={toolId} toolName={descriptor.name} memory={management.memory} active={active} remoteTargetId={isRemote ? remoteTargetId : null} suggestedProjectPath={scope === 'project' && projectPath ? projectPath : readStoredContexts()[toolId]?.projectPath ?? null} projects={memoryProjects} onDirtyChange={memoryDirty}
+        focus={memoryFocus?.memory.toolId === toolId ? memoryFocus : null} onOpenMemory={onPickTool && (memory => onPickTool(memory.toolId, { resource: 'memory', memory }))} />
       : management?.memoryReason && <StatePanel state="offline" title={t('tools.workspace.memoryUnavailable')} detail={management.memoryReason} />)}</div>}
     </Suspense>
     <MaintenanceDialog state={maintenance} away={!active} busy={busy || installing} canRetry={maintenance?.tool === toolId && maintenance.host === remoteTargetId} onCancel={cancelMaintenance} onRetry={retryMaintenance} onClose={() => setMaintenance(null)} onCollapse={() => setMaintenance(previous => previous ? { ...previous, expanded: false } : previous)} onOpenLog={openMaintenanceLog} />

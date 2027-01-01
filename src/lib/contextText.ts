@@ -13,11 +13,11 @@ const TOKEN = /\b(?:sk-(?:proj-|ant-)?[\w-]{16,}|gh[pousr]_[a-z0-9]{20,}|github_
 
 /** Mask for display or context transfer. A template parameter should stay
  * editable in a library preview. A stored secret reference always stays opaque. */
-export function maskDetectedSecrets(text: string, preview = false) {
+export function maskDetectedSecrets(text: string, preview = false, onMask?: (match: string) => void) {
   let count = 0;
   const masked = preview ? '••••••' : '[REDACTED]';
   const mask = (match: string, replacement: string) => {
-    if (match !== replacement) count++;
+    if (match !== replacement) { count++; onMask?.(match); }
     return replacement;
   };
   const assignment = (all: string, prefix: string | undefined) => {

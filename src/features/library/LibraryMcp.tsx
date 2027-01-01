@@ -23,6 +23,7 @@ import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
 import type { McpDefinition, McpDraft, McpDraftTargetRequest, McpPlacement, McpProbeResult, McpTargetRequest, McpTargetResult, NativeMcpEntry } from '../../types/resources';
 import { McpProbeResultPanel } from '../tools/McpProbeResultPanel';
+import { failedProbe, McpProbePanel, type McpProbeItem } from '../tools/McpProbePanel';
 import { McpDistribution, type McpConfirmation, type McpDistributeHandle } from './McpDistribution';
 import { Button, IconButton, InlineMeta, StatePanel } from '../../components/ui';
 import { LibraryDetail, LibrarySplit, useLibraryCurrent } from './LibrarySplit';
@@ -86,6 +87,8 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   const [writeConflict, setWriteConflict] = useState<{ definitionId: string; name: string; target: McpTargetRequest; result: McpTargetResult } | null>(null);
   const [probeResults, setProbeResults] = useState(() => new Map<string, { version: number; result: McpProbeResult }>());
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [batchProbeOpen, setBatchProbeOpen] = useState(false);
+  const batchProbeButton = useRef<HTMLButtonElement>(null);
 
   async function readRemoteMcpStore(targetToolId: string) {
     if (remoteStoresRef.current?.context === mcpContext && remoteStoresRef.current.stores[targetToolId]) {
@@ -551,21 +554,16 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   async function probeDefinition(item: McpDefinition) {
     if (remoteTargetId || probingId) return;
     setProbingId(item.id);
-    let result: McpProbeResult;
-    try {
-      result = await native.probeMcpServer({ kind: 'definition', definitionId: item.id });
-    } catch (err) {
-      result = {
-        ok: false, transport: item.transport, latencyMs: 0, tools: [],
-        estimatedContextTokens: 0, estimatedContextIsApproximate: true,
-        errorCategory: 'probe_error', error: failure(err), stderrExcerpt: null,
-        checkedAt: Math.floor(Date.now() / 1000),
-      };
-    } finally {
-      setProbingId(current => (current === item.id ? null : current));
-    }
+    const result = await native.probeMcpServer({ kind: 'definition', definitionId: item.id })
+      .catch(error => failedProbe(item.transport, error, i18n.t('tools.workspace.operationFailed')));
+    setProbingId(current => (current === item.id ? null : current));
     setProbeResults(current => new Map(current).set(item.id, { result, version: item.version }));
   }
+
+  const probeItems = useMemo<McpProbeItem[]>(() => library.map(item => {
+    const places = (placementsByDefinition.get(item.id) ?? []).filter(place => place.enabled);
+    return { key: item.id, name: item.name, transport: item.transport, enabled: places.length > 0, global: places.some(place => place.scope === 'global'), summary: mcpSummary(item), revision: String(item.version) };
+  }), [library, placementsByDefinition]);
 
   const menuOf = (item: McpDefinition, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>
     {!remoteTargetId && <button type="button" role="menuitem" disabled={busy || !!probingId} onClick={() => { pickCurrent(item.id); void probeDefinition(item); }}><Icon name="plug" size={14} /><span>{t('tools.mcpProbe.action')}</span></button>}
@@ -652,6 +650,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
         })}
         tools={<div className={styles.toolbar}>
           <SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchMcpPlaceholder')} />
+          {library.length > 0 && <IconButton ref={batchProbeButton} variant="ghost" disabled={busy} aria-label={t('tools.mcpProbe.batchOpen')} title={t('tools.mcpProbe.batchOpen')} icon={<Icon name="plug" size={16} />} onClick={() => setBatchProbeOpen(true)} />}
           <IconButton variant="ghost" loading={loading && loaded} disabled={loading || busy} aria-label={t('library.resources.refresh')} title={t('library.resources.refresh')} icon={<Icon name="refresh" size={16} />} onClick={() => void reload()} />
           {loading && loaded && <span className="sr-only" role="status">{t('library.resources.refreshing')}</span>}
         </div>}
@@ -659,6 +658,11 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
         {currentItem && detailOf(currentItem)}
       </LibrarySplit>
     </section>
+    <McpProbePanel key={mcpContext} open={batchProbeOpen} items={probeItems}
+      unsupported={remoteTargetId ? t('tools.mcpProbe.remoteUnsupported') : undefined}
+      probe={item => native.probeMcpServer({ kind: 'definition', definitionId: item.key })}
+      onResult={(item, result) => setProbeResults(current => new Map(current).set(item.key, { result, version: Number(item.revision) }))}
+      onClose={() => setBatchProbeOpen(false)} fallbackFocus={batchProbeButton} />
     <GuideDialog wide open={!!writeConflict} title={t('library.resources.replaceMcpTitle')} hint={writeConflict ? t('library.resources.confirmReplace', { name: writeConflict.name, tool: tools.find(tool => tool.id === writeConflict.result.toolId)?.name ?? writeConflict.result.toolId }) : undefined} onClose={() => setWriteConflict(null)}>
       {writeConflict && <>
         <McpConflictCompare

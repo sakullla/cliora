@@ -464,12 +464,17 @@ test('knowledge drafts preserve references, redact credentials and retain the co
   expect(await body.inputValue()).toContain(reference);
   expect(await body.inputValue()).not.toContain('hidden-canary');
   await skill.locator('[data-distill-skill-name]').fill('rollout-check');
+  await page.locator('[data-distill-preview]').click();
+  await expect(skill.locator('[data-write-preview]')).toContainText('name: rollout-check');
   await page.locator('[data-distill-confirm]').click();
+  await page.getByRole('button', { name: '留在这里' }).click();
   await expect(skill).toHaveCount(0);
   await first.locator('[data-distill-action="prompt"]').click();
   const prompt = page.locator('[data-distill-dialog="prompt"]');
   await expect(prompt.locator('[data-distill-tags]')).toHaveValue('Codex');
+  await page.locator('[data-distill-preview]').click();
   await page.locator('[data-distill-confirm]').click();
+  await page.getByRole('button', { name: '留在这里' }).click();
   await expect(prompt).toHaveCount(0);
   const drafts = await page.evaluate(() => (window as any).__savedDrafts);
   expect(drafts).toHaveLength(2);

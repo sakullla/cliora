@@ -10,6 +10,8 @@ type SidePanelProps = {
   title: string;
   hint?: string;
   wide?: boolean;
+  /** Closes the panel without unmounting it, while the page it belongs to is hidden. */
+  suspended?: boolean;
   /** Close protection: while true neither the buttons nor Escape leave the panel, for a write under way. */
   closeDisabled?: boolean;
   /** Focus goes here when the opener was removed or disabled while the panel was open. */
@@ -29,11 +31,11 @@ type SidePanelProps = {
  * A modal panel at the right edge for a flow beside the page it came from. Up to 760px of window
  * width it takes the whole window.
  */
-export function SidePanel({ open, title, hint, wide, closeDisabled = false, fallbackFocus, restoreFocus, onClose, onBack, onEscape, children, footer }: SidePanelProps) {
+export function SidePanel({ open, title, hint, wide, suspended, closeDisabled = false, fallbackFocus, restoreFocus, onClose, onBack, onEscape, children, footer }: SidePanelProps) {
   const { t } = useTranslation();
   const titleId = useId();
   const hintId = useId();
-  const surface = useModalSurface({ open, closeDisabled, fallbackFocus, restoreFocus, onClose, onEscape });
+  const surface = useModalSurface({ open, suspended, closeDisabled, fallbackFocus, restoreFocus, onClose, onEscape });
 
   if (!open) return null;
   return <dialog {...surface} className={styles.panel} data-side-panel="" data-wide={wide || undefined} aria-labelledby={titleId} aria-describedby={hint ? hintId : undefined}>

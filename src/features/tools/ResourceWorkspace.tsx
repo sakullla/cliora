@@ -5,9 +5,10 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Keyb
 import { MatchedText, matchesWords, searchWords } from '../../components/MatchedText';
 import { useTranslation } from 'react-i18next';
 import type { Scope } from '../../types/native';
-import type { NativeSkillEntry, SkillFileChange, SkillFileListing, SkillImportPreview, SkillInstallation, SkillManifest, SkillPackage, SkillRecoveryIssue, SkillTargetPreview, SkillTargetResult, SkillUpdateCheck } from '../../types/resources';
+import type { NativeSkillEntry, SkillFileChange, SkillFileListing, SkillImportPreview, SkillInstallation, SkillManifest, SkillPackage, SkillRecoveryIssue, SkillTargetPreview, SkillTargetResult } from '../../types/resources';
 import { SkillManifestView, isSkillManifest, skillBody } from './SkillManifestView';
-import { hasSkillUpstream, SkillRemoteDialog, SkillUpdateConfirmDialog } from './SkillRemoteDialog';
+import { hasSkillUpstream, SkillRemoteDialog } from './SkillRemoteDialog';
+import { SkillUpdatePanel, type SkillUpdateRequest } from './SkillUpdatePanel';
 import { fileFormat } from '../../lib/markdownLinks';
 import { SKILL_FILE, SkillFileTrail, SkillFileView, SkillFilesPanel, useSkillReferences, type SkillFileState } from './SkillReader';
 import { displayPath } from '../../lib/paths';
@@ -146,7 +147,9 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   const [result, setResult] = useState<SkillTargetResult | null>(null);
   const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
   const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null);
-  const [pendingUpdate, setPendingUpdate] = useState<SkillUpdateCheck | null>(null);
+  const [updateRequest, setUpdateRequest] = useState<SkillUpdateRequest | null>(null);
+  const remoteImportButton = useRef<HTMLButtonElement>(null);
+  const updateButton = useRef<HTMLButtonElement>(null);
   const [updateNotice, setUpdateNotice] = useState('');
   useEffect(() => {
     if (!result || result.status === 'failed') return;
@@ -879,7 +882,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     try {
       const check = await native.checkSkillUpdates(pkg.id);
       if (check.status === 'update_available' && check.preview) {
-        setPendingUpdate(check);
+        setUpdateRequest({ packages: [], known: check });
       } else if (check.status === 'up_to_date') {
         setUpdateNotice(t('tools.skillRemote.upToDate'));
       } else if (check.status === 'unsupported_source') {
@@ -907,6 +910,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       tools={<>
         {!remoteTargetId && selected && hasSkillUpstream(selected) && (
           <Button
+            ref={updateButton}
             size="sm"
             variant="ghost"
             loading={checkingUpdateId === selected.id}
@@ -963,7 +967,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     count={needsProject || !entries.length ? undefined : t('tools.skills.count', { filtered: visible.length, total: entries.length })}
     actions={needsProject ? undefined : <>
       {!remoteTargetId && (
-        <Button size="sm" variant="ghost" disabled={busy} icon={<Icon name="globe" size={14} />} onClick={() => setRemoteDialogOpen(true)}>
+        <Button ref={remoteImportButton} size="sm" variant="ghost" disabled={busy} icon={<Icon name="globe" size={14} />} onClick={() => setRemoteDialogOpen(true)}>
           {t('tools.skillRemote.openButton')}
         </Button>
       )}
@@ -1009,24 +1013,22 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       <SkillRemoteDialog
         open={remoteDialogOpen}
         onClose={() => setRemoteDialogOpen(false)}
-        onImported={(imported) => {
-          setUpdateNotice(
-            imported.length === 1
-              ? t('tools.skillRemote.importedOne', { name: imported[0].name })
-              : t('tools.skillRemote.importedBatch', { ok: imported.length, failed: '' }),
-          );
+        onImported={() => {
           void native.listSkillPackages().then(setPackages).catch(() => {});
           void loadNativeSkills().catch(() => {});
         }}
+        onOpen={(pkg) => onOpenLibrary?.(pkg.id)}
+        fallbackFocus={remoteImportButton}
       />
-      <SkillUpdateConfirmDialog
-        update={pendingUpdate}
-        onClose={() => setPendingUpdate(null)}
-        onUpdated={(pkg) => {
-          setUpdateNotice(t('tools.skillRemote.updatedNotice', { name: pkg.name }));
+      <SkillUpdatePanel
+        request={updateRequest}
+        onClose={() => setUpdateRequest(null)}
+        onUpdated={() => {
           void native.listSkillPackages().then(setPackages).catch(() => {});
           void loadNativeSkills().catch(() => {});
         }}
+        onOpen={(pkg) => onOpenLibrary?.(pkg.id)}
+        fallbackFocus={updateButton}
       />
     </>
   )}

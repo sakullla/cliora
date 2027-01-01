@@ -199,6 +199,7 @@ export default {
     searchAgent: 'Search agents',
   },
   resources: {
+    skillGone: 'This Skill was not found. It may have been removed from the library or deleted. Refresh the list to check.',
     sourceManaged: 'Managed package',
     sourceRemote: 'Remote host',
     sourceRemoteReadOnly: 'Remote host · read-only',
@@ -831,5 +832,13 @@ export default {
     copiedNotice: 'Copied “{{title}}” to {{tool}}.',
     copyFailed: 'Could not copy memory to target CLI',
     loadingTargets: 'Loading target CLI memory stores…',
+    copyPreview: 'Preview the copy',
+    copyDoneTitle: 'Memory copied',
+    copyOpen: 'Open the new memory',
+    copySource: 'Source',
+    copyPath: 'Target file',
+    copyDirectory: 'Target folder',
+    copyPathNew: '{{target}} has no memory folder yet. The adapter of the target CLI creates it on write, and the full path is shown afterwards',
+    openMissing: 'Memory “{{id}}” was not found. It may have been moved or deleted. Refresh the list to check.',
   },
 };

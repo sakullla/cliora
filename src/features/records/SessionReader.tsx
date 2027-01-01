@@ -9,6 +9,7 @@ import { Button, FilterChip, FoldButton, IconButton } from '../../components/ui'
 import { writeClipboard } from '../../lib/clipboard';
 import { nativeAvailable } from '../../lib/native';
 import { contextExcerpt, redactContextText, safeTruncatePreservingSecrets } from '../../lib/contextText';
+import type { SavedAsset } from '../../lib/savedAsset';
 import { SessionDistillDialog, type SessionDistillKind as DistillKind, type SessionDistillRequest } from '../sessions/SessionDistillDialog';
 import MessageMarkdown from './MessageMarkdown';
 import { ChildCluster } from './SessionAssociation';
@@ -190,7 +191,7 @@ export type ReaderTools = {
   reading: ReactNode;
 };
 
-export function SessionReader({ detail, toolName, children = noChildren, onOpenChild, visit, context, onContextChange, head, intro, notice, jumpRef, onActiveQuestion, outline, moreRef, distillEnabled = true, tools: adapterTools, onDistillSuccess }: {
+export function SessionReader({ detail, toolName, children = noChildren, onOpenChild, visit, context, onContextChange, head, intro, notice, jumpRef, onActiveQuestion, outline, moreRef, distillEnabled = true, tools: adapterTools, onOpenSaved }: {
   detail: HistoryDetail;
   toolName: string;
   children?: readonly ChildSession[];
@@ -218,8 +219,8 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
   distillEnabled?: boolean;
   /** Known CLI adapters for Memory distillation targets; loaded lazily if omitted. */
   tools?: AdapterDescriptor[];
-  /** Callback invoked with a user-facing notice after saving a distilled asset. */
-  onDistillSuccess?: (message: string) => void;
+  /** Opens a prompt, memory or Skill that was just saved from this session. */
+  onOpenSaved?: (asset: SavedAsset) => void;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState(context?.query ?? visit?.query ?? '');
@@ -784,7 +785,8 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
     {canDistill && distill && <SessionDistillDialog
       request={distill}
       tools={adapterTools}
-      onSaved={onDistillSuccess}
+      onOpenSaved={onOpenSaved}
+      fallbackFocus={() => root.current?.querySelector<HTMLElement>('[data-reader-more] > summary') ?? null}
       onClose={() => setDistill(null)}
     />}
   </div>;

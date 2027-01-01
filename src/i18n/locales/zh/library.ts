@@ -199,6 +199,7 @@ export default {
     searchAgent: '搜索 Agent',
   },
   resources: {
+    skillGone: '没有找到这个 Skill。它可能已被移出资料库或删除，请刷新后查看。',
     sourceManaged: '托管包',
     sourceRemote: '远程主机',
     sourceRemoteReadOnly: '远程主机 · 只读',
@@ -831,5 +832,13 @@ export default {
     copiedNotice: '已将「{{title}}」复制到 {{tool}}。',
     copyFailed: '复制到目标 CLI 失败',
     loadingTargets: '正在读取目标 CLI 存储位置…',
+    copyPreview: '预览写入内容',
+    copyDoneTitle: '记忆已复制',
+    copyOpen: '打开新记忆',
+    copySource: '来源',
+    copyPath: '目标文件',
+    copyDirectory: '目标目录',
+    copyPathNew: '{{target}} 中尚无记忆目录，由目标 CLI 的适配器在写入时创建，完成后显示完整路径',
+    openMissing: '没有找到记忆“{{id}}”。它可能已被移动或删除，请刷新后查看。',
   },
 };

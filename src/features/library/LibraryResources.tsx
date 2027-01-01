@@ -25,7 +25,8 @@ import type { NativeSkillEntry, SkillImportPreview, SkillInstallation, SkillPack
 import type { LibrarySkillSpotlight } from './LibraryPage';
 import { SkillDistribution } from './SkillDistribution';
 import { SkillManifestView, isSkillManifest } from '../tools/SkillManifestView';
-import { hasSkillUpstream, SkillRemoteDialog, SkillUpdateConfirmDialog } from '../tools/SkillRemoteDialog';
+import { hasSkillUpstream, SkillRemoteDialog } from '../tools/SkillRemoteDialog';
+import { SkillUpdatePanel, type SkillUpdateRequest } from '../tools/SkillUpdatePanel';
 import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
 
@@ -103,10 +104,14 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   const [search, setSearch] = useState('');
   const [outcomes, setOutcomes] = useState<OutcomeReport | null>(null);
   const [remoteImportOpen, setRemoteImportOpen] = useState(false);
-  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [checkingSingleId, setCheckingSingleId] = useState<string | null>(null);
   const [updateChecks, setUpdateChecks] = useState<Record<string, SkillUpdateCheck>>({});
-  const [activeUpdate, setActiveUpdate] = useState<SkillUpdateCheck | null>(null);
+  const [updateRequest, setUpdateRequest] = useState<SkillUpdateRequest | null>(null);
+  const remoteImportButton = useRef<HTMLButtonElement>(null);
+  const updatesButton = useRef<HTMLButtonElement>(null);
+  /** The package to show once the list has it, from another page or a finished flow. */
+  const [reveal, setReveal] = useState<string | null>(null);
+  const revealTried = useRef(false);
 
   const reloadSequence = useRef(0);
   const skillContext = JSON.stringify([remoteTargetId, remoteReads.identity, remoteToolIds]);
@@ -201,14 +206,29 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   const handledSpotlight = useRef<number | null>(null);
   useEffect(() => {
     if (!active || !spotlight || handledSpotlight.current === spotlight.token) return;
-    if (!spotlight.id) { handledSpotlight.current = spotlight.token; return; }
-    if (search) { setSearch(''); return; }
-    const item = packages.find(entry => entry.id === spotlight.id && entry.inLibrary !== false);
-    if (!item) return;
     handledSpotlight.current = spotlight.token;
-    pickCurrent(item.id);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-skill-id="' + CSS.escape(item.id) + '"]')?.scrollIntoView({ block: 'center' }));
-  }, [active, spotlight?.id, spotlight?.token, packages, search]);
+    if (spotlight.id) revealSkill(spotlight.id);
+  }, [active, spotlight?.id, spotlight?.token]);
+  useEffect(() => {
+    if (!active || !reveal || loading) return;
+    if (search) { setSearch(''); return; }
+    const item = packages.find(entry => entry.id === reveal && entry.inLibrary !== false);
+    if (item) {
+      setReveal(null);
+      pickCurrent(item.id);
+      requestAnimationFrame(() => {
+        const row = document.querySelector<HTMLElement>('[data-skill-id="' + CSS.escape(item.id) + '"]');
+        row?.scrollIntoView({ block: 'center' });
+        row?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+      });
+      return;
+    }
+    // The list on screen may be older than what was just stored: read it once more before saying it is gone.
+    if (!revealTried.current) { revealTried.current = true; void loadSkills(true).catch(toastLoadFailure); return; }
+    setReveal(null);
+    if (loaded) setError(t('library.resources.skillGone'));
+  }, [active, reveal, packages, search, loading, loaded]);
+  function revealSkill(id: string) { revealTried.current = false; setReveal(id); }
 
   async function reloadSkills() {
     remoteReads.rebaseWriteAction();
@@ -472,14 +492,14 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     return { pressed: true, state: 'unavailable', status: installStateLabel(place.state) };
   }} />;
   async function checkSingleUpdate(item: SkillPackage) {
-    if (remoteTargetId || checkingSingleId || checkingUpdates) return;
+    if (remoteTargetId || checkingSingleId) return;
     setCheckingSingleId(item.id);
     setError('');
     try {
       const check = await native.checkSkillUpdates(item.id);
       setUpdateChecks((current) => ({ ...current, [item.id]: check }));
       if (check.status === 'update_available' && check.preview) {
-        setActiveUpdate(check);
+        setUpdateRequest({ packages: [], known: check });
       } else if (check.status === 'up_to_date') {
         setNotice(t('tools.skillRemote.upToDate'));
       } else if (check.status === 'unsupported_source') {
@@ -494,40 +514,9 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     }
   }
 
-  async function checkAllUpdates() {
-    if (remoteTargetId || checkingUpdates || checkingSingleId) return;
-    setCheckingUpdates(true);
-    setError('');
-    try {
-      const checks = await native.checkAllSkillUpdates();
-      const map: Record<string, SkillUpdateCheck> = {};
-      for (const check of checks) map[check.packageId] = check;
-      setUpdateChecks(map);
-      const available = checks.filter(check => check.status === 'update_available');
-      const failed = checks.filter(check => check.status === 'error' || check.status === 'unsupported_source');
-      if (failed.length) {
-        setError(t('tools.skillRemote.checkFailures', {
-          count: failed.length, name: failed[0].name, detail: failed[0].error || t('tools.workspace.operationFailed'),
-        }));
-      } else if (available.length) {
-        setNotice(t('tools.skillRemote.updatesFound', { count: available.length }));
-      } else if (checks.length > 0) {
-        setNotice(t('tools.skillRemote.allUpToDate'));
-      } else {
-        setNotice(t('tools.skillRemote.unsupportedSource'));
-      }
-      const first = available.find(check => check.preview);
-      if (first && !failed.length) setActiveUpdate(first);
-    } catch (err) {
-      setError(t('tools.skillRemote.updateCheckError', { detail: failure(err) }));
-    } finally {
-      setCheckingUpdates(false);
-    }
-  }
-
   const editButton = (item: SkillPackage, variant: 'ghost' | 'secondary') => <Button variant={variant} size="sm" disabled={editLocked} title={editReason} icon={variant === 'secondary' ? <Icon name="pencil" size={14} /> : undefined} onClick={() => openSkill(item)}>{t('tools.workspace.edit')}</Button>;
   const menuOf = (item: SkillPackage, inList = false) => <RowMenu label={t('library.resources.rowMenu', { name: item.name })}>
-    {!remoteTargetId && hasSkillUpstream(item) && <button type="button" role="menuitem" disabled={busy || !!checkingSingleId || checkingUpdates} onClick={() => void checkSingleUpdate(item)}><Icon name="refresh" size={14} /><span>{t('tools.skillRemote.checkUpdate')}</span></button>}
+    {!remoteTargetId && hasSkillUpstream(item) && <button type="button" role="menuitem" disabled={busy || !!checkingSingleId} onClick={() => void checkSingleUpdate(item)}><Icon name="refresh" size={14} /><span>{t('tools.skillRemote.checkUpdate')}</span></button>}
     {inList && <button type="button" role="menuitem" disabled={editLocked} title={editReason} onClick={() => openSkill(item)}><Icon name="pencil" size={14} /><span>{t('tools.workspace.edit')}</span></button>}
     <button type="button" role="menuitem" data-danger="true" disabled={busy || !packageWritable(item)} onClick={() => void removePackage(item)}><Icon name="trash" size={14} /><span>{t('tools.agents.delete')}</span></button>
   </RowMenu>;
@@ -558,12 +547,12 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
         <SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchSkillPlaceholder')} />
         {!remoteTargetId && (
           <>
-            <Button size="sm" variant="ghost" disabled={busy} icon={<Icon name="globe" size={14} />} onClick={() => setRemoteImportOpen(true)}>
+            <Button size="sm" variant="ghost" ref={remoteImportButton} disabled={busy} icon={<Icon name="globe" size={14} />} onClick={() => setRemoteImportOpen(true)}>
               {t('tools.skillRemote.openButton')}
             </Button>
             {packages.some(hasSkillUpstream) && (
-              <Button size="sm" variant="ghost" loading={checkingUpdates} disabled={busy || checkingUpdates || !!checkingSingleId} icon={<Icon name="refresh" size={14} />} onClick={() => void checkAllUpdates()}>
-                {checkingUpdates ? t('tools.skillRemote.checkingUpdate') : t('tools.skillRemote.checkAllUpdates')}
+              <Button ref={updatesButton} size="sm" variant="ghost" disabled={busy || !!checkingSingleId} icon={<Icon name="refresh" size={14} />} onClick={() => setUpdateRequest({ packages: packages.filter(hasSkillUpstream) })}>
+                {t('tools.skillRemote.checkAllUpdates')}
               </Button>
             )}
           </>
@@ -581,11 +570,11 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
               size="sm"
               variant="ghost"
               loading={checkingSingleId === current.id}
-              disabled={busy || !!checkingSingleId || checkingUpdates}
+              disabled={busy || !!checkingSingleId}
               icon={<Icon name="refresh" size={14} />}
               onClick={() => {
                 const known = updateChecks[current.id];
-                if (known?.status === 'update_available' && known.currentDigest === current.digest && known.preview) setActiveUpdate(known);
+                if (known?.status === 'update_available' && known.currentDigest === current.digest && known.preview) setUpdateRequest({ packages: [], known });
                 else void checkSingleUpdate(current);
               }}
             >
@@ -651,28 +640,24 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
         <SkillRemoteDialog
           open={remoteImportOpen}
           onClose={() => setRemoteImportOpen(false)}
-          onImported={(imported) => {
-            setNotice(
-              imported.length === 1
-                ? t('tools.skillRemote.importedOne', { name: imported[0].name })
-                : t('tools.skillRemote.importedBatch', { ok: imported.length, failed: '' }),
-            );
-            void reloadSkills();
-            if (imported[0]) pickCurrent(imported[0].id);
-          }}
+          onImported={() => { void reloadSkills().catch(toastLoadFailure); }}
+          onOpen={(pkg) => revealSkill(pkg.id)}
+          fallbackFocus={remoteImportButton}
         />
-        <SkillUpdateConfirmDialog
-          update={activeUpdate}
-          onClose={() => setActiveUpdate(null)}
+        <SkillUpdatePanel
+          request={updateRequest}
+          onClose={() => setUpdateRequest(null)}
+          onChecked={(check) => setUpdateChecks((current) => ({ ...current, [check.packageId]: check }))}
           onUpdated={(pkg) => {
             setUpdateChecks((current) => {
               const next = { ...current };
               delete next[pkg.id];
               return next;
             });
-            setNotice(t('tools.skillRemote.updatedNotice', { name: pkg.name }));
-            void reloadSkills();
+            void reloadSkills().catch(toastLoadFailure);
           }}
+          onOpen={(pkg) => revealSkill(pkg.id)}
+          fallbackFocus={updatesButton}
         />
       </>
     )}

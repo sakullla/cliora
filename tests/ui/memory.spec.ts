@@ -454,7 +454,8 @@ test('cross-CLI search reuses the current store and copying rechecks the exact d
   const writes = () => page.evaluate(() => (window as any).copyWrites);
   await page.locator('[data-memory-copy-cli]').click();
   const copy = page.locator('[data-memory-copy-dialog]');
-  const submit = copy.getByRole('button', { name: '复制写入' });
+  const panel = page.getByRole('dialog');
+  const submit = panel.getByRole('button', { name: '预览写入内容' });
   await expect(copy).toContainText('Gamma');
   await submit.click();
   await expect(copy.getByRole('alert')).toContainText('目标文件无法读取');
@@ -462,10 +463,14 @@ test('cross-CLI search reuses the current store and copying rechecks the exact d
   await submit.click();
   await expect(copy).toContainText('first target');
   expect(await writes()).toEqual([]);
-  await copy.getByRole('button', { name: '确认覆盖目标记忆' }).click();
+  await panel.getByRole('button', { name: '确认覆盖目标记忆' }).click();
   await expect(copy).toContainText('second target');
-  await copy.getByRole('button', { name: '确认覆盖目标记忆' }).click();
+  await expect(copy).toContainText('目标内容在确认前又有变化');
+  await panel.getByRole('button', { name: '确认覆盖目标记忆' }).click();
+  await expect(copy).toContainText('已将「Beta note」复制到 Alpha');
+  await panel.getByRole('button', { name: '完成' }).click();
   await expect(copy).toHaveCount(0);
+  await expect(page.locator('[data-memory-copy-cli]')).toBeFocused();
   expect(await writes()).toMatchObject(['first target', 'second target'].map(baseline => ({
     id: 'beta-note', baseline, expectedExists: true, confirmExternal: true,
     copySource: { id: 'beta-note', target: { toolId: 'beta' } }, target: { toolId: 'alpha' }, text: 'from-beta',

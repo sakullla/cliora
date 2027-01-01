@@ -1,0 +1,8 @@
+.preview { display: grid; gap: var(--space-3); min-width: 0; }
+.note { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; }
+.text { display: grid; gap: var(--space-2); min-width: 0; margin: 0; }
+.text figcaption { color: var(--text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.text figcaption strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.text pre { margin: 0; padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The panel is the surface here: a second one would put the text right at its edge. */
+.preview > section { background: transparent; }

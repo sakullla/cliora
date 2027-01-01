@@ -128,7 +128,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
   }, [source, active, t]);
   useEffect(() => { if (createSignal === seenCreate.current) return; seenCreate.current = createSignal; if (active) void create(); }, [createSignal, active]);
   useEffect(() => { if (discardSignal === seenDiscard.current) return; seenDiscard.current = discardSignal; setDraft(null); setImportOpen(false); setAssignOpen(false); setError(''); setActionAgentError(null); documentRead.current++; }, [discardSignal]);
-  useEffect(() => { if (!active || !spotlight || seenSpotlight.current === spotlight.token) return; seenSpotlight.current = spotlight.token; void edit(spotlight.id, null); }, [active, spotlight?.id, spotlight?.token]);
+  useEffect(() => { if (!active || busy || !spotlight || seenSpotlight.current === spotlight.token) return; seenSpotlight.current = spotlight.token; void edit(spotlight.id, null); }, [active, busy, spotlight?.id, spotlight?.token]);
   useEffect(() => {
     if (lastSaved && query.loaded && !query.loading && !query.error && query.page !== lastSaved.before) { setLastSaved(null); setSavedReadError(''); }
   }, [lastSaved, query.loaded, query.loading, query.error, query.page]);

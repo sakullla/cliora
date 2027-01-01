@@ -17,7 +17,7 @@ test('remote skills report partial outages and retry just the package that chang
         const packages = await invoke(command, args);
         return packages.map((item: any) => ({ ...item, upstreamRepo: null, sourceKind: 'https_zip' }));
       }
-      if (command === 'check_all_skill_updates') return [{ status: 'error', packageId: 'skill-1', name: 'code-review', error: '暂时离线' }];
+      if (command === 'check_skill_updates') return { status: 'error', packageId: 'skill-1', name: 'code-review', currentDigest: 'abc', upstreamDigest: null, preview: null, error: '暂时离线', checkedAt: 1 };
       if (command === 'inspect_github_skills') return { repo: 'org/repo', gitRef: 'main', skills };
       if (command === 'preview_github_selection') {
         host.skillBatches.push(args);
@@ -25,7 +25,7 @@ test('remote skills report partial outages and retry just the package that chang
       }
       if (command === 'import_github_selection') {
         host.skillBatches.push(args);
-        return [{ package: pkg(0) }, { error: '源已改变' }];
+        return [{ package: pkg(0), error: null }, { package: null, error: '源已改变' }];
       }
       if (command === 'import_github_skill') {
         host.skillBatches.push(args);
@@ -38,19 +38,23 @@ test('remote skills report partial outages and retry just the package that chang
   await page.locator('.nav').getByRole('button', { name: '资料库', exact: true }).click();
   await page.getByRole('tab', { name: 'Skill', exact: true }).click();
   await page.getByRole('button', { name: '检查上游更新' }).click();
-  await expect(page.getByText(/未能完成检查.*暂时离线/)).toBeVisible();
-  await expect(page.getByText('全部远程 Skill 均为最新版本')).toHaveCount(0);
+  const updates = page.getByRole('dialog', { name: '检查 Skill 上游更新' });
+  await expect(updates.locator('[data-skill-update="code-review"]')).toContainText('暂时离线');
+  await expect(updates).toContainText('已是最新 0 项，检查失败 1 项');
+  await updates.getByRole('button', { name: '完成' }).click();
   await page.getByRole('button', { name: '从 GitHub / 公共目录导入', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByPlaceholder(/owner\/repo/).fill('org/repo');
   await dialog.getByRole('button', { name: '扫描仓库' }).click();
   await dialog.getByRole('button', { name: '全选' }).click();
   await dialog.getByRole('button', { name: '预览并导入 (2)' }).click();
-  await expect(dialog.getByRole('tab')).toHaveCount(2);
+  await expect(dialog.locator('[data-skill-import]')).toHaveCount(2);
   await dialog.getByRole('button', { name: '确认导入所选 (2)' }).click();
-  await expect(dialog.getByText(/two.*源已改变/)).toBeVisible();
-  await expect(dialog.getByRole('tab')).toHaveCount(0);
-  await dialog.getByRole('button', { name: '确认导入到资料库' }).click();
+  await expect(dialog.locator('[data-skill-import="two"]')).toContainText('源已改变');
+  await expect(dialog.locator('[data-skill-import="one"]')).toContainText('已导入');
+  await dialog.getByRole('button', { name: '重试导入 · two' }).click();
+  await expect(dialog.getByText('已导入 2 项，未导入 0 项')).toBeVisible();
+  await dialog.getByRole('button', { name: '完成' }).click();
   await expect(dialog).toHaveCount(0);
   const requests = await page.evaluate(() => (window as any).skillBatches);
   expect(requests).toHaveLength(3);

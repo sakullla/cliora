@@ -170,3 +170,17 @@ export function relativeTime(value: string | null, language: string): { text: st
 export function createTemplate(name: string): string {
   return `---\nname: ${name}\ndescription: \n---\n\n`;
 }
+
+/**
+ * Where an entry of a store will be. The adapter owns the file name, so it is read from the entry itself
+ * or from its neighbours; an empty store only tells its directory (`exact` is false).
+ */
+export function memoryFilePath(entries: ReadonlyArray<{ id: string; path: string }>, directory: string, id: string): { path: string; exact: boolean } {
+  const own = entries.find((entry) => entry.id === id);
+  if (own) return { path: own.path, exact: true };
+  for (const entry of entries) {
+    const at = entry.path.lastIndexOf(entry.id);
+    if (at > 0 && /[\\/]/.test(entry.path[at - 1])) return { path: entry.path.slice(0, at) + id + entry.path.slice(at + entry.id.length), exact: true };
+  }
+  return { path: directory, exact: false };
+}
