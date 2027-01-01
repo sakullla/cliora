@@ -3006,7 +3006,7 @@ mod fts_and_export_tests {
             &db,
             "cn-legacy",
             "codex",
-            "/tmp/cn-legacy.jsonl",
+            &native_dir.join("cn-legacy.jsonl").to_string_lossy(),
             "工具: claude_code 说明: 回归",
             Some("/workspace/cliora"),
             None,
