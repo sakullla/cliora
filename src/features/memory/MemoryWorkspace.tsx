@@ -1,6 +1,6 @@
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { mapSettled } from '../../lib/mapSettled';
-import { inspectMemory, isExternalChange, writeMemoryDraft, type MemoryConflict } from './memoryWrites';
+import { isExternalChange, writeMemoryDraft, type MemoryConflict } from './memoryWrites';
 import type { SavedMemory } from '../../lib/savedAsset';
 import { FlowGap, FlowPanel, type FlowStep } from '../../components/FlowPanel';
 import { WritePreview } from '../../components/WritePreview';
@@ -65,8 +65,8 @@ type CopyDraft = {
   picked: string[];
   /** The name, the CLI or the place was changed by hand, so closing asks first. */
   touched: boolean;
-  /** Set once the destination was read: null means the write creates the file. */
-  checked: { conflict: MemoryConflict | null; again: boolean } | null;
+  /** Set only when the destination already exists or changed concurrently: requires diff confirmation. */
+  conflict: { data: MemoryConflict; again: boolean } | null;
   saved: SavedMemory | null;
 };
 type Store = { key: string; label: string; name: string; path: string; directory: string; target: MemoryTarget; inUse: boolean; detail: string; entryCount: number };
@@ -1097,7 +1097,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   useEffect(() => {
     if (!copyDraft || copyDestinations.length === 0) return;
     if (!copyDestinations.some((item) => item.value === copyDraft.destination)) {
-      setCopyDraft((prev) => prev ? { ...prev, destination: copyDestinations[0].value, checked: null } : prev);
+      setCopyDraft((prev) => prev ? { ...prev, destination: copyDestinations[0].value, conflict: null } : prev);
     }
   }, [copyDraft, copyDestinations]);
 
@@ -1131,7 +1131,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       id: current.entry.id,
       picked: [],
       touched: false,
-      checked: null,
+      conflict: null,
       saved: null,
     });
     if (firstTarget) {
@@ -1148,7 +1148,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         picked: prev.picked.some((item) => samePath(item, value)) ? prev.picked : [...prev.picked, value],
         destination: `project:${value}`,
         touched: true,
-        checked: null,
+        conflict: null,
       } : prev);
     } catch (error) {
       if (mounted.current) setCopyError(formatFailure(error, t('common.memory.pickFailed'), ''));
@@ -1163,7 +1163,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
 
   const copyFile = (() => {
     if (!copyDraft || !copySelectedDestination) return null;
-    if (copyDraft.checked?.conflict?.path) return { path: copyDraft.checked.conflict.path, exact: true };
+    if (copyDraft.conflict?.data.path) return { path: copyDraft.conflict.data.path, exact: true };
     const key = storeKey(copySelectedDestination.target);
     const directory = copyTargetAggregate?.stores.find(store => storeKey(store.target) === key)?.directory ?? '';
     const found = memoryFilePath((copyTargetAggregate?.entries ?? []).filter(entry => storeKey(entry.target) === key), directory, copyIdValue);
@@ -1183,29 +1183,27 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     catch (error) { if (valid()) setCopyError(formatFailure(error, t('library.memory.copyFailed'), t('common.memory.retryNext'))); }
     finally { copyRunning.current = false; if (mounted.current) setCopyBusy(false); }
   }
-  function previewCopy() {
-    return copyAction(async valid => {
-      const conflict = await inspectMemory(copySelectedDestination!.target, copyIdValue);
-      if (valid()) setCopyDraft(prev => prev && { ...prev, checked: { conflict, again: false } });
-    });
-  }
-  /** Writes what the preview showed. A target that changed since comes back as a new comparison. */
-  function writeCopy() {
+  /** Copies directly when no file exists at the destination; enters diff confirmation on conflict or concurrent change. */
+  function submitCopy() {
     const draft = copyDraft;
-    if (!draft?.checked) return;
+    if (!draft) return;
     const { target } = copySelectedDestination!;
+    const approved = draft.conflict?.data ?? null;
     return copyAction(async valid => {
-      const result = await writeMemoryDraft(target, copyIdValue, draft.text, draft.checked!.conflict, valid, draft.source);
+      const result = await writeMemoryDraft(target, copyIdValue, draft.text, approved, valid, draft.source);
       if (result && !result.conflict) notifyMemoriesChanged(draft.targetToolId);
       if (!result || !valid()) return;
-      if (result.conflict) { setCopyDraft(prev => prev && { ...prev, checked: { conflict: result.conflict, again: true } }); return; }
+      if (result.conflict) {
+        setCopyDraft(prev => prev && { ...prev, conflict: { data: result.conflict, again: !!approved } });
+        return;
+      }
       const saved: SavedMemory = { kind: 'memory', toolId: draft.targetToolId, scope: target.scope, projectPath: target.projectPath ?? null, id: result.saved?.id ?? copyIdValue, path: result.saved?.path ?? null };
-      setCopyDraft(prev => prev && { ...prev, saved });
+      setCopyDraft(prev => prev && { ...prev, conflict: null, saved });
     });
   }
   function closeCopy() { setCopyDraft(null); setCopyTargetAggregate(null); setCopyError(''); }
-  const copyConflict = copyDraft?.checked?.conflict ?? null;
-  const copyStep: FlowStep = !copyDraft || !copyDraft.checked ? 'source' : copyDraft.saved ? 'result' : copyBusy || copyConflict ? 'confirm' : 'preview';
+  const copyConflict = copyDraft?.conflict?.data ?? null;
+  const copyStep: FlowStep = !copyDraft ? 'source' : copyDraft.saved ? 'result' : copyConflict ? 'confirm' : 'source';
 
   // ---------- Render ----------
   const typeLabel = (value: string) => knownTypes.includes(value) ? t(`common.memory.type.${value}`) : value;
@@ -1319,7 +1317,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     { value: 'project', label: t('library.memory.scopeProject') },
   ], [t]);
 
-  return <><DocumentWorkspace documentKey={compose ? 'new' : selected} label={t('tools.workspace.view.memory')} toolbarLabel={aggregate ? t('common.memory.toolbar') : undefined} onKeyDown={onEditorKey} backLabel={t('common.memory.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')}
+  return <><DocumentWorkspace documentKey={compose ? 'new' : selected} label={t('tools.workspace.view.memory')} toolbarLabel={aggregate ? t('common.memory.toolbar') : undefined} toolbarLayout="layered" onKeyDown={onEditorKey} backLabel={t('common.memory.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')}
     heading={aggregate ? (effectiveViewMode === 'all' ? t('library.memory.allClisHeading') : t('tools.workspace.view.memory')) : undefined}
     count={aggregate && total > 0 ? filtering ? t('common.memory.countFiltered', { filtered: visible.length, total }) : countAll(t('common.memory.countAll', { count: total, stores: t('common.memory.sourceCount', { count: listedStores.length }) }), !!compose || !!selected) : undefined}
     actions={aggregate ? <>
@@ -1462,6 +1460,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   <FlowPanel
     open={!!copyDraft}
     step={copyStep}
+    size={copyStep === 'confirm' ? 'wide' : 'medium'}
     busy={copyBusy}
     dirty={!!copyDraft?.touched && !copyDraft.saved}
     title={copyStep === 'result' ? t('library.memory.copyDoneTitle') : copyConflict ? t('library.memory.copyConflictTitle') : t('library.memory.copyDialogTitle')}
@@ -1472,15 +1471,15 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       : copyStep === 'source' ? <>
         <Button disabled={copyBusy} onClick={close}>{t('common.dialog.cancel')}</Button>
         <FlowGap />
-        <Button variant="primary" loading={copyBusy} disabled={copyLoadingTarget || !copyReady} onClick={() => void previewCopy()}>{t('library.memory.copyPreview')}</Button>
+        <Button variant="primary" loading={copyBusy} disabled={copyLoadingTarget || !copyReady} onClick={() => void submitCopy()}>{copyBusy ? t('library.memory.copying') : t('library.memory.copySubmit')}</Button>
       </> : copyStep === 'result' ? <>
         <Button onClick={closeCopy}>{t('common.flow.done')}</Button>
         <FlowGap />
         {onOpenMemory && copyDraft.saved && <Button variant="primary" data-flow-open="" onClick={() => { const { saved } = copyDraft; closeCopy(); onOpenMemory(saved!); }}>{t('library.memory.copyOpen')}</Button>}
       </> : <>
-        <Button disabled={copyBusy} onClick={() => { setCopyError(''); setCopyDraft(prev => prev && { ...prev, checked: null }); }}>{t('common.flow.back')}</Button>
+        <Button disabled={copyBusy} onClick={() => { setCopyError(''); setCopyDraft(prev => prev && { ...prev, conflict: null }); }}>{t('common.flow.back')}</Button>
         <FlowGap />
-        <Button variant="primary" loading={copyBusy} onClick={() => void writeCopy()}>{copyBusy ? t('library.memory.copying') : t(copyConflict ? 'library.memory.copyConflictConfirm' : 'library.memory.copySubmit')}</Button>
+        <Button variant="primary" loading={copyBusy} onClick={() => void submitCopy()}>{copyBusy ? t('library.memory.copying') : t('library.memory.copyConflictConfirm')}</Button>
       </>}
   >
     {copyDraft && <div className={styles.copyDialog} data-memory-copy-dialog="">
@@ -1497,7 +1496,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
               options={copyWritableTargets.map((item) => ({ value: item.id, label: item.name }))}
               disabled={copyBusy}
               onChange={(nextTool) => {
-                setCopyDraft((prev) => prev ? { ...prev, targetToolId: nextTool, destination: '', touched: true, checked: null } : prev);
+                setCopyDraft((prev) => prev ? { ...prev, targetToolId: nextTool, destination: '', touched: true, conflict: null } : prev);
                 void loadCopyTargetAggregate(nextTool);
               }}
             />
@@ -1513,7 +1512,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
                 value={copyDraft.destination}
                 options={copyDestinations.map((item) => ({ value: item.value, label: item.label, detail: item.detail, note: item.note }))}
                 disabled={copyBusy || copyDestinations.length === 0}
-                onChange={(value) => setCopyDraft((prev) => prev ? { ...prev, destination: value, touched: prev.touched || value !== prev.destination, checked: null } : prev)}
+                onChange={(value) => setCopyDraft((prev) => prev ? { ...prev, destination: value, touched: prev.touched || value !== prev.destination, conflict: null } : prev)}
                 onPickFolder={copyTargetMemory?.scope.project ? () => void chooseCopyFolder() : undefined}
                 pickFolderLabel={t('common.memory.pickFolder')}
               />
@@ -1530,7 +1529,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
                 spellCheck={false}
                 onChange={(event) => {
                   const val = event.currentTarget.value;
-                  setCopyDraft((prev) => prev ? { ...prev, id: val, touched: true, checked: null } : prev);
+                  setCopyDraft((prev) => prev ? { ...prev, id: val, touched: true, conflict: null } : prev);
                 }}
               />
             </span>
@@ -1538,12 +1537,14 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
               {copyIdError || t(copyTargetNativeNames ? 'common.memory.nativeIdHint' : 'common.memory.idHint')}
             </small>
           </label>
-        </> : <WritePreview
-          title={`${toolLabelOf(copyDraft.targetToolId)} · ${copyIdValue}`}
-          current={copyConflict?.currentContent ?? null}
-          next={copyDraft.text}
-          changedAgain={copyDraft.checked?.again}
-        />}
+        </> : <section aria-label={t('library.memory.copyPreview')}>
+          <WritePreview
+            title={`${toolLabelOf(copyDraft.targetToolId)} · ${copyIdValue}`}
+            current={copyConflict?.currentContent ?? null}
+            next={copyDraft.text}
+            changedAgain={copyDraft.conflict?.again}
+          />
+        </section>}
       {copyWritableTargets.length > 0 && <dl className={styles.copyFacts}>
         <div><dt>{t('library.memory.copySource')}</dt><dd>{toolLabelOf(copyDraft.source.target.toolId)} · {copyDraft.sourceTitle}</dd></div>
         {copyStep !== 'result' && copySelectedDestination && <div><dt>{t(copyFile && !copyFile.exact ? 'library.memory.copyDirectory' : 'library.memory.copyPath')}</dt><dd data-memory-copy-path="">{copyFile ? displayPath(copyFile.path) : t('library.memory.copyPathNew', { target: copySelectedDestination.detail ?? copySelectedDestination.label })}</dd></div>}

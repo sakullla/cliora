@@ -35,7 +35,7 @@ test('manual MCP discovery stops queued probes and mounts only one page of a lar
   const count = () => page.evaluate(() => (window as any).probes.length);
   await expect(all).toBeEnabled();
   await all.click();
-  await batch.getByRole('button', { name: '查看将执行的内容 (4)' }).click();
+  await expect(batch.getByRole('button', { name: /查看将执行的内容/ })).toHaveCount(0);
   expect(await count()).toBe(0);
   await batch.getByRole('button', { name: '开始探测 (4)' }).click();
   await expect.poll(count).toBe(2);

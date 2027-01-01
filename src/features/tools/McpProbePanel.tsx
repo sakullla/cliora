@@ -5,7 +5,7 @@ import type { FocusFallback } from '../../components/useModalSurface';
 import { Badge, Button, StatePanel } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
 import { errorMessage } from '../../lib/feedback';
-import { isRemoteMcp, mcpTransportBadge } from '../../lib/mcp';
+import { mcpTransportBadge } from '../../lib/mcp';
 import { runQueue, type QueueStop } from '../../lib/taskQueue';
 import type { McpProbeResult, McpTransport } from '../../types/resources';
 import { McpProbeResultPanel } from './McpProbeResultPanel';
@@ -35,7 +35,7 @@ export function failedProbe(transport: McpTransport, error: unknown, fallback: s
   };
 }
 
-/** Probes several MCP connections after an explicit start: choose, see what will run, start, read each result. */
+/** Probes several MCP connections after an explicit start: choose, start, read each result. */
 export function McpProbePanel({ open, items, unsupported, probe, onResult, onClose, fallbackFocus }: {
   open: boolean;
   items: McpProbeItem[];
@@ -118,18 +118,11 @@ export function McpProbePanel({ open, items, unsupported, probe, onResult, onClo
   const inFlight = rows.filter(({ entry }) => entry.state === 'running').map(({ item }) => item.name);
   const failed = rows.filter(({ entry }) => entry.result && !entry.result.ok).length;
   const passed = rows.filter(({ entry }) => entry.result?.ok).length;
-  const programs = chosen.filter(item => !isRemoteMcp(item.transport));
-  const addresses = chosen.filter(item => isRemoteMcp(item.transport));
-  const planned = (list: McpProbeItem[]) => <ul className={styles.plan}>{list.map(item => <li key={item.key}><strong>{item.name}</strong><code>{item.summary}</code></li>)}</ul>;
 
   const footer = unsupported || !items.length
     ? <Button onClick={close}>{t('common.dialog.close')}</Button>
     : step === 'source' ? <>
       <Button onClick={close}>{t('common.dialog.cancel')}</Button>
-      <FlowGap />
-      <Button variant="primary" disabled={!chosen.length} onClick={() => setStep('preview')}>{t('tools.mcpProbe.batchPreview', { count: chosen.length })}</Button>
-    </> : step === 'preview' ? <>
-      <Button onClick={() => setStep('source')}>{t('common.flow.back')}</Button>
       <FlowGap />
       <Button variant="primary" data-mcp-probe-start="" disabled={!chosen.length} onClick={() => void start(chosen)}>{t('tools.mcpProbe.batchStart', { count: chosen.length })}</Button>
     </> : <>
@@ -156,10 +149,6 @@ export function McpProbePanel({ open, items, unsupported, probe, onResult, onClo
             {!item.enabled && <Badge>{t('tools.mcpProbe.batchDisabled')}</Badge>}
           </label></li>)}
         </ul>
-      </> : step === 'preview' ? <>
-        <StatusBanner tone="warning">{t('tools.mcpProbe.batchNotice')}</StatusBanner>
-        {programs.length > 0 && <section className={styles.group}><h3>{t('tools.mcpProbe.batchPrograms', { count: programs.length })}</h3>{planned(programs)}</section>}
-        {addresses.length > 0 && <section className={styles.group}><h3>{t('tools.mcpProbe.batchAddresses', { count: addresses.length })}</h3>{planned(addresses)}</section>}
       </> : <>
         {running
           ? <FlowProgress done={settled} total={rows.length} names={inFlight} stopping={stopping} onStop={halt} stopLabel={t('tools.mcpProbe.stopQueue')} />

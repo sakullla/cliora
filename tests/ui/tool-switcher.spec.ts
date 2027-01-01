@@ -105,6 +105,15 @@ test('the tool list shows every managed CLI and the sidebar keeps only the pages
   await expect(cliSwitcher(page)).toHaveCount(0);
   await expect(cliList(page).locator('[data-tool-id]')).toHaveCount(tools.length);
   await expect(cliItem(page, 'Codex')).toHaveAttribute('aria-current', 'true');
+  // Maintenance actions live inside the More menu without duplicating Launch or crowding the bar.
+  const actions = page.locator('[data-tools-actions]');
+  await expect(actions.getByRole('button', { name: '启动', exact: true })).toHaveCount(1);
+  await expect(actions.getByRole('button', { name: '通用配置', exact: true })).toHaveCount(0);
+  await expect(actions.getByRole('button', { name: '正在使用的文件', exact: true })).toHaveCount(0);
+  await actions.getByRole('button', { name: '更多配置操作' }).click();
+  await expect(page.getByRole('menuitem', { name: '通用配置', exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: '启动', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   // One click switches, and choosing the open one again changes nothing.
   await cliItem(page, 'Kiro').click();
   await expect(cliHeading(page, 'Kiro')).toBeVisible();

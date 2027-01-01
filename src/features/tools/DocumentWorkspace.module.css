@@ -56,6 +56,9 @@
 }
 /* One line: search, filters, count, actions. Beside a document the filters and the count take a second line. */
 .listHead { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; padding: var(--space-2) var(--space-2_5); border-bottom: 1px solid var(--line-subtle); }
+.listHead[data-layered] { flex-direction: column; align-items: stretch; gap: var(--space-2); padding: var(--space-2_5) var(--space-2_5); }
+.listHeadRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
+.listHeadSub { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; }
 .listSearch { display: flex; flex: 1 1 116px; min-width: 0; }
 .listSearch > * { flex: 1 1 auto; width: 100%; min-width: 0; max-width: none; }
 .listSearch input { width: 100%; min-height: 0; text-overflow: ellipsis; }
@@ -65,8 +68,14 @@
 .listFilters > * { min-width: 0; }
 .listFilters > select, .listFilters > * > button[data-select-trigger] { min-height: var(--control-h-sm); font-size: var(--fs-control); }
 .count { flex: none; order: 1; padding: 0 var(--space-1); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.listHead[data-layered] .listSearch { flex: 1 1 180px; max-width: 360px; }
+.listHead[data-layered] .listFilters { flex: 1 1 auto; order: 0; }
+.listHead[data-layered] .count { order: 0; margin-left: auto; }
+@container list (max-width: 479px) {
+  .listHead[data-layered] .listSearch { max-width: none; }
+}
 @container list (min-width: 620px) {
-  .listSearch { flex: 0 1 280px; }
+  .listHead:not([data-layered]) .listSearch { flex: 0 1 280px; }
   .listFilters { flex: 0 1 auto; order: 0; }
   .listFilters > * { width: auto; min-width: 132px; }
   .count { order: 0; }

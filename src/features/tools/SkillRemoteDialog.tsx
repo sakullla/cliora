@@ -385,10 +385,16 @@ export function SkillRemoteDialog({
     <Button variant="primary" onClick={onClose}>{t('common.flow.done')}</Button>
   </>;
 
+  const showingDiff = step !== 'source' && step !== 'result' && (
+    (viewed !== null && !!items.find(item => item.key === viewed)?.preview)
+    || items.some(item => !!item.preview?.existingDigest && item.preview.existingDigest !== item.preview.digest)
+  );
+
   return (
     <FlowPanel
       open={open}
       step={step}
+      size={showingDiff ? 'wide' : 'medium'}
       title={items.length === 1 ? t('tools.skillRemote.previewTitle', { name: items[0].preview?.name ?? items[0].label }) : t('tools.skillRemote.dialogTitle')}
       hint={t('tools.skillRemote.dialogHint')}
       busy={importing}

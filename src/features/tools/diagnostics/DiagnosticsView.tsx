@@ -151,7 +151,7 @@ export function DiagnosticsView({ tools, firstToolId, projectPath, remoteTargetI
     {recovering ? <LocalRecovery run={run} /> : <>
       {remote ? <StatePanel state="offline" title={t('tools.doctor.remoteTitle')} detail={t('tools.doctor.remoteDetail', { host: hostName })} />
         : <>
-          <p className={styles.note}>{tools.length ? t('tools.doctor.scope', { count: tools.length }) : t('tools.doctor.scopeComputer')}{path && ` ${t('tools.doctor.scopeProject', { path: displayPath(path) })}`}</p>
+          {path && <p className={styles.note}>{t('tools.doctor.scopeProject', { path: displayPath(path) })}</p>}
           <div className={styles.progress} role="status" data-doctor-progress={state.phase}>
             {running && <>
               <span>{state.current?.id ? t('tools.doctor.progress', { position: state.position, total: state.tools.length, name: state.current.name }) : t('tools.doctor.progressComputer')}{state.phase === 'stopping' && ` · ${t('tools.doctor.stoppingNote')}`}</span>

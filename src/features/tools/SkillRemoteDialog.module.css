@@ -78,8 +78,9 @@
 
 .item,
 .dirRow {
+  border: 1px solid var(--line-subtle);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface);
   padding: var(--space-2_5) var(--space-3);
 }
 
@@ -149,6 +150,7 @@
 }
 
 .fileChange {
+  border: 1px solid var(--line-subtle);
   border-radius: var(--radius);
   background: var(--surface);
   padding: var(--space-2) var(--space-2_5);
@@ -193,7 +195,7 @@
   max-height: 220px;
   overflow: auto;
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--fs-caption);

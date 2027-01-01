@@ -455,12 +455,14 @@ test('cross-CLI search reuses the current store and copying rechecks the exact d
   await page.locator('[data-memory-copy-cli]').click();
   const copy = page.locator('[data-memory-copy-dialog]');
   const panel = page.getByRole('dialog');
-  const submit = panel.getByRole('button', { name: '预览写入内容' });
+  const submit = panel.getByRole('button', { name: '复制写入' });
   await expect(copy).toContainText('Gamma');
+  await expect(panel).toHaveAttribute('data-size', 'medium');
   await submit.click();
   await expect(copy.getByRole('alert')).toContainText('目标文件无法读取');
   expect(await writes()).toEqual([]);
   await submit.click();
+  await expect(panel).toHaveAttribute('data-size', 'wide');
   await expect(copy).toContainText('first target');
   expect(await writes()).toEqual([]);
   await panel.getByRole('button', { name: '确认覆盖目标记忆' }).click();
@@ -475,4 +477,54 @@ test('cross-CLI search reuses the current store and copying rechecks the exact d
     id: 'beta-note', baseline, expectedExists: true, confirmExternal: true,
     copySource: { id: 'beta-note', target: { toolId: 'beta' } }, target: { toolId: 'alpha' }, text: 'from-beta',
   })));
+});
+
+test('non-conflicting cross-CLI copy completes in one step and the layered toolbar fits cleanly', async ({ page }) => {
+  await install(page);
+  await openMemory(page);
+  // Layered toolbar places filters below the search/actions row with no horizontal overflow.
+  for (const width of [1360, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    const head = page.locator('[data-layered]');
+    await expect(head).toBeVisible();
+    const layout = await head.evaluate((node) => {
+      const search = node.querySelector('input[type="search"]')?.getBoundingClientRect();
+      const filter = node.querySelector('[aria-label="筛选来源"]')?.getBoundingClientRect();
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        layered: !!search && !!filter && filter.top >= search.bottom - 1,
+      };
+    });
+    expect(layout.overflow).toBeLessThanOrEqual(0);
+    expect(layout.layered).toBe(true);
+  }
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await page.getByRole('radio', { name: '全部 CLI' }).click();
+  await entryButton(page, 'beta-note').click();
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    const writes: unknown[] = [];
+    Object.assign(window, { directCopyWrites: writes });
+    api.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'read_memory' && args.missingOk) return null;
+      if (cmd === 'save_memory') {
+        writes.push(args.request);
+        return { id: args.request.id, path: '/mock/alpha/fresh-note.md', text: args.request.text, fingerprint: 'fp-fresh' };
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await page.locator('[data-memory-copy-cli]').click();
+  const panel = page.getByRole('dialog');
+  await panel.getByLabel('目标文件名').fill('fresh-note');
+  await panel.getByRole('button', { name: '复制写入' }).click();
+  await expect(panel).toContainText('已将「Beta note」复制到 Alpha');
+  await expect(panel.locator('[data-write-preview]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).directCopyWrites)).toMatchObject([{
+    id: 'fresh-note', baseline: '', expectedExists: false, confirmExternal: false,
+    copySource: { id: 'beta-note', target: { toolId: 'beta' } }, target: { toolId: 'alpha' }, text: 'from-beta',
+  }]);
+  await panel.getByRole('button', { name: '完成' }).click();
+  await expect(page.locator('[data-memory-copy-cli]')).toBeFocused();
 });

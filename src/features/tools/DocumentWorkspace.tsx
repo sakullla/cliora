@@ -15,6 +15,8 @@ export type DocumentWorkspaceProps = {
   label: string;
   /** Accessible name of the list header group (title, actions, search and filters). */
   toolbarLabel?: string;
+  /** Layered puts search + actions on the top row and filters + count on a dedicated row below. */
+  toolbarLayout?: 'inline' | 'layered';
   /** Name of the list. The tab above says it already, so it is for assistive technology only. Not a heading. */
   heading?: ReactNode;
   /** What the list is responsible for; the tooltip of the count. */
@@ -74,7 +76,7 @@ function storedFocus() {
  * A narrow window or content area shows one column at a time.
  * Short windows let the outer page scroll so the controls and several entries fit.
  */
-export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, count, actions, search, filters, listFooter, listFooterLabel, notices, list, document, documentKey, backLabel, onBack, closeLabel, onKeyDown }: DocumentWorkspaceProps) {
+export function DocumentWorkspace({ label, toolbarLabel, toolbarLayout = 'inline', heading, subtitle, count, actions, search, filters, listFooter, listFooterLabel, notices, list, document, documentKey, backLabel, onBack, closeLabel, onKeyDown }: DocumentWorkspaceProps) {
   const { t } = useTranslation();
   const root = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
@@ -296,13 +298,24 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
       {Children.count(notices) > 0 && <div className={styles.notices}>{notices}</div>}
       <div ref={split} className={styles.split} data-single={single || undefined} style={{ '--list-width': `${shownWidth}px` } as CSSProperties}>
         <div ref={listPane} className={styles.listPane}>
-          {hasHead && <div className={styles.listHead} role="group" aria-label={toolbarLabel}>
+          {hasHead && <div className={styles.listHead} data-layered={toolbarLayout === 'layered' || undefined} role="group" aria-label={toolbarLabel}>
             {heading && <strong className="sr-only">{heading}</strong>}
             {subtitle && <span className="sr-only">{subtitle}</span>}
-            {search && <div className={styles.listSearch} onKeyDown={onSearchKey}>{search}</div>}
-            {filters && <div className={styles.listFilters}>{filters}</div>}
-            {count && <span className={styles.count} aria-live="polite" aria-atomic="true" title={typeof subtitle === 'string' ? subtitle : undefined}>{count}</span>}
-            {actions && <span className={styles.listActions}>{actions}</span>}
+            {toolbarLayout === 'layered' ? <>
+              {(search || actions) && <div className={styles.listHeadRow}>
+                {search && <div className={styles.listSearch} onKeyDown={onSearchKey}>{search}</div>}
+                {actions && <span className={styles.listActions}>{actions}</span>}
+              </div>}
+              {(filters || count) && <div className={styles.listHeadSub}>
+                {filters && <div className={styles.listFilters}>{filters}</div>}
+                {count && <span className={styles.count} aria-live="polite" aria-atomic="true" title={typeof subtitle === 'string' ? subtitle : undefined}>{count}</span>}
+              </div>}
+            </> : <>
+              {search && <div className={styles.listSearch} onKeyDown={onSearchKey}>{search}</div>}
+              {filters && <div className={styles.listFilters}>{filters}</div>}
+              {count && <span className={styles.count} aria-live="polite" aria-atomic="true" title={typeof subtitle === 'string' ? subtitle : undefined}>{count}</span>}
+              {actions && <span className={styles.listActions}>{actions}</span>}
+            </>}
           </div>}
           <div className={styles.listBody} onKeyDown={onListKey} onFocus={onListFocus}>{list}</div>
           {listFooter && <div className={styles.listFoot} role="group" aria-label={listFooterLabel}>{listFooter}</div>}

@@ -88,22 +88,6 @@
 .scopeBar .projectSelect { flex: 0 1 164px; width: 164px; min-width: 112px; }
 .scopeBar .projectSelect > button { min-height: var(--control-h-sm); font-size: var(--fs-control); }
 .barActions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
-.barSecondary { --control-pad-x-sm: var(--space-1_5); display: none; align-items: center; gap: 0; }
-.barMore { display: inline-flex; }
-@container tools-main (min-width: 640px) {
-  .barSecondary { display: inline-flex; }
-  .barMore:not([data-options]) { display: none; }
-}
-/* A window this narrow keeps the scope and the new configuration; the rest is in the menu. */
-@media (max-width: 760px) {
-  .barSecondary { display: none; }
-  .barMore, .barMore:not([data-options]) { display: inline-flex; }
-}
-/* English labels need more room. */
-@container tools-main (max-width: 799px) {
-  .bar:lang(en) .barSecondary { display: none; }
-  .bar:lang(en) .barMore { display: inline-flex; }
-}
 /* Shorten the scope before wrapping the toolbar. Its accessible name stays on the selector. */
 @container tools-main (min-width: 800px) and (max-width: 960px) {
   .bar[data-actions] { column-gap: var(--space-2); }
@@ -251,7 +235,7 @@ div > .feedback { margin-bottom: var(--space-3); }
 .profileRow:is(:hover, :focus-within) :is(.rowEdit, .rowUse) { opacity: 1; }
 @media (hover: none) { .rowEdit, .rowUse:not([data-needed]) { opacity: 1; } }
 /* Looks and stays reachable like any other button, and answers a click with its reason. */
-.rowUse[aria-disabled="true"], .liveAction[aria-disabled="true"], .barSecondary > [aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.rowUse[aria-disabled="true"], .liveAction[aria-disabled="true"], .barActions > [aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 .profileRow:is(:hover, :focus-within) .rowUse[aria-disabled="true"] { opacity: .5; }
 .rowUseSlot { display: inline-grid; justify-items: end; }
 .rowUseSlot > * { grid-area: 1 / 1; }

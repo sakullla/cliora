@@ -7,10 +7,11 @@
 .linked { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .query { position: relative; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-1); }
 .quotaDetails { container: quota-detail / inline-size; grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); }
-/* Each configuration's quota block forms one quiet, clickable surface so rows never visually blend together. */
-.quotaDetails > summary { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding: var(--space-1_5) var(--space-8) var(--space-1_5) var(--space-3); border-radius: var(--radius); background: color-mix(in srgb, var(--text) 2.8%, transparent); cursor: pointer; transition: background-color var(--fast) var(--ease); }
-.quotaDetails > summary:hover { background: color-mix(in srgb, var(--text) 5.2%, transparent); }
-.quotaDetails[open] > summary { min-height: var(--control-h-sm); padding-block: var(--space-1); }
+/* Each configuration's quota block stays flat on the row surface without nested grey cards. */
+.quotaDetails > summary { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; min-width: 0; min-height: calc(var(--quota-line) * 2); padding: var(--space-1_5) var(--space-8) var(--space-1_5) var(--space-2); border-radius: var(--radius); background: transparent; cursor: pointer; transition: background-color var(--fast) var(--ease); }
+.quotaDetails > summary:hover { background: var(--row-hover); }
+.quotaDetails[open] > summary { min-height: var(--control-h-sm); padding: var(--space-1) var(--space-8) var(--space-1) var(--space-1); border-bottom: 1px solid var(--line-subtle); border-radius: 0; background: transparent; }
+.quotaDetails[open] > summary:hover { border-radius: var(--radius-sm); background: var(--row-hover); }
 :global(:root[data-density="compact"]) .quotaDetails > summary { padding-block: var(--space-1); }
 .query[data-unread="true"] > .quotaDetails > summary { background: transparent; padding-left: var(--space-1); }
 .quotaDetails > summary::before { display: none; }
@@ -74,11 +75,11 @@
   .query[data-refreshing="true"] { grid-template-columns: minmax(0, 1fr); }
   .query[data-refreshing="true"] > .refreshActions { grid-column: 1; grid-row: 2; justify-self: end; height: var(--control-h-xs); }
 }
-.summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2_5); }
+.summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 @container (min-width: 432px) {
-  .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(212px, 100%), 1fr)); gap: var(--space-2_5) var(--space-3); }
+  .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(212px, 100%), 1fr)); gap: var(--space-2_5) var(--space-4); }
 }
-.summaryMetric { display: grid; gap: var(--space-1); align-content: start; min-width: 0; padding: var(--space-2_5) var(--space-3); border: 0; border-radius: var(--radius); background: var(--surface-2); }
+.summaryMetric { display: grid; gap: var(--space-1); align-content: start; min-width: 0; padding: var(--space-1_5) var(--space-1); border: 0; border-radius: 0; background: transparent; }
 .summaryMetric small { overflow-wrap: anywhere; line-height: 1.45; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .burnDown { display: grid; gap: var(--space-1); margin: 0; }
 .burnDownPlot { position: relative; height: 36px; margin-top: var(--space-1); color: var(--accent); border-bottom: 1px solid var(--line); }

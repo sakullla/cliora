@@ -120,6 +120,7 @@ export function SkillUpdatePanel({ request, onClose, onChecked, onUpdated, onOpe
   return <FlowPanel
     open={!!request}
     step={step}
+    size={reviewing ? 'wide' : 'medium'}
     title={reviewing ? t('tools.skillRemote.updateDialogTitle', { name: row.name }) : t('tools.skillRemote.updatesTitle')}
     hint={t(reviewing ? 'tools.skillRemote.updateDialogHint' : 'tools.skillRemote.updatesHint')}
     busy={applying}

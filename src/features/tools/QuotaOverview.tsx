@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { usageMetricLabel } from '../../adapters/providers';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
-import { Badge, Button, IconButton, StatePanel } from '../../components/ui';
+import { Button, IconButton, StatePanel } from '../../components/ui';
 import { mapSettled } from '../../lib/mapSettled';
 import { native, nativeAvailable } from '../../lib/native';
 import type { AdapterDescriptor, ProfileChoice } from '../../types/native';
@@ -154,14 +154,11 @@ export function QuotaOverview({ active = true, tools = [], focus = null, onOpenC
   }
 
   if (!active) return null;
-  const off = queries.length - enabled.length;
   return <section className={styles.overview} aria-label={t('tools.quotaOverview.title')} data-quota-overview="">
     <div className={styles.head}>
       <div className={styles.headCopy}>
         <h2>{t('tools.quotaOverview.title')}</h2>
-        {enabled.length > 0 && <Badge>{t('tools.quotaOverview.itemCount', { count: enabled.length })}</Badge>}
-        {off > 0 && <Badge>{t('tools.quotaOverview.disabledCount', { count: off })}</Badge>}
-        {failedCount > 0 && <span role="status"><Badge tone="warning">{t('tools.quotaOverview.refreshFailed', { count: failedCount })}</Badge></span>}
+        {failedCount > 0 && <span role="status" className={styles.headWarn}>{t('tools.quotaOverview.refreshFailed', { count: failedCount })}</span>}
       </div>
       {enabled.length > 0 && <Button size="sm" variant="ghost" loading={refreshing.size > 0} disabled={refreshing.size > 0} icon={<Icon name="refresh" size={13} />} onClick={() => void refresh(enabled)}>
         {t(refreshing.size ? 'tools.quotaOverview.refreshing' : 'tools.quotaOverview.refreshAll')}

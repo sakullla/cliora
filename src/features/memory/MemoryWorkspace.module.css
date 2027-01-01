@@ -7,8 +7,11 @@
 /* Longer labels (English) wrap onto a second row instead of scrolling the last option out of sight. */
 /* The shared segmented control, allowed to wrap. */
 .typeFilter { composes: segmented from '../../components/ui/Segmented.module.css'; flex: 1 0 max-content; flex-wrap: wrap; min-width: 0; max-width: 100%; }
-[data-single] .typeFilter { flex-grow: 0; }
+[data-single] .typeFilter { flex: 0 1 auto; }
 .typeFilter[data-size] > button { flex: 1 0 auto; padding: 0 var(--space-1); }
+@container list (min-width: 620px) {
+  .sourceSelect { flex: 0 1 220px; }
+}
 
 /* ---------- Badges ---------------------------------------------------- */
 
@@ -74,6 +77,10 @@ nav > .row { grid-template-columns: minmax(0, 1fr) auto; align-content: center; 
 .viewSwitch { flex: none; }
 .crossFilters { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: var(--space-1_5); min-width: 0; }
 .crossFilters > * { flex: 1 1 120px; min-width: 0; }
+@container list (min-width: 620px) {
+  .crossFilters { flex: 0 1 auto; }
+  .crossFilters > * { flex: 0 1 160px; }
+}
 .cliTag { flex: none; color: var(--text-2); font-weight: var(--fw-medium); }
 .copyDialog { display: grid; gap: var(--space-3); min-width: 0; }
 .copyField { display: grid; gap: var(--space-1); min-width: 0; }

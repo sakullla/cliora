@@ -71,6 +71,8 @@ test('one conflict and one missing dependency lead, with their effect and one fi
   await install(page, { reports: { ...base, claude_code: [...base.claude_code, dependency], codex: [...base.codex, conflict] } });
   await openView(page);
   await expect(progress(page)).toHaveAttribute('data-doctor-progress', 'done');
+  await expect(view(page)).not.toContainText('逐个检查这台电脑上已启用的');
+  await expect(view(page).locator('[data-facts-toggle="codex"]')).toHaveAttribute('aria-expanded', 'false');
   expect(await asked(page)).toEqual(['claude_code', 'codex', 'pi']);
   const fix = group(page, 'fix');
   await expect(fix.locator('[data-finding]')).toHaveCount(2);

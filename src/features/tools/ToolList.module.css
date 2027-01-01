@@ -72,12 +72,21 @@
 }
 .card[aria-current="true"],
 .card[aria-current="true"]:hover:not(:disabled) {
-  background: var(--selected);
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
   color: var(--accent-ink);
   box-shadow: none;
 }
 .card[aria-current="true"]:hover:not(:disabled) {
-  background: var(--selected-hover);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.card[aria-current="true"]::after {
+  content: '';
+  position: absolute;
+  inset-inline: var(--space-3);
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
 }
 .card:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 

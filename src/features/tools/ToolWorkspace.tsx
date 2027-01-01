@@ -1276,24 +1276,17 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         {resource !== 'config' && <span className={styles.scopeTool} title={descriptor.name}><ToolIcon toolId={toolId} size={16} /><span>{descriptor.name}</span></span>}
         <FilterSelect className={styles.projectSelect} triggerDetail={false} label={t('tools.workspace.scopeLabel')} title={scope === 'global' ? t(isRemote ? 'tools.workspace.scopeGlobalRemoteHint' : 'tools.workspace.scopeGlobalHint') : t('tools.workspace.scopeProjectHint', { path: displayPath(projectPath) })} value={scope === 'global' ? '__global__' : projectPath} forceSearch searchLabel={t('home.launcher.searchLabel')} options={scopeOptions} onChange={value => void switchScope(value === '__global__' ? 'global' : 'project', value === '__global__' ? '' : value)} onPickFolder={() => void pickProject()} pickFolderLabel={t('common.filterSelect.pickFolder')} /></div>
       {resource === 'config' && workspace && <div className={styles.barActions} data-tools-actions>
-        <span className={styles.barSecondary}>
-          <Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} title={launchBlocks || launchTitle} disabled={launching} aria-disabled={!!launchBlocks || undefined} onClick={requestLaunch} onContextMenu={(event) => { event.preventDefault(); requestLaunch(); }}>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</Button>
-          <Button variant="ghost" size="sm" icon={<Icon name="settings" size={14} />} title={t('tools.workspace.commonTitle')} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('common')}>{t('tools.workspace.common')}</Button>
-          {currentFile && <Button data-kind="native" variant="ghost" size="sm" icon={<Icon name="file" size={14} />} title={`${t('tools.workspace.currentFileHint')}${!isRemote && nativeFileLabel ? `\n${nativeFileLabel}` : ''}`} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('current')}>{t('tools.workspace.currentFile')}</Button>}
-        </span>
-        <span className={styles.barMore} data-options={descriptor.launchForm !== 'desktop' || undefined}>
-          <RowMenu label={t('tools.workspace.barMenu')}>
-            {!isRemote && workspace.profiles.length > 0 && (
-              batchSpeedId
-                ? <button role="menuitem" onClick={cancelSpeedChecks}><Icon name="close" size={14} /><span>{t('tools.speed.cancelAll')}</span></button>
-                : <button role="menuitem" onClick={() => void runSpeedChecks(null)}><Icon name="plug" size={14} /><span>{t('tools.speed.testAll')}</span></button>
-            )}
-            <button role="menuitem" title={launchBlocks || launchTitle} disabled={launching} aria-disabled={!!launchBlocks || undefined} onClick={requestLaunch}><Icon name="play" size={14} /><span>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</span></button>
-            {descriptor.launchForm !== 'desktop' && launchEnv.menuItem(launching)}
-            <button role="menuitem" title={t('tools.workspace.commonTitle')} onClick={() => void openFrame('common')}><Icon name="settings" size={14} /><span>{t('tools.workspace.common')}</span></button>
-            {currentFile && <button role="menuitem" title={`${t('tools.workspace.currentFileHint')}${!isRemote && nativeFileLabel ? `\n${nativeFileLabel}` : ''}`} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('current')}><Icon name="file" size={14} /><span>{t('tools.workspace.currentFile')}</span></button>}
-          </RowMenu>
-        </span>
+        <Button variant="ghost" size="sm" icon={<Icon name="play" size={14} />} title={launchBlocks || launchTitle} disabled={launching} aria-disabled={!!launchBlocks || undefined} onClick={requestLaunch} onContextMenu={(event) => { event.preventDefault(); requestLaunch(); }}>{launching ? t('tools.workspace.launching') : t('home.tools.launch')}</Button>
+        <RowMenu label={t('tools.workspace.barMenu')}>
+          {!isRemote && workspace.profiles.length > 0 && (
+            batchSpeedId
+              ? <button role="menuitem" onClick={cancelSpeedChecks}><Icon name="close" size={14} /><span>{t('tools.speed.cancelAll')}</span></button>
+              : <button role="menuitem" onClick={() => void runSpeedChecks(null)}><Icon name="plug" size={14} /><span>{t('tools.speed.testAll')}</span></button>
+          )}
+          {descriptor.launchForm !== 'desktop' && launchEnv.menuItem(launching)}
+          <button role="menuitem" title={t('tools.workspace.commonTitle')} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('common')}><Icon name="settings" size={14} /><span>{t('tools.workspace.common')}</span></button>
+          {currentFile && <button data-kind="native" role="menuitem" title={`${t('tools.workspace.currentFileHint')}${!isRemote && nativeFileLabel ? `\n${nativeFileLabel}` : ''}`} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void openFrame('current')}><Icon name="file" size={14} /><span>{t('tools.workspace.currentFile')}</span></button>}
+        </RowMenu>
         {descriptor.launchForm !== 'desktop' && launchEnv.editor}
         {workspace.profiles.length > 0 && <Button variant="primary" size="sm" aria-label={t('tools.workspace.frameNew')} title={t('tools.workspace.frameNew')} icon={<Icon name="plus" size={14} />} onPointerEnter={warmEditor} onFocus={warmEditor} onClick={() => void createProfile()}>{t('tools.workspace.frameNew')}</Button>}
       </div>}
