@@ -406,6 +406,8 @@ test('palette loads saved choices once without tool probes and requires review o
   await installConfigurationWorkspace(page, 'codex', true, false, ['codex', 'kimi_code']);
   await page.goto('/');
   await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
+  // The workbench may read the choices for its own quota line while it starts. Its prompts come last; only what the palette reads is counted.
+  await expect.poll(() => page.evaluate(() => (window as any).workspaceFixture.calls.some((item: any) => item.command === 'query_prompts'))).toBe(true);
   await page.evaluate(() => {
     const host = window as any;
     host.workspaceFixture.calls = [];

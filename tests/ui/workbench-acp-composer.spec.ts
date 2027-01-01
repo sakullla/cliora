@@ -287,6 +287,8 @@ test('a history picker opened from an empty conversation rolls back the placehol
   const openHistory = async () => {
     await input.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(2, 2));
     await page.locator('[data-acp-empty-trigger=mention]').click();
+    // The menu stands on the input, so its head moves once more when the list of files arrives.
+    await expect(page.locator('[data-acp-menu] [data-acp-files-empty]')).toBeVisible();
     await page.locator('[data-mention-history]').click();
     await expect(page.locator('[data-reference-picker]')).toBeVisible();
     await expect(input).toHaveValue(draft);
