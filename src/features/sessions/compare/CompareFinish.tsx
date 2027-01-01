@@ -1,6 +1,9 @@
+import { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { SidePanel } from '../../../components/SidePanel';
 import { Button } from '../../../components/ui';
+import { PageVisibility } from '../../../lib/pageVisibility';
 import { displayPath } from '../../../lib/paths';
 import type { CompareCandidateRecord, RejectedCleanupPlanItem } from './compareGroupModel';
 import type { CompareCleanupState, SessionsRead } from './compareWorkspaceModel';
@@ -15,58 +18,110 @@ const BLOCKED: Record<string, string> = {
   adopted_worktree: 'sessions.compareCleanupShared',
 };
 
-/** After a candidate was adopted: hand it to the review, then remove what the others left. */
-export function CompareFinish({ adopted, reviewable, sessionsRead, reviewed, kept, cleanup, finish, onKeep, onReview }: {
+/**
+ * Compact post-adoption bar above the candidate columns: review in Twiglane first, and open the
+ * cleanup side panel on demand so destructive details never push the candidates off screen.
+ */
+export function CompareFinish({ adopted, reviewable, sessionsRead, reviewed, kept, cleanupOpen, cleanup, finish, onCleanupOpenChange, onKeep, onReview }: {
   adopted: CompareCandidateRecord;
   reviewable: boolean;
   sessionsRead: SessionsRead;
   reviewed: boolean;
   kept: readonly string[];
+  cleanupOpen: boolean;
   cleanup: CompareCleanupState;
   finish: Finish;
+  onCleanupOpenChange: (open: boolean) => void;
   onKeep: (id: string, keep: boolean) => void;
   onReview: () => void;
 }) {
   const { t } = useTranslation();
+  const visible = useContext(PageVisibility);
   const { plan, busy } = finish;
   const targets = plan.filter((item) => !item.blockedReason && !kept.includes(item.candidateId));
   const removed = Object.entries(cleanup.results).filter(([, item]) => item.outcome === 'removed');
   const second = reviewed || (!reviewable && sessionsRead === 'known');
+  const statusText = !reviewable
+    ? t(sessionsRead === 'loading' ? 'sessions.compareSessionsLoading' : sessionsRead === 'failed' ? 'sessions.compareReplyUnread' : 'sessions.compareReviewClosed')
+    : reviewed ? t('sessions.compareReviewOpened')
+      : plan.length === 0 ? t('sessions.compareCleanupNothing') : '';
 
-  return <section className={styles.finish} data-compare-adopted-chain="" aria-label={t('sessions.compareAdoptedNextTitle', { label: adopted.label })}>
-    <h3>{t('sessions.compareAdoptedNextTitle', { label: adopted.label })}</h3>
-    <div className={styles.step} data-compare-step="review" data-done={reviewed || undefined}>
-      <span className={styles.stepMark} aria-hidden="true">{reviewed ? <Icon name="check" size={12} /> : 1}</span>
-      <div className={styles.stepText}>
-        <strong>{t('sessions.compareReviewStep')}</strong>
-        <span className={styles.quiet}>{t(!reviewable ? sessionsRead === 'loading' ? 'sessions.compareSessionsLoading' : sessionsRead === 'failed' ? 'sessions.compareReplyUnread' : 'sessions.compareReviewClosed' : reviewed ? 'sessions.compareReviewOpened' : 'sessions.compareReviewHint')}</span>
+  return <>
+    <section className={styles.finish} data-compare-adopted-chain="" aria-label={t('sessions.compareAdoptedNextTitle', { label: adopted.label })}>
+      <div className={styles.finishInfo}>
+        <span className={styles.finishMark} aria-hidden="true"><Icon name="check" size={12} /></span>
+        <strong className={styles.finishTitle}>{t('sessions.compareAdoptedNextTitle', { label: adopted.label })}</strong>
+        <span className={styles.finishMeta} data-compare-step="review" data-done={reviewed || undefined}>{statusText}</span>
       </div>
-      {reviewable && <Button size="sm" variant={second ? 'secondary' : 'primary'} data-compare-adopted-twiglane="" icon={<Icon name="arrowUpRight" size={13} />} onClick={onReview}>
-        {t('sessions.compareAdoptedTwiglane')}
-      </Button>}
-    </div>
-    <div className={styles.step} data-compare-step="cleanup" data-done={!plan.length || undefined}>
-      <span className={styles.stepMark} aria-hidden="true">{plan.length ? 2 : <Icon name="check" size={12} />}</span>
-      <div className={styles.stepText}>
-        <strong>{t('sessions.compareCleanupTitle')}</strong>
-        <span className={styles.quiet}>{t(plan.length ? 'sessions.compareCleanupDesc' : 'sessions.compareCleanupNothing')}</span>
+      <div className={styles.finishActions}>
+        {reviewable && (
+          <Button
+            size="sm"
+            variant={cleanupOpen || second ? 'secondary' : 'primary'}
+            data-compare-adopted-twiglane=""
+            icon={<Icon name="arrowUpRight" size={13} />}
+            onClick={onReview}
+          >
+            {t('sessions.compareAdoptedTwiglane')}
+          </Button>
+        )}
+        {(plan.length > 0 || removed.length > 0) && (
+          <Button
+            size="sm"
+            variant={!cleanupOpen && second && plan.length > 0 ? 'primary' : 'secondary'}
+            data-compare-cleanup-open=""
+            icon={<Icon name={plan.length > 0 ? 'trash' : 'check'} size={13} />}
+            onClick={() => onCleanupOpenChange(true)}
+          >
+            {cleanup.running
+              ? t('sessions.compareCleaning')
+              : plan.length > 0
+                ? t('sessions.compareCleanupOpen', { count: plan.length })
+                : t('sessions.compareCleanupDoneCount', { count: removed.length })}
+          </Button>
+        )}
       </div>
-    </div>
-    {(plan.length > 0 || removed.length > 0) && <div className={styles.cleanup} data-compare-cleanup-section="">
-      {removed.length > 0 && <div role="status" data-compare-cleanup-done="">
-        {removed.map(([id, item]) => <p key={id} className={styles.removed}><Icon name="check" size={12} />{t('sessions.compareCleanupRemoved', { name: item.label })}<code>{displayPath(item.path)}</code></p>)}
-      </div>}
-      {plan.map((item) => <CleanupRow key={item.candidateId} item={item} result={cleanup.results[item.candidateId]} kept={kept.includes(item.candidateId)} finish={finish} onKeep={onKeep} />)}
-      {cleanup.error && <p className={styles.failure} role="alert" data-compare-cleanup-error="">{cleanup.error}</p>}
-      {plan.length > 0 && <div className={styles.cleanupFoot}>
-        <Button size="sm" variant="ghost" data-compare-check-again="" disabled={busy} icon={<Icon name="refresh" size={13} />} onClick={finish.recheck}>{t('sessions.compareRecheck')}</Button>
-        <Button size="sm" variant={second ? 'danger' : 'secondary'} data-compare-cleanup-submit="" loading={cleanup.running} disabled={busy || !targets.length}
-          icon={<Icon name="trash" size={13} />} onClick={() => void finish.run(targets)}>
+    </section>
+
+    <SidePanel
+      open={cleanupOpen}
+      size="medium"
+      suspended={!visible}
+      title={t('sessions.compareCleanupTitle')}
+      hint={plan.length ? t('sessions.compareCleanupDesc') : undefined}
+      fallbackFocus={() => document.querySelector<HTMLElement>('[data-compare-cleanup-open], [data-compare-adopted-twiglane], [data-compare-workspace]')}
+      onClose={() => onCleanupOpenChange(false)}
+      footer={plan.length > 0 ? <>
+        <Button size="sm" variant="ghost" data-compare-check-again="" disabled={busy} icon={<Icon name="refresh" size={13} />} onClick={finish.recheck}>
+          {t('sessions.compareRecheck')}
+        </Button>
+        <span className={styles.footerGap} />
+        <Button
+          size="sm"
+          variant="danger"
+          data-compare-cleanup-submit=""
+          loading={cleanup.running}
+          disabled={busy || !targets.length}
+          icon={<Icon name="trash" size={13} />}
+          onClick={() => void finish.run(targets)}
+        >
           {cleanup.running ? t('sessions.compareCleaning') : t('sessions.compareCleanupSelected', { count: targets.length })}
         </Button>
-      </div>}
-    </div>}
-  </section>;
+      </> : <>
+        <span className={styles.footerGap} />
+        <Button size="sm" onClick={() => onCleanupOpenChange(false)}>{t('common.dialog.close')}</Button>
+      </>}
+    >
+      <div className={styles.cleanup} data-compare-cleanup-section="">
+        {removed.length > 0 && <div role="status" data-compare-cleanup-done="">
+          {removed.map(([id, item]) => <p key={id} className={styles.removed}><Icon name="check" size={12} />{t('sessions.compareCleanupRemoved', { name: item.label })}<code>{displayPath(item.path)}</code></p>)}
+        </div>}
+        {plan.map((item) => <CleanupRow key={item.candidateId} item={item} result={cleanup.results[item.candidateId]} kept={kept.includes(item.candidateId)} finish={finish} onKeep={onKeep} />)}
+        {!plan.length && !removed.length && <p className={styles.quiet}>{t('sessions.compareCleanupNothing')}</p>}
+        {cleanup.error && <p className={styles.failure} role="alert" data-compare-cleanup-error="">{cleanup.error}</p>}
+      </div>
+    </SidePanel>
+  </>;
 }
 
 function CleanupRow({ item, result, kept, finish, onKeep }: {

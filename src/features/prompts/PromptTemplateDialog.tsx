@@ -97,7 +97,6 @@ export function PromptTemplateDialog({
     <GuideDialog
       open={open}
       title={dialogTitle}
-      hint={t('prompts.template.dialogHint')}
       onClose={onCancel}
       footer={
         <>

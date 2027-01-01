@@ -57,7 +57,7 @@ test('a configuration that is only selected is not in use, and applying it goes 
   await summaryLine(page).click();
   await expect(inUse(page)).toHaveCount(1);
   await expect(inUse(page)).toContainText('主力订阅');
-  await expect(hint(page)).toContainText('也会影响其他沿用全局的项目');
+  await expect(hint(page).locator('[data-quota-switch-scope="global"]')).toHaveText('沿用全局 · 仅影响新会话');
   await expect(hint(page)).toContainText('已选择，尚未应用');
   await hint(page).getByRole('button', { name: '将 备用网关 应用到项目 relay' }).click();
   await expect(inUse(page)).toContainText('备用网关');
@@ -69,7 +69,7 @@ test('a session in another worktree follows the global configuration, not that o
   await page.goto('/');
   await expect(summaryLine(page)).toContainText('主力订阅');
   await summaryLine(page).click();
-  await expect(hint(page)).toContainText('沿用全局配置。切换会修改全局配置');
+  await expect(hint(page).locator('[data-quota-switch-scope="global"]')).toHaveText('沿用全局 · 仅影响新会话');
   await hint(page).getByRole('button', { name: '切换到 备用网关' }).click();
   await expect(inUse(page)).toContainText('备用网关');
   expect(await applied(page)).toMatchObject([{ profileId: 'p2', scope: 'global', projectPath: null }]);
@@ -83,7 +83,7 @@ test('a worktree with a record of its own is named by its folder and switched th
   await applyElsewhere(page, `project:${directory}`, 'p2');
   await expect(summaryLine(page)).toContainText('备用网关');
   await summaryLine(page).click();
-  await expect(hint(page)).toContainText(`只切换此目录的配置，不改全局配置：${directory}`);
+  await expect(hint(page).locator('[data-quota-switch-scope="project"]')).toHaveText(`目录 ${directory} · 仅影响新会话`);
   await hint(page).getByRole('button', { name: '切换到 主力订阅' }).click();
   await expect(inUse(page)).toContainText('主力订阅');
   expect(await applied(page)).toMatchObject([{ profileId: 'p1', scope: 'project', projectPath: directory }]);

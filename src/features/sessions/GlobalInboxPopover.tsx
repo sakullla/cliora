@@ -387,11 +387,6 @@ export function GlobalInboxPanel({
       </header>
 
       <div className={styles.body}>
-        {grouped.blocking.length > 0 && <div className={styles.counts} data-inbox-counts="">
-          <span>{t('sessions.inboxSessions', { count: new Set(grouped.blocking.map(item => item.sessionId)).size })}</span>
-          <span>{t('sessions.inboxRequests', { count: grouped.blocking.filter(item => item.request).length })}</span>
-          <span>{t('sessions.inboxUnread', { count: grouped.done.length + grouped.failed.length })}</span>
-        </div>}
         {totalCount === 0 ? (
           <div className={styles.empty} data-inbox-empty="">
             <Icon name="check" size={18} />
@@ -405,7 +400,6 @@ export function GlobalInboxPanel({
             return (
               <section key={section} className={styles.section} data-inbox-section={section}>
                 <header className={styles.sectionHead}>
-                  <span className={styles.sectionDot} data-section={section} aria-hidden="true" />
                   <h3>{sectionLabel(section)}</h3>
                   <em>{list.length}</em>
                 </header>
@@ -413,10 +407,12 @@ export function GlobalInboxPanel({
                   {list.map((item, index) => {
                     const eligible = inlineActions(section === 'blocking' && onRespondInline ? item.request : undefined);
                     const hasInline = eligible.approve || eligible.deny;
+                    const hasPreview = Boolean(item.request?.preview);
                     const jumpOnlyNote = section === 'blocking' && !hasInline ? jumpReason(item.request) : null;
                     // A key that may not decide points at the reason that is already there.
                     const refused = !!jumpOnlyNote && errors[item.id] === t(jumpOnlyNote);
                     const contentId = `${baseId}${section}-${index}`;
+                    const showSub = !hasPreview && !(section === 'blocking' && jumpOnlyNote);
                     return (
                     <li key={item.id} className={styles.row} data-inbox-row={item.id}
                       onFocus={(event) => { current.current = { index: openButtons().findIndex((button) => event.currentTarget.contains(button)), item }; }}
@@ -428,7 +424,7 @@ export function GlobalInboxPanel({
                         <button
                           type="button"
                           className={styles.rowBtn} data-inbox-open=""
-                          aria-describedby={item.request?.preview ? contentId : undefined}
+                          aria-describedby={hasPreview ? contentId : undefined}
                           aria-keyshortcuts={[eligible.approve && `${modAria}+Enter`, eligible.deny && `${modAria}+Backspace`].filter(Boolean).join(' ') || undefined}
                           title={`${item.title} · ${item.hostLabel}${item.branch ? ` · ${item.branch}` : ''}\n${t('sessions.inboxJumpHint')}`}
                           onClick={() => {
@@ -437,34 +433,35 @@ export function GlobalInboxPanel({
                           }}
                         >
                           <span className={styles.rowIcon} aria-hidden="true">
-                            <ToolIcon toolId={item.toolId} size={16} />
+                            <ToolIcon toolId={item.toolId} size={15} />
                           </span>
                           <span className={styles.rowCopy}>
                             <span className={styles.rowTop}>
                               <strong className={styles.rowTitle}>{item.title}</strong>
+                              {item.targetId !== 'local' && (
+                                <span className={styles.hostTag} data-remote="">
+                                  <Icon name="server" size={10} />
+                                  <span>{item.hostLabel}</span>
+                                </span>
+                              )}
                               {item.waitingElapsed && (
                                 <span className={styles.rowElapsed} data-inbox-elapsed="">
                                   {item.waitingElapsed}
                                 </span>
                               )}
-                              <span
-                                className={styles.hostTag}
-                                data-remote={item.targetId !== 'local' || undefined}
-                              >
-                                {item.targetId !== 'local' && <Icon name="server" size={10} />}
-                                <span>{item.hostLabel}</span>
+                            </span>
+                            {showSub && (
+                              <span className={styles.rowSub}>
+                                <span className={styles.rowDetail} data-section={section}>{item.request ? t(requestKindLabel(item.request)) : item.detail}</span>
+                                {item.branch && (
+                                  <span className={styles.rowBranch} data-inbox-branch="" title={item.branch}>
+                                    <Icon name="branch" size={10} />
+                                    <span>{item.branch}</span>
+                                  </span>
+                                )}
+                                {item.place && <span className={styles.rowPlace}>{item.place}</span>}
                               </span>
-                            </span>
-                            <span className={styles.rowSub}>
-                              <span className={styles.rowDetail} data-section={section}>{item.request ? t(requestKindLabel(item.request)) : item.detail}</span>
-                              {item.branch && (
-                                <span className={styles.rowBranch} data-inbox-branch="" title={item.branch}>
-                                  <Icon name="branch" size={10} />
-                                  <span>{item.branch}</span>
-                                </span>
-                              )}
-                              {item.place && <span className={styles.rowPlace}>{item.place}</span>}
-                            </span>
+                            )}
                           </span>
                         </button>
                         {(section === 'done' || section === 'failed') && (
@@ -482,9 +479,9 @@ export function GlobalInboxPanel({
                           />
                         )}
                       </div>
-                      {(hasInline || jumpOnlyNote || item.request?.preview || errors[item.id]) && (
+                      {(hasInline || jumpOnlyNote || hasPreview || errors[item.id]) && (
                         <div className={styles.inlineArea}>
-                          <AcpRequestContent request={item.request} id={contentId} />
+                          <AcpRequestContent request={item.request} id={contentId} compact />
                           {hasInline ? (
                             <div className={styles.inlineButtons}>
                               {eligible.deny && <Button size="sm" variant="ghost" data-inbox-inline-deny="" {...answerProps(item, 'deny')}>
@@ -513,14 +510,6 @@ export function GlobalInboxPanel({
           })
         )}
       </div>
-      {totalCount > 0 && <footer className={styles.keys} data-inbox-keys="">
-        <span><kbd>↑</kbd><kbd>↓</kbd> {t('sessions.inboxKeysMove')}</span>
-        {grouped.blocking.length > 0 && <>
-          <span><kbd>{modLabel}</kbd><kbd>Enter</kbd> {t('sessions.inboxInlineApprove')}</span>
-          <span><kbd>{modLabel}</kbd><kbd>{isMac ? 'Delete' : 'Backspace'}</kbd> {t('sessions.inboxInlineDeny')}</span>
-        </>}
-        <span><kbd>Enter</kbd> {t('sessions.inboxKeysOpen')}</span>
-      </footer>}
     </div>,
     document.body,
   );

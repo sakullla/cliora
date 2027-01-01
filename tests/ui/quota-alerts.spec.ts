@@ -173,7 +173,7 @@ test('the summary switches the configuration through the protected write and say
   await installQuotaMock(page);
   await page.goto('/');
   await summaryLine(page).click();
-  await expect(hint(page)).toContainText('只保证对之后新建的会话生效');
+  await expect(hint(page).locator('[data-quota-switch-scope="global"]')).toHaveText('沿用全局 · 仅影响新会话');
   await hint(page).getByRole('button', { name: '切换到 备用网关' }).click();
   await expect(page.locator('.toast')).toContainText('运行中的会话可能继续使用原配置');
   await expect(summaryLine(page)).toContainText('备用网关');
@@ -199,7 +199,7 @@ test('a project with its own configuration shows and switches that one', async (
   await page.goto('/');
   await expect(summaryLine(page)).toContainText('备用网关');
   await summaryLine(page).click();
-  await expect(hint(page)).toContainText('只切换项目“relay”的配置，不改全局配置');
+  await expect(hint(page).locator('[data-quota-switch-scope="project"]')).toHaveText('项目“relay” · 仅影响新会话');
   await hint(page).getByRole('button', { name: '切换到 主力订阅' }).click();
   await expect(summaryLine(page)).toContainText('主力订阅');
   expect(await quotaCalls(page, 'apply_registered_native_profile')).toMatchObject([{ profileId: 'p1', scope: 'project', projectPath: '/tmp/repo' }]);

@@ -42,11 +42,15 @@ export function CompareFollowup({ memory, available, primary, onSend }: {
     </div>)}
     {available.length > 0 ? <div className={styles.targets} role="group" aria-label={t('sessions.compareSendTo')}>
       <span className={styles.label} aria-hidden="true">{t('sessions.compareSendTo')}</span>
-      {available.map((item) => <label key={item.id}>
-        <input type="checkbox" checked={targets.includes(item.id)} disabled={busy} data-compare-broadcast-target={item.id}
-          onChange={(event) => toggleFollowupTarget(memory, item.id, event.target.checked)} />
-        <span title={item.label}>{item.label}</span>
-      </label>)}
+      {available.map((item) => {
+        const selected = targets.includes(item.id);
+        return <label key={item.id} className={styles.targetChip} data-selected={selected || undefined} data-disabled={busy || undefined}>
+          <input type="checkbox" checked={selected} disabled={busy} data-compare-broadcast-target={item.id}
+            onChange={(event) => toggleFollowupTarget(memory, item.id, event.target.checked)} />
+          <Icon name="check" size={11} className={styles.chipCheck} aria-hidden="true" />
+          <span title={item.label}>{item.label}</span>
+        </label>;
+      })}
     </div> : <p className={styles.quiet}>{t('sessions.compareNobodyToAsk')}</p>}
     <div className={styles.field}>
       {/* Stays open while a message is on its way: what is typed meanwhile is the next one. */}

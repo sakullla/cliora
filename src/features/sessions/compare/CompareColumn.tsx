@@ -64,37 +64,37 @@ export function CompareColumn({ candidate, session, snapshot, sessionsRead, chan
   ].filter(Boolean);
 
   return <article className={styles.column} data-compare-column={candidate.id} data-current={current || undefined} data-adopted={adopted || undefined} aria-label={candidate.label}>
-    <header className={styles.columnHead}>
-      <ToolIcon toolId={candidate.toolId} size={16} />
-      <strong title={candidate.label}>{candidate.label}</strong>
-      <span className={styles.status} data-status={unread ?? (closed ? 'closed' : metric.status)} data-tone={absent ? undefined : status.tone}>
-        <i aria-hidden="true" />{t(unread === 'loading' ? 'sessions.compareSessionsLoading' : unread ? 'sessions.compareSessionsFailed' : closed ? 'sessions.compareStatusClosed' : status.key)}
-      </span>
+    <header className={styles.columnTop}>
+      <div className={styles.columnHead}>
+        <ToolIcon toolId={candidate.toolId} size={15} />
+        <strong title={candidate.label}>{candidate.label}</strong>
+        {adopted && <span className={styles.adopted} data-compare-adopted=""><Icon name="check" size={11} />{t('sessions.compareAdoptedBadge')}</span>}
+        <span className={styles.status} data-status={unread ?? (closed ? 'closed' : metric.status)} data-tone={absent ? undefined : status.tone}>
+          <i aria-hidden="true" />{t(unread === 'loading' ? 'sessions.compareSessionsLoading' : unread ? 'sessions.compareSessionsFailed' : closed ? 'sessions.compareStatusClosed' : status.key)}
+        </span>
+      </div>
+      <div className={styles.facts}>
+        {candidate.cleanedUp ? <span>{t('sessions.compareCleaned')}</span>
+          : candidate.launchError ? null
+            : metric.diffAvailable ? <span className={styles.amount}>
+              <span data-compare-files-count="">{t(changes?.truncated ? 'sessions.compareFilesAtLeast' : 'sessions.compareFilesChanged', { count: metric.changedFiles })}</span>
+              <span className={styles.plus}>+{metric.additions}</span>
+              <span className={styles.minus}>-{metric.deletions}</span>
+            </span>
+              : <span>{t(loading ? 'sessions.compareLoadingMetrics' : 'sessions.compareDiffUnknown')}</span>}
+        <span data-compare-duration={candidate.finishedAt ?? 'live'}>{timed ? formatDuration(metric.durationMs) : t('sessions.compareTimeUnknown')}</span>
+        {facts.map((fact) => <span key={fact}>{fact}</span>)}
+      </div>
+      {command && <div className={styles.command} data-compare-command={command.exitCode} aria-label={t('sessions.compareLastCommand')}>
+        <Icon name="terminal" size={12} aria-hidden="true" />
+        <code title={hideSecrets(command.text).text}>{hideSecrets(command.text.replace(/\s+/g, ' ')).text}</code>
+        <span data-failed={command.exitCode !== 0 || undefined}>{t('sessions.acpTerminalExit', { code: command.exitCode })}</span>
+      </div>}
     </header>
-    <div className={styles.facts}>
-      {adopted && <span className={styles.adopted} data-compare-adopted=""><Icon name="check" size={12} />{t('sessions.compareAdoptedBadge')}</span>}
-      {candidate.cleanedUp ? <span>{t('sessions.compareCleaned')}</span>
-        : candidate.launchError ? null
-          : metric.diffAvailable ? <span className={styles.amount}>
-            <span data-compare-files-count="">{t(changes?.truncated ? 'sessions.compareFilesAtLeast' : 'sessions.compareFilesChanged', { count: metric.changedFiles })}</span>
-            <span className={styles.plus}>+{metric.additions}</span>
-            <span className={styles.minus}>-{metric.deletions}</span>
-          </span>
-            : <span>{t(loading ? 'sessions.compareLoadingMetrics' : 'sessions.compareDiffUnknown')}</span>}
-      <span data-compare-duration={candidate.finishedAt ?? 'live'}>{timed ? formatDuration(metric.durationMs) : t('sessions.compareTimeUnknown')}</span>
-    </div>
-    {facts.length > 0 && <div className={styles.facts}>{facts.map((fact) => <span key={fact}>{fact}</span>)}</div>}
-
-    {command && <div className={styles.command} data-compare-command={command.exitCode}>
-      <span className={styles.label}>{t('sessions.compareLastCommand')}</span>
-      <code title={hideSecrets(command.text).text}>{hideSecrets(command.text.replace(/\s+/g, ' ')).text}</code>
-      <span data-failed={command.exitCode !== 0 || undefined}>{t('sessions.acpTerminalExit', { code: command.exitCode })}</span>
-    </div>}
 
     <div className={styles.reply} data-compare-reply={reply?.id ?? ''} tabIndex={reply ? 0 : undefined} role={reply ? 'region' : undefined} aria-label={reply ? `${candidate.label} · ${t('sessions.compareLastReply')}` : undefined}>
       {candidate.launchError ? <p className={styles.failure} role="alert">{candidate.launchError}</p>
         : reply ? <>
-          <span className={styles.label}>{t('sessions.compareLastReply')}</span>
           <Suspense fallback={<p className={styles.plain}>{reply.text}</p>}><MarkdownView text={reply.text} tone="chat" /></Suspense>
           {reply.truncated && <p className={styles.quiet}>{t('sessions.compareReplyCut')}</p>}
         </>
@@ -102,7 +102,7 @@ export function CompareColumn({ candidate, session, snapshot, sessionsRead, chan
     </div>
 
     <footer className={styles.actions}>
-      {!adopted && <Button size="sm" data-compare-adopt={candidate.id} disabled={busy || !candidate.sessionId || !!candidate.launchError || !!candidate.cleanedUp}
+      {!adopted && <Button size="sm" variant="secondary" className={styles.adoptBtn} data-compare-adopt={candidate.id} disabled={busy || !candidate.sessionId || !!candidate.launchError || !!candidate.cleanedUp}
         icon={<Icon name="check" size={13} />} onClick={onAdopt}>{t(readopt ? 'sessions.compareReadopt' : 'sessions.compareAdoptAction')}</Button>}
       {session && <Button size="sm" variant="ghost" data-compare-open-session={candidate.sessionId} onClick={() => onOpenSession(session.id)}>{t('sessions.compareOpenSession')}</Button>}
       {session && snapshot && <Button size="sm" variant="ghost" data-compare-inspect-diff={candidate.id} onClick={() => onInspectDiff(session.id)}>{t('sessions.compareInspectDiff')}</Button>}

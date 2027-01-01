@@ -146,7 +146,6 @@ export function QuickHandoffDialog({
     <GuideDialog
       open
       title={t('sessions.quickHandoffTitle')}
-      hint={t('sessions.quickHandoffHint', { title: source.title })}
       onClose={onClose}
       closeDisabled={launching}
       footer={
@@ -220,7 +219,7 @@ export function QuickHandoffDialog({
         </div>
 
         {source.changedFiles.length > 0 && (
-          <div className={styles.filesBox}>
+          <div className={styles.filesRow}>
             <span className={styles.filesHead}>
               <Icon name="branch" size={12} />
               <span>{t('sessions.quickHandoffChangedFiles', { count: source.changedFiles.length })}</span>

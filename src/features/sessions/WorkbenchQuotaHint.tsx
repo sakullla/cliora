@@ -125,12 +125,15 @@ export function WorkbenchQuotaHint({ activeToolId, directory = null, remote = fa
     <QuotaNotice queries={queries} cache={cache} local={remote} onOpen={onOpenPlace && ((place, matter) => onOpenPlace(place, matter ? { queryId: matter.queryId, toolId: matter.toolId } : undefined))} />
     {remote ? (enabled.length > 0 || choices.length > 0) && <p className={styles.note}>{t('sessions.quotaRemote')}</p> : summary && <>
       {open && <div id={panelId} className={styles.panel} role="group" aria-label={t('sessions.quotaCurrent', { tool: toolName })}>
-        <strong className={styles.heading}>{t('sessions.quotaCurrent', { tool: toolName })}</strong>
+        <div className={styles.panelHead}>
+          <strong className={styles.heading}>{toolName}</strong>
+          {known && onOpenPlace && <Button size="sm" variant="ghost" className={styles.link} onClick={() => onOpenPlace('quota', { queryId: lead?.query.id, toolId })}>{t('sessions.quotaOpenAll')}</Button>}
+        </div>
         {!current ? <p className={styles.note} role="status">{t('sessions.quotaChecking')}</p> : !known ? <>
           <p className={styles.note}>{t(current.state === 'unknown' && current.reason === 'directory' ? 'sessions.quotaUnknownDirectory' : 'sessions.quotaUnknownGlobal')}</p>
           {onOpenTool && <Button size="sm" variant="ghost" className={styles.link} onClick={() => onOpenTool(toolId!, 'config')}>{t('sessions.quotaOpenTool')}</Button>}
         </> : readings.length ? readings.map(({ query, entry, metrics, state }) => <div key={query.id} className={styles.reading}>
-          {(readings.length > 1 || !known.profileId) && <span className={styles.note}>{queryName(query)}</span>}
+          {(readings.length > 1 || !known.profileId) && <span className={styles.subLabel}>{queryName(query)}</span>}
           {metrics.map(metric => <div key={metric.id} className={styles.metric}>
             <span>{usageMetricLabel(query.config.program, metric)}</span>
             <strong data-tone={quotaTone(metric, now, lowPct)}>{quotaLeft(metric, now)}</strong>
@@ -139,12 +142,8 @@ export function WorkbenchQuotaHint({ activeToolId, directory = null, remote = fa
           {state !== 'ok' && <p className={styles.note}>{quotaStateNote(state, entry, now)}</p>}
         </div>) : <p className={styles.note}>{t('sessions.quotaNoQuery')}</p>}
         {known?.outdated && <p className={styles.note}>{t('sessions.quotaOutdated')}</p>}
-        {known && onOpenPlace && <Button size="sm" variant="ghost" className={styles.link} onClick={() => onOpenPlace('quota', { queryId: lead?.query.id, toolId })}>{t('sessions.quotaOpenAll')}</Button>}
-        {known && onSwitchProfile && choices.length > 0 && (choices.length > 1 || !profile) && <>
-          <strong className={styles.heading}>{t('sessions.quotaSwitchTitle', { tool: toolName })}</strong>
-          <p className={styles.note} data-quota-switch-scope={known.target.scope}>{scopeNote}</p>
-          {pending && <p className={styles.note}>{t('sessions.quotaPendingNote', { name: choices.find(item => item.profileId === pending.profileId)!.profileName, project: place(pending.target) })}</p>}
-          <ul className={styles.choices}>{choices.map(choice => {
+        {known && onSwitchProfile && choices.length > 0 && (choices.length > 1 || !profile) && <div className={styles.switchSection}>
+          <ul className={styles.choices} aria-label={t('sessions.quotaSwitchTitle', { tool: toolName })}>{choices.map(choice => {
             const inUse = choice.profileId === known.profileId;
             const waits = pending?.profileId === choice.profileId;
             return <li key={choice.profileId}><button type="button" aria-current={inUse || undefined} aria-label={inUse ? undefined : waits ? t('sessions.quotaApplyTo', { name: choice.profileName, project: place(pending!.target) }) : t('sessions.quotaSwitchTo', { name: choice.profileName })}
@@ -153,8 +152,8 @@ export function WorkbenchQuotaHint({ activeToolId, directory = null, remote = fa
               {inUse ? <small>{t('sessions.quotaInUse')}</small> : switching === choice.profileId ? <small role="status">{t('sessions.quotaSwitching')}</small> : waits && <small>{t('sessions.quotaPending')}</small>}
             </button></li>;
           })}</ul>
-          <p className={styles.note}>{blocked || t('sessions.quotaSwitchNote')}</p>
-        </>}
+          <p className={styles.scopeNote} data-quota-switch-scope={known.target.scope} title={blocked || scopeNote}>{blocked || scopeNote}</p>
+        </div>}
       </div>}
       <button type="button" className={styles.summary} data-quota-summary-line="" data-tone={tone} aria-expanded={open} aria-controls={open ? panelId : undefined}
         title={[toolName, name, lead?.tightest ? value : '', note, t('sessions.quotaExpand')].filter(Boolean).join('\n')} onClick={() => setOpen(item => !item)}>

@@ -15,27 +15,32 @@
 .dot[data-tone="warning"] { background: var(--wait); }
 .dot[data-tone="danger"] { background: var(--danger); }
 
-.panel { display: grid; gap: var(--space-1_5); min-width: 0; max-height: min(50vh, 420px); padding: var(--space-2); overflow-y: auto; border-radius: var(--radius); background: var(--surface); }
+.panel { display: grid; gap: var(--space-2); min-width: 0; max-height: min(50vh, 420px); padding: var(--space-2) var(--space-2_5); overflow-y: auto; border-radius: var(--radius); background: var(--surface); }
 /* The switcher of a narrow window is short: the line that folds this away stays in it, below the sessions. */
 :global([data-narrow-session-popover]) .panel { max-height: min(40vh, 300px); }
 :global([data-narrow-session-popover]) .hint:has([data-quota-notice]) .panel { max-height: 180px; }
-.heading { color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.panelHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1_5); min-width: 0; }
+.heading { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.subLabel { color: var(--text-3); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .reading { display: grid; gap: var(--space-1); }
-.metric { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-2); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; }
+.metric { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-2); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.4; }
 .metric > span { overflow-wrap: anywhere; }
 .metric > strong { color: var(--text); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
-.metric > small { grid-column: 1 / -1; }
-.note { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
-.link { justify-self: start; }
+.metric > small { grid-column: 1 / -1; color: var(--text-3); font-size: var(--fs-micro); }
+.note { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.4; overflow-wrap: anywhere; }
+.link { flex: none; height: auto; min-height: 22px; padding: 0 var(--space-1); font-size: var(--fs-micro); }
 
-.choices { display: grid; margin: 0; padding: 0; list-style: none; }
-.choices button { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-height: 28px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius); background: transparent; color: var(--text); font-size: var(--fs-control); text-align: left; cursor: pointer; }
+.switchSection { display: grid; gap: var(--space-1_5); padding-top: var(--space-1_5); border-top: 1px solid var(--line-subtle); }
+.scopeNote { margin: 0; color: var(--text-3); font-size: var(--fs-micro); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.choices { display: grid; gap: var(--space-0_5); margin: 0; padding: 0; list-style: none; }
+.choices button { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1_5); width: 100%; min-height: 26px; padding: 0 var(--space-1_5); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: var(--fs-caption); text-align: left; cursor: pointer; }
 .choices button:hover:not(:disabled) { background: var(--row-hover); }
 .choices button[aria-current] { background: var(--selected); font-weight: var(--fw-semibold); cursor: default; }
 .choices button:disabled { cursor: not-allowed; opacity: .5; }
 .choices button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .choices span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.choices small { flex: none; color: var(--text-2); font-weight: var(--fw-regular); }
+.choices small { flex: none; color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-regular); }
 
 /* The folded sidebar: one 36px target like the sessions above it. */
 .mark { display: grid; flex: none; justify-content: center; padding: var(--space-1) 0; }

@@ -132,9 +132,12 @@ export function CompareWorkspace({ frame, group, memory, sessionsById, sessionsR
   // The two steps that remain stand above the columns.
   const adoptedBefore = useRef(adopted?.id);
   useEffect(() => {
-    if (adoptedBefore.current !== adopted?.id) scroll.current?.scrollTo(0, 0);
+    if (adoptedBefore.current !== adopted?.id) {
+      scroll.current?.scrollTo(0, 0);
+      if (memory.view.state.cleanupOpen) changeCompareView(memory, { state: { cleanupOpen: false } });
+    }
     adoptedBefore.current = adopted?.id;
-  }, [adopted?.id]);
+  }, [adopted?.id, memory]);
 
   const options = useMemo(() => group.candidates.map((item) => ({ value: item.id, label: item.label, title: item.label })), [group.candidates]);
 
@@ -181,8 +184,10 @@ export function CompareWorkspace({ frame, group, memory, sessionsById, sessionsR
           sessionsRead={sessionsRead}
           reviewed={state.reviewed === adopted.id}
           kept={state.kept}
+          cleanupOpen={state.cleanupOpen}
           cleanup={cleanup}
           finish={finish}
+          onCleanupOpenChange={(cleanupOpen) => changeCompareView(memory, { state: { cleanupOpen } })}
           onKeep={(id, keep) => changeCompareView(memory, { state: { kept: keep ? [...state.kept, id] : state.kept.filter((item) => item !== id) } })}
           onReview={() => {
             if (adoptedSession) void onReview(adoptedSession).then((opened) => { if (opened) changeCompareView(memory, { state: { reviewed: adopted.id } }); });

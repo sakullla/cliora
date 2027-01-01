@@ -18,6 +18,8 @@ export type CompareViewState = {
   targets: readonly string[] | null;
   /** Rejected worktrees the user unticked for the cleanup. */
   kept: readonly string[];
+  /** Whether the layered worktree cleanup side panel is open. */
+  cleanupOpen: boolean;
   diff: { open: boolean; left: string; right: string; path: string };
 };
 
@@ -54,7 +56,7 @@ export function newCompareViewMemory(): CompareViewMemory {
   return {
     view: {
       state: {
-        candidateId: null, promptOpen: false, reviewed: null, text: '', excluded: [], targets: null, kept: [],
+        candidateId: null, promptOpen: false, reviewed: null, text: '', excluded: [], targets: null, kept: [], cleanupOpen: false,
         diff: { open: false, left: '', right: '', path: '' },
       },
       followup: { busy: false, outcome: null, error: '', unsent: [] },

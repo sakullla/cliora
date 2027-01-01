@@ -1,6 +1,9 @@
 import { expect, freshPage, test } from './sharedPage';
 import { installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 import { chooseGridLayout, openGridPicker, openStageMenuGridEntry } from './stageMenu';
+import { mock } from '../../scripts/capture-ui-mock.mjs';
+import { installFlowFixture } from '../../scripts/capture-flow-fixtures.mjs';
+import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 
 test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13 Compare)', () => {
   freshPage('viewport resize tests 1440px -> 720px -> 1440px grid collapse & auto-restore');
@@ -343,12 +346,17 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await compareGroupEl.locator('[data-compare-group-summary]').click();
     await expect(duration).toHaveAttribute('data-compare-duration', finished!);
 
-    // Adopt the 2nd candidate -> cleanup section appears for the 2 rejected candidates.
+    // Adopt the 2nd candidate -> compact bar appears first; cleanup panel opens on demand for the 2 rejected candidates.
     await summaryDrawer.locator('[data-compare-adopt]').nth(1).click();
-    await expect(summaryDrawer.locator('[data-compare-cleanup-section]')).toBeVisible();
-    await expect(summaryDrawer.locator('[data-compare-cleanup-row]')).toHaveCount(2);
+    await expect(summaryDrawer.locator('[data-compare-adopted-chain]')).toBeVisible();
+    await expect(summaryDrawer.locator('[data-compare-cleanup-open]')).toBeVisible();
+    await expect(page.locator('[data-compare-cleanup-row]')).toHaveCount(0);
+    await summaryDrawer.locator('[data-compare-cleanup-open]').click();
+    const cleanupPanel = page.locator('dialog[data-side-panel]');
+    await expect(cleanupPanel.locator('[data-compare-cleanup-section]')).toBeVisible();
+    await expect(cleanupPanel.locator('[data-compare-cleanup-row]')).toHaveCount(2);
 
-    const cleanup = summaryDrawer.locator('[data-compare-cleanup-submit]');
+    const cleanup = cleanupPanel.locator('[data-compare-cleanup-submit]');
     await page.waitForFunction(() => (window as any).__releaseChecks?.length === 2);
     await expect(cleanup).toBeDisabled();
     await page.evaluate(() => {
@@ -356,33 +364,104 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
       fixture.__inspectionMode = 'failed';
       fixture.__releaseChecks.forEach((resolve: () => void) => resolve());
     });
-    await expect(summaryDrawer.getByText(/无法确认工作树状态/)).toHaveCount(2);
+    await expect(cleanupPanel.getByText(/无法确认工作树状态/)).toHaveCount(2);
     await expect(cleanup).toBeDisabled();
     await page.evaluate(() => { (window as any).__inspectionMode = 'clean'; });
-    await summaryDrawer.locator('[data-compare-check-again]').click();
+    await cleanupPanel.locator('[data-compare-check-again]').click();
     await expect(cleanup).toBeEnabled();
 
     // Trying to clean up without confirming the dirty rejected worktree is safely blocked!
-    await summaryDrawer.locator('[data-compare-cleanup-submit]').click();
-    await expect(summaryDrawer.locator('[data-compare-cleanup-error]')).toBeVisible();
+    await cleanupPanel.locator('[data-compare-cleanup-submit]').click();
+    await expect(cleanupPanel.locator('[data-compare-cleanup-error]')).toBeVisible();
     expect(await page.evaluate(() => (window as any).__cleanedWorktrees.length)).toBe(0);
 
     // The selected clean tree turns dirty just before the native delete.
     // A resolved IPC is not proof that anything was actually removed.
-    await summaryDrawer.locator('[data-compare-cleanup-row]').first().locator('input').first().uncheck();
+    await cleanupPanel.locator('[data-compare-cleanup-row]').first().locator('input').first().uncheck();
     await page.evaluate(() => { (window as any).__inspectionMode = 'confirm'; });
     await cleanup.click();
-    await expect(summaryDrawer.locator('[data-compare-cleanup-item-error]')).toContainText('Content changed after inspection');
-    await expect(summaryDrawer.locator('[data-compare-cleanup-row]')).toHaveCount(2);
-    await expect(summaryDrawer.locator('[data-compare-cleanup-done]')).toHaveCount(0);
+    await expect(cleanupPanel.locator('[data-compare-cleanup-item-error]')).toContainText('Content changed after inspection');
+    await expect(cleanupPanel.locator('[data-compare-cleanup-row]')).toHaveCount(2);
+    await expect(cleanupPanel.locator('[data-compare-cleanup-done]')).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__closedCandidates)).toEqual([]);
-    await summaryDrawer.locator('[data-compare-cleanup-row]').first().locator('input').first().check();
-    await expect(summaryDrawer.locator('[data-compare-confirm-dirty]')).toHaveCount(2);
-    await summaryDrawer.locator('[data-compare-confirm-dirty]').first().check();
-    await summaryDrawer.locator('[data-compare-confirm-dirty]').last().check();
+    await cleanupPanel.locator('[data-compare-cleanup-row]').first().locator('input').first().check();
+    await expect(cleanupPanel.locator('[data-compare-confirm-dirty]')).toHaveCount(2);
+    await cleanupPanel.locator('[data-compare-confirm-dirty]').first().check();
+    await cleanupPanel.locator('[data-compare-confirm-dirty]').last().check();
     await cleanup.click();
-    await expect(summaryDrawer.locator('[data-compare-cleanup-done]')).toBeVisible();
+    await expect(cleanupPanel.locator('[data-compare-cleanup-done]')).toBeVisible();
     expect(await page.evaluate(() => (window as any).__cleanedWorktrees.length)).toBe(2);
+  });
+
+  test('R6: SessionDistillDialog saves directly without conflict and opens wide diff only on memory or Skill conflicts', async ({ page }) => {
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.addInitScript(mock as (theme: string) => Promise<void>, 'light');
+    await page.addInitScript(installPromptFixtureBridge);
+    await page.addInitScript(installFlowFixture);
+    await page.goto('/');
+    await page.locator('.nav').getByRole('button', { name: '记录', exact: true }).click();
+
+    const panel = page.locator('dialog[data-side-panel]');
+    const openDistill = async (kind: 'prompt' | 'memory' | 'skill') => {
+      await page.locator('[data-message-id="m2"]').first().locator(`[data-distill-action="${kind}"]`).click();
+      await expect(panel).toBeVisible();
+      await expect(panel).toHaveAttribute('data-size', 'medium');
+      await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'source');
+      await expect(panel.locator('[data-distill-preview]')).toHaveCount(0);
+    };
+
+    // 1) Prompt saves in one click without forced preview.
+    await openDistill('prompt');
+    await panel.locator('[data-distill-title]').fill('一键直达提示词');
+    await panel.locator('[data-distill-save]').click();
+    await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'result');
+    await panel.getByRole('button', { name: '留在这里' }).click();
+    await expect(panel).toHaveCount(0);
+
+    // 2) Conflict-free memory saves in one click.
+    await openDistill('memory');
+    await panel.locator('[data-distill-memory-id]').fill('fresh_note');
+    await panel.locator('[data-distill-save]').click();
+    await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'result');
+    await panel.getByRole('button', { name: '留在这里' }).click();
+    await expect(panel).toHaveCount(0);
+
+    // 3) Same-name memory switches to wide diff confirmation before overwriting.
+    await page.evaluate(() => { (window as any).__flow.memories.codex['release-ritual'] = '# Existing memory\n'; });
+    await openDistill('memory');
+    await panel.locator('[data-distill-memory-id]').fill('release-ritual');
+    await panel.locator('[data-distill-save]').click();
+    await expect(panel).toHaveAttribute('data-size', 'wide');
+    await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'confirm');
+    await expect(panel.locator('[data-write-preview="replace"]')).toContainText('Existing memory');
+    await panel.locator('[data-distill-confirm-overwrite]').click();
+    await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'result');
+    await panel.getByRole('button', { name: '留在这里' }).click();
+    await expect(panel).toHaveCount(0);
+
+    // 4) Conflict-free Skill draft saves in one click.
+    await openDistill('skill');
+    await panel.locator('[data-distill-skill-name]').fill('fresh-skill');
+    await panel.locator('[data-distill-save]').click();
+    await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'result');
+    await panel.getByRole('button', { name: '留在这里' }).click();
+    await expect(panel).toHaveCount(0);
+
+    // 5) Conflicting Skill draft with removed files enters wide diff confirmation and requires overwrite consent.
+    await openDistill('skill');
+    await panel.locator('[data-distill-skill-name]').fill('code-review');
+    await panel.locator('[data-distill-save]').click();
+    await expect(panel).toHaveAttribute('data-size', 'wide');
+    await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'confirm');
+    await expect(panel.locator('[data-distill-removed]')).toContainText('references/checklist.md');
+    const confirm = panel.locator('[data-distill-confirm]');
+    await expect(confirm).toBeDisabled();
+    await panel.getByRole('checkbox').check();
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(panel.locator('[data-flow-step]')).toHaveAttribute('data-flow-step', 'result');
+    await panel.getByRole('button', { name: '留在这里' }).click();
+    await expect(panel).toHaveCount(0);
   });
 
 });

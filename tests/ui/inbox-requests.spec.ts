@@ -52,9 +52,14 @@ const settle = (page: Page) => page.evaluate(() => new Promise((done) => request
 
 test('three requests are settled by keyboard, the session in front stays, and a failed one can be tried again', async ({ page }) => {
   await openInbox(page, [run('one'), run('two'), run('three')], { failPermissionRequests: { two: 'Blocked by host' } });
+  const inbox = page.locator('[data-global-inbox]');
+  await expect(inbox.locator('[data-inbox-counts]')).toHaveCount(0);
+  await expect(inbox.locator('[data-inbox-keys]')).toHaveCount(0);
+  await expect(row(page, 'one').locator('[data-request-content]')).toHaveAttribute('data-compact', 'true');
   await expect(row(page, 'one')).toContainText('Back session');
   await expect(row(page, 'one').locator('[data-request-field="command"] pre')).toHaveText('npm run one');
-  await expect(page.locator('[data-global-inbox]')).not.toContainText('"command"');
+  await expect(inbox).not.toContainText('"command"');
+  await expect(inbox).not.toContainText('0 条未读通知');
   // Without a current row the decision keys do nothing.
   await page.keyboard.press('ControlOrMeta+Enter');
   await page.keyboard.press('ArrowDown');
@@ -112,6 +117,28 @@ test('secrets, questions and hidden values cannot be approved by mouse or keyboa
   await page.keyboard.press('Enter');
   await expect(inbox).toHaveCount(0);
   await expect(page.locator('[data-session-id="back"]')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('a command approval and a secret approval fit without scrolling or redundant chrome', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await openInbox(page, [
+    ask('cmd', { command: 'npm run test:unit' }, { title: 'Run' }),
+    ask('secret', { command: 'cliora-secret read canary-secret' }),
+  ]);
+  const inbox = page.locator('[data-global-inbox]');
+  await expect(inbox.locator('[data-inbox-counts]')).toHaveCount(0);
+  await expect(inbox.locator('[data-inbox-keys]')).toHaveCount(0);
+  await expect(row(page, 'cmd').locator('[data-request-content]')).toHaveAttribute('data-compact', 'true');
+  await expect(row(page, 'cmd').locator('[data-request-field="command"] pre')).toHaveText('npm run test:unit');
+  await expect(row(page, 'cmd').locator('[data-inbox-inline-approve]')).toBeVisible();
+  await expect(row(page, 'cmd').locator('[data-inbox-inline-deny]')).toBeVisible();
+  await expect(row(page, 'secret').locator('[data-inbox-jump-only]')).toBeVisible();
+  await expect(row(page, 'secret').locator('[data-inbox-inline-approve]')).toHaveCount(0);
+  const bodyOverflows = await inbox.locator('[data-inbox-section="blocking"]').evaluate((node) => {
+    const scroller = node.parentElement!;
+    return scroller.scrollHeight > scroller.clientHeight + 1;
+  });
+  expect(bodyOverflows).toBe(false);
 });
 
 test('a held key answers one request, also when the system sends it as new presses', async ({ page }) => {
@@ -258,6 +285,9 @@ test('unread parameters, a command in parts and other content are shown, and the
   await expect(broken.locator('[data-inbox-inline-deny]')).toBeVisible();
   const parts = row(page, 'parts');
   await expect(parts.locator('[data-request-field="title"]')).toContainText('Run it');
+  await expect(parts.locator('[data-request-field="command"]')).toContainText('rm');
+  await expect(parts.locator('[data-request-field="command"]')).toContainText('out');
+  await parts.locator('[data-request-toggle]').click();
   await expect(parts.locator('[data-request-field="command"]')).toContainText('-rf');
   await expect(parts.locator('[data-request-field="image"]')).toContainText('图片');
   await opener(page, 'broken').focus();

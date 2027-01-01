@@ -15,7 +15,6 @@ export default {
   template: {
     dialogTitle: '填写提示词参数',
     dialogTitleNamed: '填写参数 · {{title}}',
-    dialogHint: '填入本次使用的参数值，不会修改已保存的提示词原件。',
     enterHint: '按 Enter 确认',
     confirmInsert: '确认插入',
     confirmLaunch: '确认启动',

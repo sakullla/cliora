@@ -15,7 +15,6 @@ export default {
   template: {
     dialogTitle: 'Fill prompt parameters',
     dialogTitleNamed: 'Fill parameters · {{title}}',
-    dialogHint: 'Provide values for this run. The saved prompt template will not be modified.',
     enterHint: 'Press Enter to confirm',
     confirmInsert: 'Insert',
     confirmLaunch: 'Start session',

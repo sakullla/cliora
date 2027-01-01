@@ -130,6 +130,7 @@ for (const count of [2, 4]) {
     for (const [, width] of boxes) expect(width).toBeGreaterThan(200);
     await expect(column(page, 'a').locator('[data-compare-files-count]')).toHaveText('2 个改动文件');
     await expect(column(page, 'a').locator('[data-compare-reply]')).toContainText('每个账号每分钟最多 5 次');
+    await expect(column(page, 'a').locator('[data-compare-reply]')).not.toContainText('最后回复');
     await expectNoOverflow(page);
     expect(await expectOneMainButton(page)).toEqual(['发送追问']);
 
@@ -143,13 +144,24 @@ for (const count of [2, 4]) {
     await expectOneMainButton(page);
 
     await page.locator('[data-compare-adopt="b"]').click();
-    await expect(row(page, 'a')).toBeVisible();
+    await expect(page.locator('[data-compare-adopted-chain]')).toBeVisible();
+    await expect(page.locator('[data-compare-cleanup-open]')).toBeVisible();
+    // Cleanup details stay folded behind the trigger so candidate columns remain in view.
+    await expect(row(page, 'a')).toHaveCount(0);
     await expectNoOverflow(page);
     expect(await expectOneMainButton(page)).toEqual(['交给 Twiglane 审阅']);
     await page.setViewportSize({ width: 1360, height: 860 });
     await expect(columns).toHaveCount(count);
+    const barHeight = (await page.locator('[data-compare-adopted-chain]').boundingBox())!.height;
+    expect(barHeight).toBeLessThan(80);
     await expectNoOverflow(page);
     await expectOneMainButton(page);
+    await page.locator('[data-compare-cleanup-open]').click();
+    await expect(row(page, 'a')).toBeVisible();
+    await expectOneMainButton(page);
+    await page.keyboard.press('Escape');
+    await expect(row(page, 'a')).toHaveCount(0);
+    await expect(page.locator('[data-compare-cleanup-open]')).toBeFocused();
   });
 }
 
@@ -201,6 +213,8 @@ test('the draft of each comparison survives leaving, and a message on its way is
 
 test('the cleanup lists what goes, inspects again, and one failure touches nothing else', async ({ page }) => {
   await open(page, 4, { adopted: 'a' });
+  await expect(row(page, 'b')).toHaveCount(0);
+  await page.locator('[data-compare-cleanup-open]').click();
   await change(page, { trees: {
     '/repo/b': { dirtyFiles: ['M src/login.ts', '?? notes.md'], unmergedCommits: ['def5678 limit logins'], cleanAndMerged: false },
     '/repo/d': { otherRunningSessions: ['d'], cleanAndMerged: false },
@@ -247,14 +261,17 @@ test('the cleanup lists what goes, inspects again, and one failure touches nothi
 
 test('leaving during a cleanup finishes the worktree at hand and starts no other', async ({ page }) => {
   await open(page, 4, { adopted: 'a' });
+  await page.locator('[data-compare-cleanup-open]').click();
   await expect(submit(page)).toHaveText('删除所选 3 个工作树');
   await change(page, { hold: 'cleanup_worktree' });
   await submit(page).click();
   await expect.poll(() => state(page, (value) => value.release.length)).toBe(1);
+  await page.keyboard.press('Escape');
   await page.locator('[data-session-id="a"]').first().click();
   await page.locator('[data-compare-group-summary="cmp"]').click();
-  await expect(submit(page)).toBeDisabled();
   await expect(page.locator('[data-compare-remove]')).toBeDisabled();
+  await page.locator('[data-compare-cleanup-open]').click();
+  await expect(submit(page)).toBeDisabled();
   await release(page);
   await expect(page.locator('[data-compare-cleanup-done]')).toContainText('Claude Code');
   for (const id of ['c', 'd']) await expect(page.locator(`[data-compare-cleanup-item-error="${id}"]`)).toContainText('未处理');
@@ -276,10 +293,15 @@ test('the review comes first, and only one that opened passes the main button on
   await expect(page.locator('[data-pane-session="a"]')).toBeVisible();
   await back();
   await expect(page.locator('[data-compare-step="review"]')).toHaveAttribute('data-done', 'true');
+  expect(await expectOneMainButton(page)).toEqual(['清理其余工作树 (1)']);
+  await page.locator('[data-compare-cleanup-open]').click();
   expect(await expectOneMainButton(page)).toEqual(['删除所选 1 个工作树']);
+  await page.keyboard.press('Escape');
   await page.locator('[data-compare-adopt="b"]').click();
-  await expect(row(page, 'a')).toBeVisible();
+  await expect(row(page, 'a')).toHaveCount(0);
   expect(await expectOneMainButton(page)).toEqual(['交给 Twiglane 审阅']);
+  await page.locator('[data-compare-cleanup-open]').click();
+  await expect(row(page, 'a')).toBeVisible();
 });
 
 test('long English text fits every width in the widest density', async ({ page }) => {
@@ -318,6 +340,8 @@ test('a comparison without any session opens from the sidebar until it is finish
 
   await page.locator('[data-compare-adopt="a"]').click();
   await expect(page.locator('[data-compare-step="review"]')).toContainText('无法从这里发起审阅');
+  expect(await expectOneMainButton(page)).toEqual(['清理其余工作树 (1)']);
+  await page.locator('[data-compare-cleanup-open]').click();
   expect(await expectOneMainButton(page)).toEqual(['删除所选 1 个工作树']);
   await submit(page).click();
   await expect(page.locator('[data-compare-cleanup-done]')).toContainText('Claude Code');
