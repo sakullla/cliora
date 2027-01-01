@@ -295,6 +295,23 @@ test('out-of-workspace file access card approves access and stage menu revokes a
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.revokes.length)).toBe(1);
 });
 
+test('a command card names the variables it adds and hides the values of secrets', async ({ page }) => {
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1', state: 'waiting_permission', pending: ['now'],
+    timeline: [{
+      kind: 'access', id: 'access:now', requestId: 'now', accessKind: 'execute', path: 'D:/shared', detail: 'node run.js', decision: 'pending',
+      environment: [{ name: 'PATH', value: 'D:/tools' }, { name: 'API_KEY', value: 'canary-value' }], diff: null, userPath: null, turnId: 'turn-1', subagent: null,
+    }] as never,
+  })] });
+  await openWorkbench(page);
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock.locator('[data-acp-access-environment]')).toHaveText('PATH=D:/tools\nAPI_KEY=[REDACTED]');
+  await expect(dock.locator('[data-acp-access-masked]')).toHaveText('已隐藏 1 处疑似密钥');
+  await expect(page.locator('body')).not.toContainText('canary-value');
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { seq: 9, state: 'auth_required' }));
+  await expect(page.locator('[data-card="access"]:not([data-docked]) [data-acp-access-environment]')).toBeVisible();
+});
+
 test('a command that may be cut says so on the card and in the record, without other choices', async ({ page }) => {
   const access = (id: string, decision: string, length: number) => ({
     kind: 'access' as const, id: 'access:' + id, requestId: id, accessKind: 'command' as const, path: 'D:/shared', detail: 'x'.repeat(length),

@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
-import { Badge, Button } from '../../../components/ui';
+import { Badge, Button, IconButton } from '../../../components/ui';
 import type { AdapterDescriptor } from '../../../types/native';
 import type { TeamMemberRecord, TeamRecord } from '../../../types/team';
 import { TeamMemberStats } from '../TeamCoordination';
@@ -55,11 +55,12 @@ export function TeamMembers({ team, members, tools, starts, readOnly, busy, onSt
         </div>
         <p className={styles.quiet}>{facts.join(' · ')}{member.model && <> · <span data-team-member-model-badge="">{member.model}</span></>}</p>
         {error && <p className={styles.error} role="alert" data-team-launch-error={member.id}>{error}</p>}
+        {/* One line before and after the start: a second one would move the members below under the pointer. */}
         {(sessionId || !readOnly) && <div className={styles.actions}>
           {!sessionId && <Button size="sm" loading={starting} data-team-launch-member={member.id} onClick={() => onStart(member)}>{t(error ? 'sessions.teamRetryTask' : 'sessions.teamLaunchMember')}</Button>}
           {sessionId && <Button size="sm" data-team-focus-session={member.id} onClick={() => onFocusSession(sessionId)}>{t('sessions.teamFocusSession')}</Button>}
-          {sessionId && member.launchMode === 'acp' && <Button size="sm" variant="ghost" icon={<Icon name="gitCompare" size={13} />} data-team-inspect-diff={member.id} onClick={() => onInspectDiff(sessionId)}>{t('sessions.teamInspectDiff')}</Button>}
-          {sessionId && <Button size="sm" variant="ghost" icon={<Icon name="arrowUpRight" size={13} />} data-team-review-twiglane={member.id} onClick={() => onReview(sessionId)}>{t('sessions.teamReviewTwiglane')}</Button>}
+          {sessionId && member.launchMode === 'acp' && <IconButton size="sm" aria-label={t('sessions.teamInspectDiff')} icon={<Icon name="gitCompare" size={13} />} data-team-inspect-diff={member.id} onClick={() => onInspectDiff(sessionId)} />}
+          {sessionId && <IconButton size="sm" aria-label={t('sessions.teamReviewTwiglane')} icon={<Icon name="arrowUpRight" size={13} />} data-team-review-twiglane={member.id} onClick={() => onReview(sessionId)} />}
           {sessionId && !readOnly && <Button size="sm" variant="ghost" disabled={!!busy} loading={busy === 'stop:' + member.id} data-team-stop-member={member.id} onClick={() => onStop(member)}>{t('sessions.teamStopMember')}</Button>}
         </div>}
         <details className={styles.context}>

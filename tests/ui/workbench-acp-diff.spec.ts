@@ -630,12 +630,14 @@ test('find searches separate edits to one file and accepts a code selection', as
       })),
     })],
   });
+  // The colors come after the text. They must not take a selection away that was made before.
+  let color = () => {};
+  const colored = new Promise<void>((resolve) => { color = resolve; });
+  await page.route('**/acpHighlight-*.js', async (route) => { await colored; await route.continue(); });
   await openWorkbench(page);
   const drawer = await openFileDrawer(page, path);
   const lines = drawer.locator('[data-op="insert"]');
   await expect(lines).toHaveCount(3);
-  // The colors come after the text and draw the line anew, which would drop a selection made before.
-  await expect(lines.first().locator('.tok-keyword')).toBeVisible();
   await drawer.focus();
   await lines.first().evaluate(row => {
     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
@@ -645,6 +647,13 @@ test('find searches separate edits to one file and accepts a code selection', as
     const start = text.textContent!.indexOf('sample');
     window.getSelection()!.setBaseAndExtent(text, start, text, start + 6);
   });
+  const loaded = page.waitForResponse('**/acpHighlight-*.js');
+  color();
+  await (await loaded).finished();
+  // A fixed window: nothing may change while the selection stands.
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => String(window.getSelection()))).toBe('sample');
+  await expect(lines.first().locator('.tok-keyword')).toHaveCount(0);
   await page.keyboard.press('Control+f');
   const field = drawer.locator('[data-acp-diff-find] input');
   const current = drawer.locator('[data-diff-find-current]');
@@ -658,4 +667,5 @@ test('find searches separate edits to one file and accepts a code selection', as
   await expect(current).toContainText('gamma');
   await field.press('Escape');
   await expect(drawer).toBeFocused();
+  await expect(lines.first().locator('.tok-keyword')).toBeVisible();
 });

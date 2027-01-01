@@ -207,6 +207,58 @@ fn uploaded(ids: &[&str]) -> Vec<mobile_protocol::RemoteAcpAttachment> {
 }
 
 #[test]
+fn the_environment_of_a_waiting_command_is_shown_on_the_desktop_only() {
+    use mobile_protocol::RpcRequest;
+    let temp = temp_dir();
+    let directory = temp.path().join("project");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let (io, mut agent) = pair();
+    let (answer_tx, answer_rx) = channel();
+    let worker = std::thread::spawn(move || {
+        initialize(&mut agent, json!({ "protocolVersion": 1, "agentCapabilities": {} }));
+        create(&mut agent, "session-1");
+        let prompt = agent.next_line();
+        agent.send(json!({ "jsonrpc": "2.0", "id": 701, "method": "terminal/create", "params": {
+            "sessionId": "session-1", "command": "node", "args": ["run.js"], "cwd": outside,
+            "env": [{ "name": "PATH", "value": "/tmp/canary-bin" }, { "name": "MODE", "value": "" }]
+        } }));
+        let _ = answer_tx.send(agent.next_line());
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        drain(&mut agent);
+    });
+    let id = open(spec(&std::fs::canonicalize(&directory).unwrap()), io).unwrap().id;
+    prompt_with(&id, "运行", &[], None).unwrap();
+    let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "命令的审批卡");
+    let access = || snapshot_of(&id).timeline.into_iter().find_map(|item| match item {
+        AcpTimelineItem::Access(entry) => Some(entry),
+        _ => None,
+    }).unwrap();
+    let variable = |name: &str, value: &str| AcpEnvVariable { name: name.into(), value: value.into() };
+    assert_eq!(access().environment, [variable("PATH", "/tmp/canary-bin"), variable("MODE", "")]);
+
+    let ctx = phone("env-phone");
+    for request in [
+        RpcRequest::AcpGetSnapshot { session_id: id.clone(), tail_limit: None, before_seq: None },
+        RpcRequest::AcpCatchUp { session_id: id.clone(), after_seq: 0 },
+        RpcRequest::AcpListSessions,
+    ] {
+        let sent = serde_json::to_string(&rpc_ok(&ctx, request)).unwrap();
+        assert!(sent.contains("run.js"), "手机仍收到命令本身");
+        assert!(!sent.contains("canary-bin") && !sent.contains("\"environment\""), "{sent}");
+    }
+
+    respond_access(&id, &card, "deny").unwrap();
+    let answer = answer_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert!(answer.get("error").is_some(), "{answer}");
+    assert_eq!(access().decision, "denied");
+    assert!(access().environment.is_empty(), "答复后不再保留环境变量");
+    close(&id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn a_phone_sends_and_queues_uploaded_files_without_an_approval() {
     use mobile_protocol::{ErrorCode, RpcRequest};
     let temp = temp_dir();

@@ -54,8 +54,8 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::access::AccessKind;
-use super::timeline::{AcpToolCall, AcpToolContent};
+use super::access::{AccessCommand, AccessKind};
+use super::timeline::{AcpEnvVariable, AcpToolCall, AcpToolContent};
 use super::{guard, AcpUpdate, Session};
 use crate::safe_fs::Expect;
 
@@ -69,6 +69,8 @@ pub const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_RELEASED: usize = 32;
 /// Retained characters of a command line or working directory.
 const MAX_LABEL_CHARS: usize = 2_000;
+/// Variables named on the card of a command; a longer list reads as incomplete.
+const MAX_ASKED_VARIABLES: usize = 64;
 /// How long the exit report waits for the output pipes to drain after the
 /// process itself exited (a descendant may still hold them).
 const DRAIN_WAIT: Duration = Duration::from_secs(2);
@@ -791,6 +793,16 @@ impl Session {
         let shell_line = is_shell_line(&command, &args);
         // A shell line is shown as the agent sent it.
         let line = if shell_line { command.trim().to_owned() } else { command_line(&command, &args) };
+        // What the card shows beside the directory. The variables can change what
+        // the command does (PATH, LD_PRELOAD), so they belong to the question.
+        let asked = || AccessCommand {
+            line: label(&line),
+            environment: extra
+                .iter()
+                .take(MAX_ASKED_VARIABLES)
+                .map(|(name, value)| AcpEnvVariable { name: label(name), value: label(value) })
+                .collect(),
+        };
         // Refusals that need no answer come first, so the user is never asked
         // about a command that could not start anyway.
         if guard(&self.terminals).live() >= MAX_TERMINALS {
@@ -821,7 +833,7 @@ impl Session {
                                 AccessKind::Execute,
                                 subagent,
                                 &resolved.path,
-                                Some(label(&line)),
+                                Some(asked()),
                                 rpc_id,
                             )?;
                             let again = channel.resolve(requested)?;
@@ -845,7 +857,7 @@ impl Session {
                                 AccessKind::Execute,
                                 subagent,
                                 &crate::safe_fs::display(&target),
-                                Some(label(&line)),
+                                Some(asked()),
                                 rpc_id,
                             )?;
                             let again =

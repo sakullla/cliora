@@ -392,6 +392,8 @@ export type AcpFileDiff = {
   previousOmitted: boolean;
 };
 
+export type AcpEnvVariable = { name: string; value: string };
+
 /** One file or command access the host served for the agent: an approval card
  *  while pending, then the record of its decision. */
 export type AcpAccess = {
@@ -402,6 +404,8 @@ export type AcpAccess = {
   path: string;
   /** The command line of an execute access. */
   detail: string | null;
+  /** What the agent adds to the environment of that command, while the card waits. Never sent to a phone. */
+  environment?: AcpEnvVariable[];
   decision: AcpAccessDecision;
   /** The id to answer with acp_respond_access while pending; null once decided. */
   requestId: string | null;

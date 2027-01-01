@@ -934,6 +934,7 @@ export function AcpDiff({
       return undefined;
     }
     let cancelled = false;
+    let stopWaiting: (() => void) | undefined;
     void import('./acpHighlight').then((module) => Promise.all([
       oldText != null
         ? (cachedOld ? Promise.resolve(cachedOld) : module.highlight(oldText, language).then((runs) => {
@@ -949,12 +950,22 @@ export function AcpDiff({
           }),
     ])).then(([oldRuns, newRuns]) => {
       if (cancelled) return;
-      setSyntaxLines({
+      const apply = () => setSyntaxLines({
         oldLines: oldRuns ? splitHighlightLines(oldRuns) : null,
         newLines: newRuns ? splitHighlightLines(newRuns) : null,
       });
+      // The colors draw the lines anew, which drops a selection inside them: they wait for its end.
+      const selecting = () => {
+        const selection = window.getSelection();
+        return !!selection && !selection.isCollapsed && !!rootRef.current
+          && (rootRef.current.contains(selection.anchorNode) || rootRef.current.contains(selection.focusNode));
+      };
+      if (!selecting()) { apply(); return; }
+      const retry = () => { if (!selecting()) { stopWaiting?.(); apply(); } };
+      stopWaiting = () => document.removeEventListener('selectionchange', retry);
+      document.addEventListener('selectionchange', retry);
     }).catch(() => {});
-    return () => { cancelled = true; };
+    return () => { cancelled = true; stopWaiting?.(); };
   }, [syntaxEligible, language, sessionId, oldText, newText]);
 
   const heading = label ?? (oldText == null ? t('sessions.acpDiffNew', { path }) : t('sessions.acpDiffEdit', { path }));

@@ -237,7 +237,10 @@ test('a Skill draft says what it replaces, asks again after a refusal, and opens
   await expect(panel(page).locator('[data-distill-name-invalid]')).toHaveCount(0);
   await panel(page).locator('[data-distill-preview]').click();
   await step(page, 'confirm');
-  await expect(panel(page).locator('[data-write-preview]')).toContainText('将整体替换现有的同名 Skill（3 个文件）');
+  // Against the text that is there now, with the files that go away by name.
+  await expect(panel(page).locator('[data-write-preview="replace"]')).toContainText('Version review-1');
+  await expect(panel(page).locator('[data-distill-removed]')).toContainText('覆盖后会删除这 2 个文件');
+  await expect(panel(page).locator('[data-distill-removed] li')).toHaveText(['references/checklist.md', 'scripts/run.sh']);
   const confirm = panel(page).locator('[data-distill-confirm]');
   const overwrite = panel(page).getByRole('checkbox');
   await expect(confirm).toBeDisabled();
@@ -247,6 +250,7 @@ test('a Skill draft says what it replaces, asks again after a refusal, and opens
   await expect(panel(page).getByRole('alert')).toContainText('已有同名 Skills 包');
   await expect(overwrite).not.toBeChecked();
   await expect(confirm).toBeDisabled();
+  await expect(panel(page).locator('[data-write-preview]')).toContainText('Version edited-elsewhere');
   await overwrite.check();
   await confirm.click();
   await step(page, 'result');

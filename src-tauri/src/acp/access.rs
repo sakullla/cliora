@@ -26,7 +26,7 @@ use std::sync::mpsc::{channel, Sender};
 
 use serde_json::{json, Value};
 
-use super::timeline::{AcpAccess, AcpFileDiff, AcpTimelineItem};
+use super::timeline::{AcpAccess, AcpEnvVariable, AcpFileDiff, AcpTimelineItem};
 use super::{guard, AcpUpdate, Session};
 
 /// What an access does.
@@ -115,6 +115,12 @@ impl AccessAnswer {
     }
 }
 
+/// The command an execute access asks for, as its card shows it.
+pub(super) struct AccessCommand {
+    pub line: String,
+    pub environment: Vec<AcpEnvVariable>,
+}
+
 /// An approval card still waiting for its answer.
 pub(crate) struct PendingAccess {
     pub request_id: String,
@@ -171,6 +177,7 @@ impl Session {
             access_kind: kind.as_str(),
             path: path.to_owned(),
             detail,
+            environment: Vec::new(),
             decision: "inside",
             request_id: None,
             diff: None,
@@ -198,10 +205,10 @@ impl Session {
         kind: AccessKind,
         subagent: Option<&str>,
         path: &str,
-        detail: Option<String>,
+        command: Option<AccessCommand>,
         rpc_id: Option<&Value>,
     ) -> Result<String, String> {
-        self.authorize(kind, subagent, path, detail, None, rpc_id)
+        self.authorize(kind, subagent, path, command, None, rpc_id)
     }
 
     /// Decide an access the user's own action asks for outside any turn (an
@@ -219,10 +226,11 @@ impl Session {
         kind: AccessKind,
         subagent: Option<&str>,
         path: &str,
-        detail: Option<String>,
+        command: Option<AccessCommand>,
         user_path: Option<&str>,
         rpc_id: Option<&Value>,
     ) -> Result<String, String> {
+        let (detail, environment) = command.map_or((None, Vec::new()), |command| (Some(command.line), command.environment));
         let by_user = user_path.is_some();
         let user_path = user_path.map(ToOwned::to_owned);
         let automatic = if self.yolo() {
@@ -240,6 +248,7 @@ impl Session {
                 access_kind: kind.as_str(),
                 path: path.to_owned(),
                 detail,
+                environment: Vec::new(),
                 decision,
                 request_id: None,
                 diff: None,
@@ -288,6 +297,7 @@ impl Session {
                     access_kind: kind.as_str(),
                     path: path.to_owned(),
                     detail,
+                    environment: Vec::new(),
                     decision: "withdrawn",
                     request_id: None,
                     diff: None,
@@ -305,6 +315,7 @@ impl Session {
             access_kind: kind.as_str(),
             path: path.to_owned(),
             detail,
+            environment,
             decision: "pending",
             request_id: Some(request_id),
             diff: None,
@@ -326,6 +337,7 @@ impl Session {
         let _order = self.order();
         if let Some(mut entry) = self.access_entry(&id) {
             entry.decision = decision;
+            entry.environment.clear();
             entry.request_id = None;
             self.record_access(entry);
         }

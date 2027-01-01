@@ -13,7 +13,7 @@ import { native, nativeAvailable } from '../../lib/native';
 import type { AdapterDescriptor, MemoryTarget } from '../../types/native';
 import type { SavedAsset } from '../../lib/savedAsset';
 import { displayPath } from '../../lib/paths';
-import type { SkillManifest, SkillPackage } from '../../types/resources';
+import type { SkillImportPreview, SkillManifest, SkillPackage } from '../../types/resources';
 import { SkillManifestView, isSkillManifest } from '../tools/SkillManifestView';
 import { contextExcerpt, safeTruncatePreservingSecrets } from '../../lib/contextText';
 import { inspectMemory, writeMemoryDraft, type MemoryConflict } from '../memory/memoryWrites';
@@ -112,7 +112,11 @@ function buildMemoryDraftText(title: string, sourceText: string): string {
   ].join('\n');
 }
 
-type Checked = { conflict: MemoryConflict | null; again: boolean; manifest: SkillManifest | null };
+type Checked = {
+  conflict: MemoryConflict | null; again: boolean; manifest: SkillManifest | null;
+  /** The package of the same name that the Skill draft would replace. */
+  replaces: SkillImportPreview | null;
+};
 type Draft = { title: string; tags: string; body: string; memoryId: string; skillName: string };
 
 /**
@@ -285,14 +289,20 @@ export function SessionDistillDialog({
   function preview() {
     return act(async current => {
       const conflict = request.kind === 'memory' ? await inspectMemory(memoryTarget!, cleanMemoryId) : null;
+      const replaces = request.kind === 'skill' && skillMatch ? await readReplaced() : null;
       // The issues are a hint: without them the text itself is still there to review.
       const manifest = request.kind === 'skill' ? await native.analyzeSkillDocument(cleanSkill, skillBody).catch(() => null) : null;
-      if (current() && liveTarget.current === targetKey) setChecked({ conflict, again: false, manifest: isSkillManifest(manifest) ? manifest : null });
+      if (current() && liveTarget.current === targetKey) setChecked({ conflict, again: false, manifest: isSkillManifest(manifest) ? manifest : null, replaces });
     });
   }
 
+  async function readReplaced() {
+    const found = await native.previewSkillDraft(cleanSkill, skillBody);
+    return found.existingDigest ? found : null;
+  }
+
   function write() {
-    if (!checked || skillMatch && !skillOverwrite && request.kind === 'skill') return;
+    if (!checked || checked.replaces && !skillOverwrite) return;
     return act(async current => {
       if (request.kind === 'prompt') {
         const cleanTitle = title.trim();
@@ -308,7 +318,7 @@ export function SessionDistillDialog({
         const result = await writeMemoryDraft(target, cleanMemoryId, body, checked.conflict, current);
         if (!result) return;
         if (result.conflict) {
-          if (current() && liveTarget.current === targetKey) setChecked({ conflict: result.conflict, again: true, manifest: null });
+          if (current() && liveTarget.current === targetKey) setChecked({ conflict: result.conflict, again: true, manifest: null, replaces: null });
           return;
         }
         window.dispatchEvent(new CustomEvent('cliora:memories-changed', { detail: { toolId: target.toolId } }));
@@ -318,9 +328,11 @@ export function SessionDistillDialog({
           message: t('records.reader.distillMemorySaved', { tool: selectedMemoryTool!.name, id: cleanMemoryId }), path,
         });
       } else {
-        const pkg = await native.saveSkillDraft(cleanSkill, skillBody, skillMatch ? skillMatch.digest : null).catch(error => {
-          // The package of that name may have changed: read the list again and ask for the overwrite anew.
+        const pkg = await native.saveSkillDraft(cleanSkill, skillBody, checked.replaces?.existingDigest ?? null).catch(async error => {
+          // The package of that name may have changed: compare again and ask for the overwrite anew.
           if (current()) { setSkillOverwrite(false); setRetry(value => value + 1); }
+          const replaces = await readReplaced().catch(() => checked.replaces);
+          if (current()) setChecked({ ...checked, replaces, again: replaces?.existingDigest !== checked.replaces?.existingDigest });
           throw error;
         });
         if (current()) setSaved({ asset: { kind: 'skill', id: pkg.id }, message: t('records.reader.distillSkillSaved', { name: cleanSkill }), path: null });
@@ -329,7 +341,12 @@ export function SessionDistillDialog({
   }
 
   const conflict = checked?.conflict ?? null;
-  const step: FlowStep = saved ? 'result' : !checked ? 'source' : saving || conflict || request.kind === 'skill' && skillMatch ? 'confirm' : 'preview';
+  const replaces = checked?.replaces ?? null;
+  const replacedDocument = replaces?.changes.find(file => file.path === 'SKILL.md');
+  /** A document that does not appear among the changes stays as it is; one without a text is not readable here. */
+  const replacedText = !replaces ? null : replacedDocument ? replacedDocument.before : skillBody;
+  const removedFiles = replaces?.changes.filter(file => file.beforeSize !== null && file.afterSize === null).map(file => file.path) ?? [];
+  const step: FlowStep = saved ? 'result' : !checked ? 'source' : saving || conflict || replaces ? 'confirm' : 'preview';
   const dialogTitle = request.kind === 'prompt' ? t('records.reader.distillPromptTitle')
     : request.kind === 'skill' ? t('records.reader.distillSkillTitle')
       : conflict && !saved ? t('records.reader.distillMemoryConflictTitle') : t('records.reader.distillMemoryTitle');
@@ -360,7 +377,7 @@ export function SessionDistillDialog({
         <Button
           variant="primary"
           loading={saving}
-          disabled={request.kind === 'skill' && !!skillMatch && !skillOverwrite}
+          disabled={!!replaces && !skillOverwrite}
           data-distill-confirm=""
           data-distill-confirm-overwrite={conflict ? '' : undefined}
           onClick={() => void write()}
@@ -393,8 +410,12 @@ export function SessionDistillDialog({
           <p className={styles.place}><strong>{t('records.reader.distillPlace')}</strong> {place}</p>
           {conflict?.path && <p className={styles.place}>{displayPath(conflict.path)}</p>}
           {request.kind === 'prompt' && tags.trim() && <p className={styles.place}><strong>{t('records.reader.distillTagsShort')}</strong> {maskPlainSecrets(tags).text}</p>}
-          {request.kind === 'skill' && skillMatch && <>
-            <p className={styles.conflictNote} role="status">{t('records.reader.distillSkillConflictNote', { name: skillMatch.name })}</p>
+          {replaces && <>
+            <p className={styles.conflictNote} role="status">{t('records.reader.distillSkillConflictNote', { name: replaces.name })}</p>
+            {removedFiles.length > 0 && <div className={styles.conflictNote} data-distill-removed="">
+              {t('records.reader.distillSkillRemoves', { count: removedFiles.length })}
+              <ul className={styles.removed}>{removedFiles.map(path => <li key={path}><code>{path}</code></li>)}</ul>
+            </div>}
             <label className={styles.checkboxRow}>
               <input disabled={saving} type="checkbox" checked={skillOverwrite} onChange={(event) => setSkillOverwrite(event.currentTarget.checked)} />
               <span>{t('records.reader.distillSkillOverwrite')}</span>
@@ -403,8 +424,8 @@ export function SessionDistillDialog({
           {checked.manifest && <SkillManifestView manifest={checked.manifest} directory={cleanSkill} />}
           <WritePreview
             title={request.kind === 'prompt' ? maskPlainSecrets(title.trim()).text : request.kind === 'skill' ? 'SKILL.md' : cleanMemoryId}
-            current={conflict?.currentContent ?? null} next={request.kind === 'skill' ? skillBody : request.kind === 'prompt' ? body.trim() : body} changedAgain={checked.again}
-            note={request.kind === 'prompt' ? t('records.reader.distillNewPrompt') : request.kind === 'skill' ? skillMatch ? t('records.reader.distillSkillReplaces', { count: skillMatch.fileCount }) : t('records.reader.distillNewSkill') : undefined} />
+            current={replaces ? replacedText : conflict?.currentContent ?? null} next={request.kind === 'skill' ? skillBody : request.kind === 'prompt' ? body.trim() : body} changedAgain={checked.again}
+            note={request.kind === 'prompt' ? t('records.reader.distillNewPrompt') : request.kind === 'skill' ? replaces ? t('records.reader.distillSkillUnreadable') : t('records.reader.distillNewSkill') : undefined} />
         </>}
 
         {!checked && request.kind === 'prompt' && (

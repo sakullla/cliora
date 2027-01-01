@@ -780,6 +780,7 @@ export const native = {
   setSkillInLibrary: (id: string, inLibrary: boolean) => command<void>('set_skill_in_library', { id, inLibrary }),
   previewSkillLocal: (source: string) => command<SkillImportPreview>('preview_skill_local', { source }),
   importSkillLocal: (source: string, expectedNew: string | null, expectedExisting: string | null) => command<SkillPackage>('import_skill_local', { source, expectedNew, expectedExisting }),
+  previewSkillDraft: (name: string, content: string) => command<SkillImportPreview>('preview_skill_draft', { name, content }),
   saveSkillDraft: (name: string, content: string, expectedExisting: string | null = null) => command<SkillPackage>('save_skill_draft', { name, content, expectedExisting }),
   previewSkillHttpsZip: (source: string, subdirectory: string | null) => command<SkillImportPreview>('preview_skill_https_zip', { source, subdirectory }),
   listSkillZipEntries: (source: string, local: boolean) => command<string[]>('list_skill_zip_entries', { source, local }),

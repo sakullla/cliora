@@ -5,7 +5,7 @@ import type { AcpAccess } from '../../../types/acp';
 import { AcpDiff } from './AcpDiff';
 import { AcpMoreMenu } from './AcpMoreMenu';
 import { viewContextNode } from './AcpPermissionCard';
-import { accessDetailCut } from '../requestPreview';
+import { accessCut, accessEnvironment } from '../requestPreview';
 import { splitMatchRuns } from './acpSearch';
 import { accessAutomatic, accessDecisionKey, accessKindKey, accessTitleKey, displayPath, visibleControls } from './acpView';
 import composerStyles from './acpComposer.module.css';
@@ -93,7 +93,10 @@ export function AcpAccessCard({
   const actionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const kind = t(accessKindKey(access.accessKind));
   const pending = access.decision === 'pending';
-  const cut = accessDetailCut(access.detail);
+  const cut = accessCut(access);
+  const environment = pending ? accessEnvironment(access.environment) : null;
+  const environmentFacts = environment && <><dt>{t('sessions.inboxField_env')}</dt><dd><code data-acp-access-environment="">{environment.text}</code></dd></>;
+  const maskedNote = !!environment?.masked && <p className={styles.truncatedNote} data-acp-access-masked="">{t('sessions.inboxMasked', { count: environment.masked })}</p>;
 
   if (pending && answerable && access.requestId && dockedReceipt && !docked) {
     // The dock says what is asked (its title); the timeline only keeps the place, so
@@ -194,7 +197,9 @@ export function AcpAccessCard({
         <dl className={styles.accessFacts}>
           <dt>{t('sessions.acpAccessPath')}</dt><dd><code>{renderRuns(access.path, searchQuery, searchCase)}</code></dd>
           {access.detail && <><dt>{t('sessions.acpAccessCommand')}</dt><dd><code>{renderRuns(access.detail, searchQuery, searchCase)}</code></dd></>}
+          {environmentFacts}
         </dl>
+        {maskedNote}
         {cut && <p className={styles.truncatedNote} data-acp-access-incomplete="">{t('sessions.inboxIncomplete')}</p>}
         <p className={styles.note}>{byUser ? t('sessions.acpAccessUserHint', { tool: toolName }) : t('sessions.acpAccessOutsideHint')}</p>
         <div className={composerStyles.askFooter}>
@@ -267,7 +272,9 @@ export function AcpAccessCard({
       <dl className={styles.accessFacts}>
         <dt>{t('sessions.acpAccessPath')}</dt><dd><code>{renderRuns(access.path, searchQuery, searchCase)}</code></dd>
         {access.detail && <><dt>{t('sessions.acpAccessCommand')}</dt><dd><code>{renderRuns(access.detail, searchQuery, searchCase)}</code></dd></>}
+        {environmentFacts}
       </dl>
+      {maskedNote}
       {cut && <p className={styles.truncatedNote} data-acp-access-incomplete="">{t('sessions.inboxIncomplete')}</p>}
       <p className={styles.note}>{byUser ? t('sessions.acpAccessUserHint', { tool: toolName }) : t('sessions.acpAccessOutsideHint')}</p>
       <div className={styles.cardActions}>

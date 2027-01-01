@@ -127,7 +127,7 @@ pub use services::AcpClientServices;
 pub use transport::{AcpEndpointSettings, EndpointAuthMode, EndpointKind, EndpointSummary, TransportError, TransportStatus};
 pub use terminal::{AcpTerminal, AcpTerminalExit};
 pub use timeline::{
-    AcpAccess, AcpAttachmentLabel, AcpCompaction, AcpElicitation, AcpFileDiff, AcpMessage, AcpNotice,
+    AcpAccess, AcpAttachmentLabel, AcpCompaction, AcpElicitation, AcpEnvVariable, AcpFileDiff, AcpMessage, AcpNotice,
     AcpPermissionOption, AcpPermissionRequest, AcpPlanItem, AcpSubagent, AcpTimelineItem, AcpToolCall,
     AcpToolContent, AcpToolLocation, AcpTurnEnd,
 };

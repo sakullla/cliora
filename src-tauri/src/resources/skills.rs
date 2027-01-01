@@ -1295,6 +1295,11 @@ fn draft_candidate(name: &str, content: &str) -> Result<Candidate, String> {
     })
 }
 
+/// Compare a draft with the package of that name in the library. Writes nothing.
+pub fn preview_draft(db: &Database, name: &str, content: &str) -> Result<SkillImportPreview, String> {
+    preview_candidate(db, &draft_candidate(name, content)?)
+}
+
 /// Save a user-confirmed `SKILL.md` draft directly into the local Skill library,
 /// preserving name/manifest validation and same-name CAS conflict checks.
 pub fn save_draft(
@@ -2922,6 +2927,14 @@ mod draft_tests {
         assert_eq!(created.source_kind, "draft");
         assert_eq!(created.file_count, 1);
         assert!(created.in_library);
+
+        // The comparison names the package it was made with and writes nothing.
+        let compared = preview_draft(&db, "release-check", "---\nname: release-check\ndescription: New\n---\n").expect("preview");
+        assert_eq!(compared.existing_digest.as_deref(), Some(created.digest.as_str()));
+        assert_eq!(compared.changes.len(), 1);
+        assert_eq!(compared.changes[0].before.as_deref(), Some(v1));
+        assert!(preview_draft(&db, "other", v1).expect("preview of a new name").existing_digest.is_none());
+        assert_eq!(list(&db).expect("list").len(), 1);
 
         // Without expected_existing digest, overwriting a same-name package with different content is rejected.
         let v2 = "---\nname: release-check\ndescription: Updated checklist\n---\n\n# Steps\n1. Run all checks\n";

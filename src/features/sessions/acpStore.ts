@@ -220,7 +220,7 @@ function inboxRequest(item: AcpTimelineItem, id: string): AcpInboxRequest | null
     if (secret) return { ...base, label: '', redline: true, redlineReason: 'prompt_secret_redline' };
     const source: RequestSource = {
       kind: 'access', title: item.path,
-      access: { kind: item.accessKind, path: item.path, detail: item.detail, userPath: item.userPath },
+      access: { kind: item.accessKind, path: item.path, detail: item.detail, userPath: item.userPath, environment: item.environment },
     };
     return {
       ...base,

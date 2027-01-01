@@ -31,6 +31,7 @@ use crate::mobile_remote::attention::{
     RemoteProjectHostMap,
 };
 use crate::mobile_remote::events::{
+    strip_desktop_only,
     acp_catch_up, publish_acp_worktree_changed, publish_permission_profile_changed,
     publish_session_meta_updated,
 };
@@ -304,7 +305,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             let snap = crate::acp::reconnect(&session_id).map_err(map_session_error)?;
             let total_items = snap.timeline.len();
             Ok(RpcResponse::AcpSnapshot {
-                session: to_json(&snap)?,
+                session: session_json(&snap)?,
                 has_more_history: false,
                 oldest_seq: None,
                 total_items: Some(total_items),
@@ -315,7 +316,7 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 crate::acp::resume_after_reconnect(&session_id).map_err(map_session_error)?;
             let total_items = snap.timeline.len();
             Ok(RpcResponse::AcpSnapshot {
-                session: to_json(&snap)?,
+                session: session_json(&snap)?,
                 has_more_history: false,
                 oldest_seq: None,
                 total_items: Some(total_items),
@@ -2899,6 +2900,7 @@ fn serialize_acp_session_with_meta(
     meta: Option<&RemoteSessionMeta>,
 ) -> Option<Value> {
     let mut val = serde_json::to_value(snap).ok()?;
+    strip_desktop_only(&mut val);
     if let Some(obj) = val.as_object_mut() {
         if let Some(m) = meta {
             if let Some(ref title) = m.custom_title {
@@ -3594,6 +3596,12 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<Value, RpcErrorPayload> {
     })
 }
 
+fn session_json(snapshot: &crate::acp::AcpSessionSnapshot) -> Result<Value, RpcErrorPayload> {
+    let mut value = to_json(snapshot)?;
+    strip_desktop_only(&mut value);
+    Ok(value)
+}
+
 fn is_persistent_permission_kind(kind: &str) -> bool {
     let normalized = kind.trim().to_ascii_lowercase();
     matches!(normalized.as_str(), "allow_always" | "reject_always")
@@ -3694,7 +3702,7 @@ fn finalize_fork_target(
         crate::acp::ForkTarget::Endpoint(snapshot) => {
             let total_items = snapshot.timeline.len();
             Ok(RpcResponse::AcpSnapshot {
-                session: to_json(&*snapshot)?,
+                session: session_json(&snapshot)?,
                 has_more_history: false,
                 oldest_seq: None,
                 total_items: Some(total_items),
@@ -3731,7 +3739,7 @@ fn finalize_fork_target(
             let snap = crate::acp::snapshot(&new_id).map_err(map_session_error)?;
             let total_items = snap.timeline.len();
             Ok(RpcResponse::AcpSnapshot {
-                session: to_json(&snap)?,
+                session: session_json(&snap)?,
                 has_more_history: false,
                 oldest_seq: None,
                 total_items: Some(total_items),

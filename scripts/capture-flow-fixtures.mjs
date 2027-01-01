@@ -86,6 +86,14 @@ export function installFlowFixture() {
       return document(at.toolId, id);
     }
     if (command === 'list_skill_packages') return structuredClone(flow.packages);
+    if (command === 'preview_skill_draft') {
+      const existing = flow.packages.find(item => item.name === args.name);
+      const file = (path, before, after) => ({ path, before, after, beforeSize: before === null && path === 'SKILL.md' ? null : 90, afterSize: after === null ? null : 90, beforeDigest: null, afterDigest: null });
+      return {
+        name: args.name, source: `draft:${args.name}`, digest: 'draft', fileCount: 1, compatibility: null, manifest: manifest(args.name), existingDigest: existing?.digest ?? null, changedFiles: [],
+        changes: [file('SKILL.md', existing ? text(args.name, existing.digest) : null, args.content), ...(existing ? ['references/checklist.md', 'scripts/run.sh'].map(path => file(path, null, null)) : [])],
+      };
+    }
     if (command === 'save_skill_draft') {
       const existing = flow.packages.find(item => item.name === args.name);
       if (existing && existing.digest !== args.expectedExisting) throw { message: '已有同名 Skills 包且内容不同；请比较变更文件后明确更新' };

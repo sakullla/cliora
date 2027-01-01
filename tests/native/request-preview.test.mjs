@@ -135,6 +135,24 @@ const accessRequest = (extra) => acpInboxRequests({ state: 'waiting_permission',
   { kind: 'access', id: 'a', requestId: 'a', turnId: 't', accessKind: 'execute', path: '/out', detail: null, userPath: null, diff: null, decision: 'pending', ...extra },
 ] })[0];
 
+test('the environment of a command outside the directory is shown, without its secrets', () => {
+  const env = (...pairs) => pairs.map(([name, value]) => ({ name, value }));
+  const plain = accessRequest({ detail: 'node run.js', environment: env(['PATH', '/tmp/evil'], ['MODE', ''], ['NOTE', 'a\nPATH=/bin']) });
+  assert.deepEqual(texts(plain.preview, 'env'), ['PATH=/tmp/evil\nMODE=\nNOTE="a\\nPATH=/bin"']);
+  assert.deepEqual(inlineActions(plain), { approve: true, deny: true });
+  const secret = accessRequest({ environment: env(['API_KEY', 'canary'], ['MODE', 'x']) });
+  assert.deepEqual(texts(secret.preview, 'env'), ['API_KEY=[REDACTED]\nMODE=x']);
+  assert.doesNotMatch(JSON.stringify({ ...secret, source: null }), /canary/);
+  assert.deepEqual(inlineActions(secret), { approve: false, deny: true });
+  assert.deepEqual(previewModule.accessEnvironment(env(['API_KEY', 'canary'])), { text: 'API_KEY=[REDACTED]', masked: 1 });
+  assert.equal(previewModule.accessEnvironment(undefined), null);
+  // Another value is another request.
+  assert.equal(sameInboxApproval(plain, accessRequest({ detail: 'node run.js', environment: env(['PATH', '/other'], ['MODE', ''], ['NOTE', 'a\nPATH=/bin']) })), false);
+  for (const environment of [Array.from({ length: 64 }, (_, index) => ({ name: `V${index}`, value: '1' })), env(['PATH', 'p'.repeat(2000)])]) {
+    assert.deepEqual(inlineActions(accessRequest({ environment })), { approve: false, deny: true });
+  }
+});
+
 test('a list or text that reached the limit of the host is not whole', () => {
   const only = { approve: false, deny: true };
   const both = { approve: true, deny: true };
@@ -193,6 +211,7 @@ test('the limits are those of the host', () => {
   const terminal = read('src/acp/terminal.rs');
   all(caps(terminal, 'label', 'text'), 'MAX_LABEL_CHARS');
   assert.equal(constant(terminal, 'MAX_LABEL_CHARS'), limits.accessDetail);
+  assert.equal(constant(terminal, 'MAX_ASKED_VARIABLES'), limits.accessVariables);
   const elicitation = read('src/acp/elicitation.rs');
   assert.equal([...elicitation.matchAll(/cap\((?:message|text), MAX_MESSAGE_CHARS\)/g)].length, 2);
   assert.equal(constant(elicitation, 'MAX_MESSAGE_CHARS'), limits.elicitationMessage);

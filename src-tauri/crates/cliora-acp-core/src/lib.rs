@@ -31,7 +31,7 @@ pub use protocol::{
 pub use rule_types::{AcpRuleBasis, AcpRuleCandidate};
 pub use services::AcpClientServices;
 pub use timeline::{
-    AcpAccess, AcpAttachmentLabel, AcpCompaction, AcpElicitation, AcpFileDiff, AcpMessage,
+    AcpAccess, AcpAttachmentLabel, AcpCompaction, AcpElicitation, AcpEnvVariable, AcpFileDiff, AcpMessage,
     AcpNotice, AcpPermissionOption, AcpPermissionRequest, AcpPlanItem, AcpSubagent,
     AcpTimelineItem, AcpToolCall, AcpToolContent, AcpToolLocation, AcpTurnEnd, Timeline,
 };

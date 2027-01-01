@@ -2014,6 +2014,20 @@ pub async fn import_skill_local(
 }
 
 #[tauri::command]
+pub async fn preview_skill_draft(
+    app: AppHandle,
+    name: String,
+    content: String,
+) -> Result<resources::skills::SkillImportPreview, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            resources::skills::preview_draft(db, &name, &content).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn save_skill_draft(
     app: AppHandle,
     name: String,

@@ -221,14 +221,30 @@ fn is_turn_completion(prev_state: Option<&str>, status: &AcpStatus) -> bool {
         && !status.last_turn_stopped
 }
 
+/// Removes what only the desktop may show from a conversation on its way to a phone: the
+/// environment of a command that waits for approval can hold secrets.
+pub(super) fn strip_desktop_only(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(strip_desktop_only),
+        Value::Object(fields) => {
+            if fields.get("kind").and_then(Value::as_str) == Some("access") {
+                fields.remove("environment");
+            }
+            fields.values_mut().for_each(strip_desktop_only);
+        }
+        _ => {}
+    }
+}
+
 /// Non-blocking hook called from `acp::emit` (never acquires ACP locks or performs I/O).
 pub fn publish_acp_event(event: &AcpEvent) {
     if !is_active() {
         return;
     }
-    let Ok(payload) = serde_json::to_value(event) else {
+    let Ok(mut payload) = serde_json::to_value(event) else {
         return;
     };
+    strip_desktop_only(&mut payload);
     let prev_state = if let Ok(mut buf) = BUS.catchup.lock() {
         buf.record(&event.session_id, event.seq, payload.clone());
         match &event.update {
@@ -289,8 +305,9 @@ pub fn acp_catch_up(session_id: &str, after_seq: u64) -> Result<AcpCatchUpPayloa
     let snapshot = crate::acp::snapshot(session_id)?;
     let latest_seq = snapshot.seq;
     let truncated = after_seq > 0 && after_seq < latest_seq;
-    let value =
+    let mut value =
         serde_json::to_value(&snapshot).map_err(|err| format!("无法序列化 ACP 快照：{err}"))?;
+    strip_desktop_only(&mut value);
     Ok(AcpCatchUpPayload::FullSnapshot {
         session_id: session_id.to_owned(),
         snapshot: value,
@@ -420,6 +437,15 @@ pub fn publish_permission_profile_changed(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_only_the_desktop_shows_is_taken_out_wherever_it_stands() {
+        let card = json!({ "kind": "access", "detail": "node run.js", "environment": [{ "name": "PATH", "value": "x" }] });
+        let mut event = json!({ "update": { "item": card, "snapshot": { "timeline": [card] } }, "environment": "kept" });
+        strip_desktop_only(&mut event);
+        let bare = json!({ "kind": "access", "detail": "node run.js" });
+        assert_eq!(event, json!({ "update": { "item": bare, "snapshot": { "timeline": [bare] } }, "environment": "kept" }));
+    }
 
     #[test]
     fn catchup_buffer_retains_2048_events_and_evicts_beyond_capacity() {

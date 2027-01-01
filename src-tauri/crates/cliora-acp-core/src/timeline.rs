@@ -422,6 +422,14 @@ pub struct AcpFileDiff {
     pub previous_omitted: bool,
 }
 
+/// A variable the agent adds to the environment of a command it asks to run.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpEnvVariable {
+    pub name: String,
+    pub value: String,
+}
+
 /// One file or command access the host served for the agent: an approval card
 /// while it waits, then the record of how it was decided.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -434,6 +442,11 @@ pub struct AcpAccess {
     pub path: String,
     /// The command line of an execute access.
     pub detail: Option<String>,
+    /// What the agent adds to the environment of that command. Only a pending
+    /// card carries it, for the desktop alone: it may hold secrets, so the
+    /// record drops it and it is taken out of everything a phone receives.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<AcpEnvVariable>,
     /// pending (a card waiting for the user), allowed_once, allowed_session,
     /// granted (an earlier "allow for this session"), yolo, inside (within the
     /// session directory), denied or withdrawn.

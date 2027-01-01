@@ -1,4 +1,4 @@
-import type { AcpAccessKind, AcpDiffChange, AcpPermissionOption, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../types/acp';
+import type { AcpAccess, AcpAccessKind, AcpDiffChange, AcpEnvVariable, AcpPermissionOption, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../types/acp';
 import { buildNumberedDiffRows } from '../../lib/textDiff.ts';
 import { commandTitleWithoutVerb } from './acp/acpView.ts';
 import { hideSecrets, hideSecretValues, isSecretName, MASK } from './acp/requestSecrets.ts';
@@ -17,7 +17,7 @@ export type RequestSource = {
   rawInput?: string | null;
   content?: AcpToolContent[];
   options?: AcpPermissionOption[];
-  access?: { kind: AcpAccessKind; path: string; detail: string | null; userPath: string | null };
+  access?: { kind: AcpAccessKind; path: string; detail: string | null; userPath: string | null; environment?: AcpEnvVariable[] };
 };
 
 export type PreviewRole = 'title' | 'command' | 'args' | 'file' | 'target' | 'cwd' | 'env' | 'elevated' | 'url' | 'reason'
@@ -54,19 +54,20 @@ export type RequestPreview = {
  */
 export const HOST_LIMITS = {
   title: 1_000, subject: 500, description: 200_000, path: 4_096, accessDetail: 2_000,
-  elicitationMessage: 4_000, mimeType: 100, contentId: 200, toolEntries: 64,
+  elicitationMessage: 4_000, mimeType: 100, contentId: 200, toolEntries: 64, accessVariables: 64,
 } as const;
 
 /** The host counts characters, not UTF-16 units. */
 const reaches = (text: string | null | undefined, limit: number) => !!text && text.length >= limit && Array.from(text).length >= limit;
 
-/** The host may have cut the command of an access, and does not say so. */
-export const accessDetailCut = (detail: string | null | undefined) => reaches(detail, HOST_LIMITS.accessDetail);
+/** The host may have cut the command of an access or what it adds to the environment, and does not say so. */
+export const accessCut = ({ detail, environment = [] }: Pick<AcpAccess, 'detail' | 'environment'>) => environment.length >= HOST_LIMITS.accessVariables
+  || [detail, ...environment.flatMap((entry) => [entry.name, entry.value])].some((text) => reaches(text, HOST_LIMITS.accessDetail));
 
 function reachesLimit(source: RequestSource): boolean {
   const { title, subject, description, path, elicitationMessage, mimeType, contentId, toolEntries } = HOST_LIMITS;
   // The paths of an access arrive whole, and its title is such a path.
-  if (source.kind === 'access') return accessDetailCut(source.access?.detail);
+  if (source.kind === 'access') return !!source.access && accessCut(source.access);
   if (source.kind === 'elicitation') return reaches(source.title, elicitationMessage);
   const { locations = [], content = [] } = source;
   return reaches(source.title, title) || reaches(source.subject, subject) || reaches(source.description, description)
@@ -296,10 +297,14 @@ export function requestPreview(source: RequestSource): RequestPreview {
   }
 
   if (source.kind === 'access' && source.access) {
-    const { kind, path, detail, userPath } = source.access;
+    const { kind, path, detail, userPath, environment } = source.access;
     if (kind === 'execute') {
       if (detail) add(main, 'command', detail);
       add(main, 'cwd', path);
+      if (environment?.length) {
+        const shown = hide(environment) as AcpEnvVariable[];
+        add(main, 'env', shown.map(({ name, value }) => `${plainText(name, true)}=${/[\r\n]/.test(value) ? JSON.stringify(value) : value}`).join('\n'));
+      }
     } else {
       add(main, 'file', path, { access: kind });
       if (detail) add(main, 'reason', detail);
@@ -373,4 +378,11 @@ export function requestPreview(source: RequestSource): RequestPreview {
   const rank = (field: PreviewField) => { const at = order.indexOf(field.role); return at < 0 ? order.length : at; };
   main.sort((a, b) => rank(a) - rank(b));
   return { main, more, raw, incomplete, masked, marked };
+}
+
+/** The environment of a command that waits for approval, one variable per line, without what looks like a secret. */
+export function accessEnvironment(environment: AcpEnvVariable[] | undefined): { text: string; masked: number } | null {
+  if (!environment?.length) return null;
+  const { main, masked } = requestPreview({ kind: 'access', title: '', access: { kind: 'execute', path: '', detail: null, userPath: null, environment } });
+  return { text: main.find((field) => field.role === 'env')?.text ?? '', masked };
 }
