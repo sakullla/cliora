@@ -2,7 +2,7 @@ import type { TFunction } from 'i18next';
 import type { WorkbenchSession } from '../../types/launch';
 import type { TeamListItem, TeamMemberSummary } from '../../types/team';
 import type { CompareGroup } from './compare/compareGroupModel';
-import { compareGroupListed } from './compare/compareWorkspaceModel.ts';
+import { compareGroupListed, type SessionsRead } from './compare/compareWorkspaceModel.ts';
 import type { TaskBucket, TaskState } from './sessionTaskState';
 import { remoteSessionMayExist } from './sessionState.ts';
 
@@ -147,8 +147,11 @@ export function groupRailSessions(
     collapsedTeams?: ReadonlySet<string>;
     compareGroups?: readonly CompareGroup[];
     collapsedCompareGroups?: ReadonlySet<string>;
-    /** Also lists unfinished comparisons that have no session left, folded into one line by default. */
-    closedComparisons?: { collapsed: boolean; openId: string | null };
+    /**
+     * Also lists unfinished comparisons without a session in the list, folded into one line by default.
+     * Only when the sessions are known does that mean that they have none.
+     */
+    closedComparisons?: { collapsed: boolean; openId: string | null; read: SessionsRead };
     /** Every session of the host, when `sessions` is already searched. */
     sessionIds?: readonly string[];
     narrow: boolean;
@@ -210,6 +213,7 @@ export function groupRailSessions(
   const closedFoldable = !hasSearch && closedGroups.length > 1;
   const closedCollapsed = closedFoldable && !!closed?.collapsed;
   const closedComparisons = {
+    read: closed?.read ?? 'known' as SessionsRead,
     total: closedGroups.length,
     foldable: closedFoldable,
     collapsed: closedCollapsed,

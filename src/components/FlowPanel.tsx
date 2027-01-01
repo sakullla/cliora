@@ -61,6 +61,8 @@ export function FlowPanel({ open, step, title, hint, busy = false, dirty = false
     setLeaving(false);
     requestAnimationFrame(() => {
       const dialog = content.current?.closest('dialog');
+      // The question is gone with its focus. Whoever is in a field again by now stays there.
+      if (document.activeElement !== document.body && document.activeElement !== dialog) return;
       (before.current?.isConnected && dialog?.contains(before.current) ? before.current : dialog)?.focus({ preventScroll: true });
     });
   }

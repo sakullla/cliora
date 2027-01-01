@@ -111,6 +111,21 @@ test('a switch made elsewhere shows here, also after one made here', async ({ pa
   await expect(summaryLine(page)).toContainText('剩余 3%');
 });
 
+test('a project renamed or added elsewhere shows its name while the workbench stays open', async ({ page }) => {
+  await installQuotaMock(page, { project: true });
+  await page.goto('/');
+  await summaryLine(page).click();
+  await expect(hint(page)).toContainText('relay');
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const { invoke } = api;
+    api.invoke = async (command: string, args: unknown) => command === 'list_projects'
+      ? ((await invoke(command, args)) as Array<object>).map((item) => ({ ...item, name: 'relay-renamed' })) : invoke(command, args);
+  });
+  await emitQuotaEvent(page, 'cliora:projects-changed', null);
+  await expect(hint(page)).toContainText('relay-renamed');
+});
+
 test('an answer from before a change never replaces the one from after it', async ({ page }) => {
   await installQuotaMock(page, { project: true });
   await page.goto('/');

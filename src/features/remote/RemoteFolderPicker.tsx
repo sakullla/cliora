@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { useTranslation } from 'react-i18next';
 import { getRemoteHostPlatform, native, rememberRemoteHostPlatform } from '../../lib/native';
 import { RemoteReadStatus, useRemoteReads } from '../../lib/remoteReads';
-import { errorMessage, extractRemoteAgentFailure } from '../../lib/feedback';
+import { errorMessage, extractRemoteAgentFailure, withNextStep } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from './RemoteAgentRecovery';
 import type { RemoteDirectoryListing, RemoteHostPlatform, RemotePathStyle, RemoteProject, RemoteTarget } from '../../types/remote';
 import { GuideDialog } from '../../components/GuideDialog';
@@ -71,8 +71,7 @@ function commonPrefix(values: string[]) {
 }
 
 function errorText(error: unknown) {
-  const value = error as { message?: string; action?: string };
-  return [errorMessage(error) || String(error), value?.action].filter(Boolean).join(' · ');
+  return withNextStep(errorMessage(error) || String(error), error);
 }
 const missing = (error: unknown) => (error as { remote?: { reason?: string } })?.remote?.reason === 'directory_missing';
 

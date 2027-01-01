@@ -45,14 +45,12 @@ export function useEffectiveProfile({ active, local, activeToolId, directory, fa
       native.dropWorkspaceReads();
       if (reader.current) latest.current = reader.current();
     };
-    for (const event of ['cliora:profile-switched', 'cliora:projects-changed']) {
-      window.addEventListener(event, changed);
-      stops.push(() => window.removeEventListener(event, changed));
-    }
-    // Listening first, so that no change falls between the read and the subscription.
-    void listen('cliora:bindings-changed', changed).then(stop => {
+    window.addEventListener('cliora:profile-switched', changed);
+    stops.push(() => window.removeEventListener('cliora:profile-switched', changed));
+    // Listening first, so that no change falls between the read and the subscription. Both come from the native side.
+    void Promise.all(['cliora:bindings-changed', 'cliora:projects-changed'].map(event => listen(event, changed).then(stop => {
       if (live) stops.push(stop); else stop();
-    }).catch(() => {}).then(() => { if (live) setListening(true); });
+    }).catch(() => {}))).then(() => { if (live) setListening(true); });
     return () => { live = false; lists.current = null; setListening(false); stops.forEach(stop => stop()); };
   }, [active]);
 

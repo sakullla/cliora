@@ -99,9 +99,13 @@ The desktop shell now mounts the tool workspace, project launcher, records, migr
 
 ## Desktop Agent Teams
 
-Start a team from the workbench. Choose a local workspace, one Lead and the members the work needs. Give each task an outcome, acceptance checks and repository-relative paths. Use dependencies for overlapping writes and separate worktrees for independent changes. Path leases coordinate declared work in Cliora. They cannot prevent another process from writing a file. Leaving the board empty lets an eligible Lead plan the initial tasks. A terminal Lead can inspect the goal and create tasks from the helper.
+Agent teams are off by default. Turn them on under **Settings → Agent teams**; the switch applies at once. While it is off, the workbench, the home page and the command palette offer no team, and the native commands refuse to read or change one. Turning it off pauses every running team, starts no further task and keeps the teams and their sessions. Turning it on again resumes nothing: continue each paused team by hand.
 
-Mission Control loads 24 rows at a time. Search by title, goal, path or task ID, filter by assignee, status or dependency and follow links to upstream results. Editing captures the task version. If another member changes or claims the task, reopen the latest version before applying the edit. Only the desktop user can configure a local command gate. The command runs as an executable with a list of arguments in the task workspace. Choose a separate member for a reviewer gate. A lost reviewer, interrupted work or an exhausted retry allowance may require a human decision.
+Upgrading from a version without the switch hides the teams that exist, because the switch starts off for them as well. Nothing is deleted and the database version does not change. Release notes must tell people who already use teams to turn the switch on, and to continue each paused team.
+
+Start a team from **New team** in the workbench or from the home page. A goal is enough: Cliora suggests the members from the chat CLIs that are installed, and says which sessions start, which member works in a worktree of its own and who shares the folder. Choose a local workspace, one lead and the members the work needs. Give each task an outcome, acceptance checks and repository-relative paths. Use dependencies for overlapping writes and separate worktrees for independent changes. Path leases coordinate declared work in Cliora. They cannot prevent another process from writing a file. Leaving the board empty lets an eligible Lead plan the initial tasks. A terminal Lead can inspect the goal and create tasks from the helper.
+
+The team opens in the main area of the workbench, beside the sessions rather than over them. What needs you is on top: approvals, failed tasks and tasks that wait for a release. The tasks follow as a list or as a graph of their relations, and the details of one open at the side with its links to the tasks before and after it. Search by title, goal, path or task ID, and filter by owner, state or dependency. Editing captures the task version. If another member changes or claims the task, reopen the latest version before applying the edit. Only the desktop user can configure a local command gate. The command runs as an executable with a list of arguments in the task workspace. Choose a separate member for a reviewer gate. A lost reviewer, interrupted work or an exhausted retry allowance may require a human decision.
 
 Keep titles within 240 UTF-8 bytes, goals and reviewer instructions within 4,096 bytes each, and each of up to 32 acceptance checks within 512 bytes. A task can own up to 64 relative paths, each up to 4 KiB and together up to 64 KiB. An oversized field rejects the entire creation batch. An agent cannot request more gate retries than the team allows. Avoid credentials in command arguments. Cliora rejects commands it recognizes as containing plaintext credentials.
 
@@ -132,7 +136,11 @@ For example, from a participating POSIX shell, use `"$CLIORA_TEAM_HELPER" --clio
 
 When retrying a task batch or message after a lost reply, repeat the same payload and `requestId` (CLI `--request-id`). Use 1–96 ASCII letters, digits or `-_.:`. A replay returns the original IDs and current state with `replayed` set. A new operation needs a new ID. Inbox history returns `nextBeforeMessageId` for `beforeMessageId`. Only returned messages are acknowledged. Desktop `cliora:team-mailbox` events contain routing metadata and delivery state. Fetch the text from the inbox.
 
-See the [desktop and Agent Team verification notes](verification/desktop-agent-team-2026-12-31.md) for the measurements, migration and platform limits.
+Team pages are verified in Chromium with synthetic IPC only. That is not native acceptance: real member sessions, restarts and the windows of macOS, Windows and Linux stay unverified until their evidence is recorded.
+
+## Quota and budget notifications
+
+An alert that was closed in the app stays closed there, also after a restart. The list of alerts that already raised a system notification lives in memory only. After a restart the system may therefore show the notification of a closed alert once more.
 
 ## History and memory loading
 

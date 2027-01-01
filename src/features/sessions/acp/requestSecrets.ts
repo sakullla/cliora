@@ -38,8 +38,8 @@ export function hideSecretValues(value: unknown, name = ''): { value: unknown; c
     // In a list of words the value stands behind its option.
     if (Array.isArray(entry)) return entry.map((item, index) => {
       const before: unknown = entry[index - 1];
-      const value = typeof item === 'string' || typeof item === 'number';
-      return hide(item, value && typeof before === 'string' && isSecretOption(before) ? before : '');
+      // Whatever its shape: a list or an object there holds the value as well.
+      return hide(item, typeof before === 'string' && isSecretOption(before) ? before : '');
     });
     if (!isRecord(entry)) return entry;
     const pairs = Object.entries(entry);
@@ -139,7 +139,7 @@ function hideNamedValues(text: string, damaged: boolean): { text: string; count:
         shown = text.slice(start, start + escapes + 1) + MASK;
       } else if (!inner || inner === MASK || REFERENCE.test(inner.trim())) continue;
       if (!quote) stop = skip(/[^\s;&|"'`<>\\)}\],]*/y, text, stop);
-    } else if (separator === ',') continue;
+    } else if (separator === ',' && !/[[{\d]/.test(opening)) continue;
     else if ((quote || (damaged && separator !== '=')) && (opening === '[' || opening === '{') && !text.startsWith(MASK, start) && !text.startsWith('{{', start)) {
       stop = closingBracket(text, start);
       if (!/^(?:\s|\\+[nrt]\ue000)*(?:[,}\]]|…?$)/.test(text.slice(stop, stop + 200))) stop = text.length;

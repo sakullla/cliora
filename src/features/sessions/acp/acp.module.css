@@ -1047,33 +1047,6 @@ details[open] > summary > .disclosure,
 .processJump:is([data-active], [data-tone='failed']) .processJumpCount { color: inherit; }
 
 /* Inline filterable browser for turns that edit dozens or hundreds of files. */
-.processFilesFilterBox {
-  display: flex; flex: 1 1 180px; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 28px;
-  padding: 0 var(--space-1_5) 0 var(--space-2);
-  border: 1px solid var(--line); border-radius: var(--radius);
-  background: var(--acp-canvas); color: var(--text-3);
-  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
-}
-.processFilesFilterBox:focus-within {
-  border-color: var(--focus);
-  color: var(--accent);
-}
-.processFilesFilter,
-.processFilesFilter:focus,
-.processFilesFilter:focus-visible {
-  flex: 1 1 auto; width: 100%; min-width: 0; min-height: 26px; padding: 0;
-  border: 0; border-radius: 0; background: transparent; color: var(--text);
-  font: inherit; font-size: var(--fs-micro); box-shadow: none; outline: none;
-}
-.processFilesFilter::placeholder { color: var(--text-3); }
-.processFilesFilter::-webkit-search-cancel-button { appearance: none; }
-.processFilesClear {
-  appearance: none; box-shadow: none;
-  display: inline-grid; flex: none; place-items: center; width: var(--space-6); height: var(--space-6); min-height: 0; padding: 0;
-  border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); cursor: pointer;
-}
-.processFilesClear:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.processFilesClear:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .processFileLocate {
   appearance: none; box-shadow: none;
   display: inline-grid; flex: none; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0;
@@ -2194,8 +2167,10 @@ button.autoApproveRow:hover .autoApproveSubject,
   background: transparent; transition: background-color var(--fast) var(--ease);
 }
 .diffDrawerResizer:hover::after,
-.diffDrawerResizer:focus-visible::after,
 .diffDrawer[data-resizing] .diffDrawerResizer::after {
+  background: var(--accent);
+}
+.diffDrawerResizer:focus-visible::after {
   background: var(--focus);
 }
 .diffDrawerResizer:focus-visible {
@@ -2499,7 +2474,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   .cursor, .cursor > span, .thoughtPulse, .processPulseDot, .planCurrentDot, .planPulseDot, .stepPulse, .stepStatus[data-active] > svg, .terminalSpinner, [data-located], .runStatusPulse, .runStatusSpin, .subagentPulse { animation: none; }
   .cursor > span { opacity: .65; }
   .agentBody[data-typing] > [data-tone='chat'] > p:last-child::after { animation: none; opacity: .65; }
-  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .startupToggle, .processToggle, .processFilesLink, .processEarlier, .processJump, .processFilesFilterBox, .processFileLocate, .locationLink, .codeToggle, .pendingLocate, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageTools, .messageFooterTools, .structuredActions, .processInspectBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffTwiglaneBtn, .subagentToggle, .subagentInspectBtn, .workItemStop, .subagentGroupToggle, .subagentDoneToggle, .structuredMessageToggle, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction, .turnRegenerateAction, .collapseRail, .collapseRail::before, .compactionSummary { transition: none; }
+  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .startupToggle, .processToggle, .processFilesLink, .processEarlier, .processJump, .processFileLocate, .locationLink, .codeToggle, .pendingLocate, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageTools, .messageFooterTools, .structuredActions, .processInspectBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffTwiglaneBtn, .subagentToggle, .subagentInspectBtn, .workItemStop, .subagentGroupToggle, .subagentDoneToggle, .structuredMessageToggle, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction, .turnRegenerateAction, .collapseRail, .collapseRail::before, .compactionSummary { transition: none; }
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--text); font-weight: var(--fw-semibold); }

@@ -783,8 +783,9 @@ async function openWorktreeSetup(page: Page) {
     await gitChip.click();
     await page.getByRole('menuitem', { name: /管理工作树/ }).click();
   } else {
-    const inTerminal = await page.evaluate(() => Boolean(document.activeElement?.closest('.xterm')));
-    await page.keyboard.press(inTerminal ? 'Control+Shift+k' : 'Control+k');
+    // The terminal takes the focus on its own. Before that Ctrl+K opens the palette, after it the shell gets Ctrl+K.
+    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('.xterm')))).toBe(true);
+    await page.keyboard.press('Control+Shift+k');
     const palette = page.locator('[data-command-palette]');
     await expect(palette).toBeVisible();
     await palette.getByRole('combobox').fill('管理工作树');

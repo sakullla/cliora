@@ -8,7 +8,7 @@ import type { WorkbenchSession } from '../../../types/launch';
 import { hideSecrets } from '../acp/requestSecrets';
 import { taskChanges } from '../taskCenterModel';
 import { computeCandidateMetrics, type CompareCandidateRecord, type CompareCandidateStatus } from './compareGroupModel';
-import { latestCommand, latestReply } from './compareWorkspaceModel';
+import { latestCommand, latestReply, type SessionsRead } from './compareWorkspaceModel';
 import styles from './CompareWorkspace.module.css';
 
 const MarkdownView = lazy(() => import('../../../components/MarkdownView').then((module) => ({ default: memo(module.default) })));
@@ -28,10 +28,11 @@ function formatDuration(ms: number): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-export function CompareColumn({ candidate, session, snapshot, changes, loading, current, adopted, readopt, busy, onOpenSession, onInspectDiff, onAdopt }: {
+export function CompareColumn({ candidate, session, snapshot, sessionsRead, changes, loading, current, adopted, readopt, busy, onOpenSession, onInspectDiff, onAdopt }: {
   candidate: CompareCandidateRecord;
   session?: WorkbenchSession;
   snapshot?: AcpSessionSnapshot;
+  sessionsRead: SessionsRead;
   changes: AcpWorktreeChanges | null;
   loading: boolean;
   /** The one that is shown where only one fits. */
@@ -46,7 +47,9 @@ export function CompareColumn({ candidate, session, snapshot, changes, loading, 
 }) {
   const { t } = useTranslation();
   const metric = computeCandidateMetrics(candidate, { snapshot: snapshot ?? null, running: session?.running, exitCode: session?.exitCode, changes });
-  const closed = !!candidate.sessionId && !session && !snapshot;
+  const absent = !!candidate.sessionId && !session && !snapshot;
+  const closed = absent && sessionsRead === 'known';
+  const unread = absent && !closed ? (sessionsRead === 'loading' ? 'loading' : 'failed') : null;
   const status = STATUS[metric.status];
   const terminal = candidate.interaction === 'terminal';
   const reply = !terminal && snapshot ? latestReply(snapshot.timeline) : null;
@@ -64,8 +67,8 @@ export function CompareColumn({ candidate, session, snapshot, changes, loading, 
     <header className={styles.columnHead}>
       <ToolIcon toolId={candidate.toolId} size={16} />
       <strong title={candidate.label}>{candidate.label}</strong>
-      <span className={styles.status} data-status={closed ? 'closed' : metric.status} data-tone={closed ? undefined : status.tone}>
-        <i aria-hidden="true" />{t(closed ? 'sessions.compareStatusClosed' : status.key)}
+      <span className={styles.status} data-status={unread ?? (closed ? 'closed' : metric.status)} data-tone={absent ? undefined : status.tone}>
+        <i aria-hidden="true" />{t(unread === 'loading' ? 'sessions.compareSessionsLoading' : unread ? 'sessions.compareSessionsFailed' : closed ? 'sessions.compareStatusClosed' : status.key)}
       </span>
     </header>
     <div className={styles.facts}>
@@ -95,7 +98,7 @@ export function CompareColumn({ candidate, session, snapshot, changes, loading, 
           <Suspense fallback={<p className={styles.plain}>{reply.text}</p>}><MarkdownView text={reply.text} tone="chat" /></Suspense>
           {reply.truncated && <p className={styles.quiet}>{t('sessions.compareReplyCut')}</p>}
         </>
-          : <p className={styles.quiet}>{t(terminal ? 'sessions.compareReplyTerminal' : closed ? 'sessions.compareReplyClosed' : 'sessions.compareReplyNone')}</p>}
+          : <p className={styles.quiet}>{t(unread === 'loading' ? 'sessions.compareSessionsLoading' : unread ? 'sessions.compareReplyUnread' : terminal ? 'sessions.compareReplyTerminal' : closed ? 'sessions.compareReplyClosed' : 'sessions.compareReplyNone')}</p>}
     </div>
 
     <footer className={styles.actions}>

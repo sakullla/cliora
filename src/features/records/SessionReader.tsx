@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChildSession, HistoryDetail, HistoryMessage } from '../../types/history';
-import type { AdapterDescriptor } from '../../types/native';
 import { MatchedText } from '../../components/MatchedText';
 import { historyQuestion, needsOriginal } from '../../adapters/historyPrompts';
 import { Icon } from '../../components/Icon';
@@ -9,8 +8,7 @@ import { Button, FilterChip, FoldButton, IconButton } from '../../components/ui'
 import { writeClipboard } from '../../lib/clipboard';
 import { nativeAvailable } from '../../lib/native';
 import { contextExcerpt, redactContextText, safeTruncatePreservingSecrets } from '../../lib/contextText';
-import type { SavedAsset } from '../../lib/savedAsset';
-import { SessionDistillDialog, type SessionDistillKind as DistillKind, type SessionDistillRequest } from '../sessions/SessionDistillDialog';
+import type { SessionDistillKind as DistillKind, SessionDistillRequest } from '../sessions/SessionDistillDialog';
 import MessageMarkdown from './MessageMarkdown';
 import { ChildCluster } from './SessionAssociation';
 import { isInjected, isQuestion } from './messageKind';
@@ -191,7 +189,7 @@ export type ReaderTools = {
   reading: ReactNode;
 };
 
-export function SessionReader({ detail, toolName, children = noChildren, onOpenChild, visit, context, onContextChange, head, intro, notice, jumpRef, onActiveQuestion, outline, moreRef, distillEnabled = true, tools: adapterTools, onOpenSaved }: {
+export function SessionReader({ detail, toolName, children = noChildren, onOpenChild, visit, context, onContextChange, head, intro, notice, jumpRef, onActiveQuestion, outline, moreRef, onDistill }: {
   detail: HistoryDetail;
   toolName: string;
   children?: readonly ChildSession[];
@@ -215,12 +213,8 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
   outline?: ReactNode;
   /** The More menu that `head` draws; an entry that leads into the text closes it. */
   moreRef: RefObject<HTMLDetailsElement | null>;
-  /** Whether local knowledge distillation actions (Prompt/Memory/Skill) are available. */
-  distillEnabled?: boolean;
-  /** Known CLI adapters for Memory distillation targets; loaded lazily if omitted. */
-  tools?: AdapterDescriptor[];
-  /** Opens a prompt, memory or Skill that was just saved from this session. */
-  onOpenSaved?: (asset: SavedAsset) => void;
+  /** Turns a text into a prompt, memory or Skill. The page holds the draft: the reader goes with a hidden page. */
+  onDistill?: (request: SessionDistillRequest) => void;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState(context?.query ?? visit?.query ?? '');
@@ -267,22 +261,20 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
   }, []);
 
   const root = useRef<HTMLDivElement>(null);
-  const canDistill = distillEnabled && nativeAvailable;
-  const [distill, setDistill] = useState<SessionDistillRequest | null>(null);
-  useEffect(() => { setDistill(null); }, [detail.session.id, canDistill]);
+  const canDistill = !!onDistill && nativeAvailable;
   const openDistill = useCallback((kind: DistillKind, fallbackText?: string) => {
     const selection = window.getSelection();
     const selected = selection?.rangeCount && messagesRef.current?.contains(selection.getRangeAt(0).commonAncestorContainer)
       ? selection.toString().trim() : '';
     const content = selected || fallbackText?.trim() || buildSessionExcerpt(detail);
     const title = detail.session.title || content.split(/\r?\n/, 1)[0] || toolName;
-    setDistill({
+    onDistill?.({
       kind, content, fromSelection: Boolean(selected),
       title: safeTruncatePreservingSecrets(redactContextText(title.trim()), 120),
       sourceToolId: detail.session.toolId, tags: toolName,
       projectPath: detail.effectiveCwd ?? detail.session.cwd ?? null,
     });
-  }, [detail, toolName]);
+  }, [detail, toolName, onDistill]);
 
   const handleMessageDistill = useCallback((kind: DistillKind, content: string) => {
     openDistill(kind, content);
@@ -782,12 +774,5 @@ export function SessionReader({ detail, toolName, children = noChildren, onOpenC
       {virtualized && virtualRange.bottomPad > 0 && <div className={styles.virtualSpacer} aria-hidden="true" style={{ height: virtualRange.bottomPad }} />}
       {!visible.length && <div className={styles.empty}><Icon name="records" size={24} /><h3>{onlyQuestions ? t('records.reader.emptyQuestions') : t('records.reader.emptyTitle')}</h3><p>{onlyQuestions ? t('records.reader.emptyQuestionsHint') : t('records.reader.emptyHint')}</p>{onlyQuestions && <Button size="sm" onClick={() => setOnlyQuestions(false)}>{t('records.reader.viewAll')}</Button>}</div>}
     </div>
-    {canDistill && distill && <SessionDistillDialog
-      request={distill}
-      tools={adapterTools}
-      onOpenSaved={onOpenSaved}
-      fallbackFocus={() => root.current?.querySelector<HTMLElement>('[data-reader-more] > summary') ?? null}
-      onClose={() => setDistill(null)}
-    />}
   </div>;
 }

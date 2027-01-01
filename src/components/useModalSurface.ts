@@ -30,14 +30,19 @@ function takeFocus(target: HTMLElement | null | undefined): boolean {
 export function useModalSurface({ open, suspended = false, closeDisabled = false, restoreFocus = true, fallbackFocus, onClose, onEscape }: ModalSurface) {
   const dialog = useRef<HTMLDialogElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const resumed = useRef(false);
+  const stepsAside = useRef(false); stepsAside.current = open && suspended;
   const shouldRestoreFocus = useRef(restoreFocus); shouldRestoreFocus.current = restoreFocus;
   const fallback = useRef(fallbackFocus); fallback.current = fallbackFocus;
 
   useLayoutEffect(() => {
     const element = dialog.current;
+    if (!open) returnFocus.current = null;
     if (!element || !open || suspended) { if (element?.open) element.close(); return; }
     if (!element.open) {
-      returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      // One that steps aside with its page comes back to the same opener.
+      resumed.current = !!returnFocus.current;
+      returnFocus.current ??= document.activeElement instanceof HTMLElement ? document.activeElement : null;
       element.showModal();
       // showModal focuses the first control, which is the close button; parking focus
       // on the sheet keeps a ring off that button until the keyboard actually moves.
@@ -48,9 +53,12 @@ export function useModalSurface({ open, suspended = false, closeDisabled = false
       release();
       if (element.open) element.close();
       const target = returnFocus.current;
+      // The browser gives the focus to what had it at the last showing: after stepping aside that is the way back to the page.
+      const landed = resumed.current && !stepsAside.current ? document.activeElement : null;
+      if (!stepsAside.current) returnFocus.current = null;
       requestAnimationFrame(() => {
         // Transferring a draft may already have moved the caret to its new field.
-        if (!shouldRestoreFocus.current || dialog.current?.open || document.activeElement !== document.body) return;
+        if (!shouldRestoreFocus.current || dialog.current?.open || (document.activeElement !== document.body && (!landed || document.activeElement !== landed))) return;
         if (target !== document.body && takeFocus(target)) return;
         const next = fallback.current;
         takeFocus(typeof next === 'function' ? next() : next?.current);
@@ -83,6 +91,11 @@ export function useModalSurface({ open, suspended = false, closeDisabled = false
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.stopPropagation();
+        // Chromium lets a page refuse only one native cancel for each click, and then closes the dialog
+        // behind its back. So the key is answered here; `onCancel` is left for a focus outside of it.
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        if (!closeDisabled && !event.repeat) (onEscape ?? onClose)();
         return;
       }
       if (!withMod(event) || event.key.toLowerCase() !== 's') return;

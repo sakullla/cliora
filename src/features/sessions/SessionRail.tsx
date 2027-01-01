@@ -222,6 +222,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   const singleToolbar = single && !showSearch;
   const toggleLabel = compact ? t('sessions.railExpand') : t('sessions.railCollapse');
   const newTitle = `${t('sessions.newSession')} (${altLabel}+N)`;
+  const closedName = t(grouped.closedComparisons.read === 'known' ? 'sessions.compareClosedGroup' : 'sessions.compareSummaryTitle');
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
 
   const {
@@ -902,16 +903,16 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
         </div>
         {archivedVisible.map((item) => renderSession(item, 'archived'))}
       </div>}
-      {closedComparisons.total > 0 && (closedComparisons.foldable || closedComparisons.visible.length > 0) && <div className={styles.sessionGroup} role="presentation" data-group="closed-comparisons" data-group-kind="closed-compare">
+      {closedComparisons.total > 0 && (closedComparisons.foldable || closedComparisons.visible.length > 0) && <div className={styles.sessionGroup} role="presentation" data-group="closed-comparisons" data-group-kind="closed-compare" data-sessions-read={closedComparisons.read}>
         {closedComparisons.foldable && !compact && <div className={styles.groupLabel} role="presentation">
           <button type="button" className={styles.groupToggle} data-group-toggle="closed-comparisons" aria-expanded={!closedComparisons.collapsed} onClick={onToggleClosedComparisons}
-            title={t(closedComparisons.collapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: t('sessions.compareClosedGroup') })}>
-            <Icon name="chevronDown" size={11} /><span className={styles.groupLabelText}>{t('sessions.compareClosedGroup')}</span><em>{closedComparisons.total}</em>
+            title={t(closedComparisons.collapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: closedName })}>
+            <Icon name="chevronDown" size={11} /><span className={styles.groupLabelText}>{closedName}</span><em>{closedComparisons.total}</em>
           </button>
         </div>}
         {/* Folded to icons there is one for all of them, which opens the list where they have names. */}
         {compact && closedComparisons.foldable && <div className={styles.teamRow} role="presentation">
-          <button type="button" className={styles.teamOpen} data-group-toggle="closed-comparisons" data-tip={`${t('sessions.compareClosedGroup')} ${closedComparisons.total}`} aria-label={`${t('sessions.compareClosedGroup')} ${closedComparisons.total}`}
+          <button type="button" className={styles.teamOpen} data-group-toggle="closed-comparisons" data-tip={`${closedName} ${closedComparisons.total}`} aria-label={`${closedName} ${closedComparisons.total}`}
             onClick={() => { if (closedComparisons.collapsed) onToggleClosedComparisons?.(); onToggleSlim?.(); }}>
             <span className={styles.teamIcon}><Icon name="gitCompare" size={18} /></span>
           </button>
@@ -921,7 +922,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
             title={compact ? undefined : group.title} data-tip={compact ? `${t('sessions.compareSummaryTitle')} · ${group.title}` : undefined}
             aria-label={compact ? `${t('sessions.compareSummaryTitle')} · ${group.title}` : undefined} onClick={() => onOpenCompareSummary?.(group.id)}>
             <span className={styles.teamIcon}><Icon name="gitCompare" size={compact ? 18 : 15} /></span>
-            {!compact && <><strong><MatchedText text={group.title} query={search} /></strong><span className={styles.teamState}>{t('sessions.compareNoSessions')}</span></>}
+            {!compact && <><strong><MatchedText text={group.title} query={search} /></strong><span className={styles.teamState}>{t(closedComparisons.read === 'loading' ? 'sessions.compareSessionsLoading' : closedComparisons.read === 'failed' ? 'sessions.compareSessionsFailed' : 'sessions.compareNoSessions')}</span></>}
           </button>
         </div>)}
       </div>}

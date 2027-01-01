@@ -1,7 +1,7 @@
 import type { AcpAccessKind, AcpDiffChange, AcpPermissionOption, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../types/acp';
 import { buildNumberedDiffRows } from '../../lib/textDiff.ts';
 import { commandTitleWithoutVerb } from './acp/acpView.ts';
-import { hideSecrets, hideSecretValues, isSecretName } from './acp/requestSecrets.ts';
+import { hideSecrets, hideSecretValues, isSecretName, MASK } from './acp/requestSecrets.ts';
 
 /**
  * What a waiting request says, as the agent sent it. It identifies the request and is never
@@ -224,6 +224,9 @@ export function requestPreview(source: RequestSource): RequestPreview {
     list.push({ role, ...extra, text: clean(text), ...(extra.key ? { key: clean(extra.key, true) } : {}) });
   }
 
+  /** A list knows where a value begins, also one that starts with a dash. Joined into text nobody can tell. */
+  const commandLine = (words: string[]) => (hide(words) as string[]).map((word) => word === MASK ? word : shellWord(word)).join(' ');
+
   const input = readInput(source.rawInput);
   const contents = source.content ?? [];
   const diffs = contents.filter((entry): entry is Extract<AcpToolContent, { type: 'diff' }> => entry.type === 'diff');
@@ -255,13 +258,12 @@ export function requestPreview(source: RequestSource): RequestPreview {
         continue;
       }
       if (!secret && COMMAND.has(name) && (typeof value === 'string' || words)) {
-        const command = typeof value === 'string' ? value : words!.map(shellWord).join(' ');
-        commands.push(command);
-        add(main, 'command', command);
+        commands.push(typeof value === 'string' ? value : words!.map(shellWord).join(' '));
+        add(main, 'command', typeof value === 'string' ? value : commandLine(words!));
         continue;
       }
       if (!secret && ARGS.has(name) && (typeof value === 'string' || words)) {
-        add(main, 'args', typeof value === 'string' ? value : words!.map(shellWord).join(' '));
+        add(main, 'args', typeof value === 'string' ? value : commandLine(words!));
         continue;
       }
       if (!secret && FILE.has(name) && (typeof value === 'string' || words)) {

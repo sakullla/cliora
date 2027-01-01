@@ -4,6 +4,31 @@
  * from this module or from Node. All content is synthetic and generated from a seed.
  */
 
+/** A team in the middle of its work: three members, 60 tasks in chains of five, 40 messages. */
+export function teamData() {
+  const base = { teamId: 'T', createdAt: 1, updatedAt: 1 };
+  const states = ['completed', 'in_progress', 'ready', 'pending', 'pending'];
+  return {
+    team: { ...base, id: 'T', name: '检索与索引', goal: '为记录页加入全文检索', status: 'active', projectId: null, workspaceDir: '/work', maxConcurrency: 2, maxAutoRounds: 6, maxGateRetries: 2, costBudgetUsd: null,
+      autoWakeCount: 0, mailboxCount: 40, retryCount: 0, estimatedCostUsd: 0, pauseReason: null, config: {} },
+    members: ['规划', '实现', '复核'].map((name, index) => ({ ...base, id: `m${index}`, name, role: '', rolePrompt: '', isLead: !index, toolId: 'codex', launchMode: 'acp', model: null, permissionProfile: 'manual',
+      sessionId: null, worktreePath: null, sharedDirectory: true, status: 'idle', transportMode: 'mcp', autoWakeCount: 0, tokensUsed: 0, estimatedCostUsd: 0, lastActiveAt: null })),
+    tasks: Array.from({ length: 60 }, (_, index) => ({ ...base, id: `t${index}`, title: `任务 ${index}：补充检索用例`, goal: '完成后能独立验收。', status: states[index % 5], priority: 0, assignedMemberId: `m${index % 3}`,
+      claimedByMemberId: index % 5 === 1 ? 'm1' : null, dependsOn: index % 5 ? [`t${index - 1}`] : [], ownedPaths: [`src/part-${index}`], acceptanceCriteria: ['用例通过'], verificationGate: null, upstreamSummary: '',
+      resultSummary: '', lastGateDiagnostic: null, statusReason: null, autoRounds: 0, gateRetries: 0, maxRetries: 2, startedAt: null, completedAt: null })),
+    activeLeases: [],
+    mailbox: Array.from({ length: 40 }, (_, index) => ({ ...base, id: `msg-${index}`, fromMemberId: `m${index % 3}`, toMemberId: null, taskId: `t${index}`, kind: 'message', subject: `进展 ${index}`, body: '已完成一部分，正在补充用例。'.repeat(4),
+      deliveryState: 'delivered', readAt: null, createdAt: 1_700_000_000_000 + index })),
+    metrics: { autoWakeCount: 0, mailboxCount: 40, retryCount: 0, totalTokens: 0, estimatedCostUsd: 0, totalTasks: 60, readyTasks: 12, blockedTasks: 0, activeTasks: 12, waitingHumanTasks: 0, completedTasks: 12, failedTasks: 0, activeLeases: 0 },
+  };
+}
+
+/** A comparison whose candidates are the conversations `chat-0` and following. */
+export function comparisonData(count) {
+  return { id: 'cmp', title: '登录限流', repositoryRoot: '/work', adoptedCandidateId: null, createdAt: 1, updatedAt: 1, data: { prompt: '为登录接口加入限流', baseRef: 'main',
+    candidates: Array.from({ length: count }, (_, index) => ({ id: `c${index}`, sessionId: `chat-${index}`, label: `候选 ${index}`, toolId: 'codex', mode: 'normal', interaction: 'acp', launchError: null, branch: `cliora/c${index}`, worktreePath: `/work/chat-${index}`, startedAt: 1, finishedAt: 125_000 })) } };
+}
+
 /** Counts what a browser does not report itself. Runs before any other script of the page. */
 export function installProbes() {
   // xterm uses its DOM renderer and screen reader tree under automation; the application does not.
@@ -241,6 +266,26 @@ export function installHost(options) {
       const rows = [...list.querySelectorAll('button')].filter((item) => /历史会话/.test(item.textContent));
       rows[row % rows.length].click();
       await pause(250);
+    },
+    /** The team or the comparison, as a page or, before that, as a dialog. Resolves with the time until its content is painted. */
+    async openView(view) {
+      const entry = view === 'team' ? '[data-rail-team], [data-workbench-team-trigger]' : '[data-compare-group-summary]';
+      const content = view === 'team' ? '[data-team-task], [data-team-task-card]' : '[data-compare-column], [data-compare-summary-card]';
+      const target = await until(`entry of ${view}`, () => document.querySelector(entry));
+      const started = performance.now();
+      target.click();
+      await until(`content of ${view}`, () => [...document.querySelectorAll(content)].some((item) => item.checkVisibility()));
+      await frame();
+      return performance.now() - started;
+    },
+    async leaveView(id) {
+      const dialog = document.querySelector('dialog[open]');
+      if (dialog) {
+        const close = await until('close button', () => dialog.querySelector('[data-compare-summary-close]') ?? [...dialog.querySelectorAll('button')].find((item) => /关闭/.test(item.getAttribute('aria-label') ?? '')));
+        close.click();
+        await until('closed dialog', () => !document.querySelector('dialog[open]'));
+      }
+      await this.select(id);
     },
     async close(id) {
       const target = tab(id);

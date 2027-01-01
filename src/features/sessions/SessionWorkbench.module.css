@@ -274,7 +274,7 @@
   transition: opacity var(--fast) var(--ease);
 }
 .resizer:focus-visible { outline: none; }
-.resizer:hover::before,
+.resizer:hover::before { background: var(--line-strong); }
 .resizer:focus-visible::before { background: var(--focus); }
 .resizer:hover::after,
 .resizer:focus-visible::after { opacity: .7; }
@@ -1238,12 +1238,11 @@
 .terminalActions .composerTrigger[aria-pressed='true'][data-variant] > :global(svg) { color: inherit; }
 .terminalActions .reattachBtn[data-variant] { gap: var(--space-1); padding: 0 var(--space-2); color: var(--accent); }
 .toolLabel { color: inherit; font-size: var(--fs-caption); font-weight: var(--fw-semibold); white-space: nowrap; }
-.terminalActions .toolButton[data-size]:not(.composerTrigger):not(.restorePanes):not(.reattachBtn):not(.inspectorToggle):not(.stageTwiglaneBtn) { width: 28px; padding: 0; }
+.terminalActions .toolButton[data-size]:not(.composerTrigger):not(.restorePanes):not(.reattachBtn) { width: 28px; padding: 0; }
 .toolButton:focus-visible,
 .iconBtn:focus-visible,
 .focusBtn:focus-visible,
-.statusButton:focus-visible,
-.findToggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.statusButton:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .terminalActions .toolButton[data-variant]:disabled { opacity: .35; }
 .root .iconBtn[data-size] { width: var(--space-8); min-width: 0; height: var(--space-8); min-height: 0; color: var(--text-2); }
 .root .iconBtn[data-variant]:disabled { opacity: .35; }
@@ -1417,7 +1416,7 @@
   transition: opacity var(--fast) var(--ease);
 }
 .splitResizer:focus-visible { outline: none; }
-.splitResizer:hover::before,
+.splitResizer:hover::before { background: var(--line-strong); }
 .splitResizer:focus-visible::before { background: var(--focus); }
 .splitResizer:hover::after,
 .splitResizer:focus-visible::after { opacity: .85; }
@@ -2180,7 +2179,7 @@
 .root[data-tight] .composerTrigger .toolLabel { display: none; }
 .root[data-tight] .reattachBtn[data-size] { width: 28px; padding: 0; }
 .root[data-tight] .reattachBtn .toolLabel { display: none; }
-.root[data-tight] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageTwiglaneBtn) { width: 28px; }
+.root[data-tight] .terminalActions .toolButton[data-size] { width: 28px; }
 .root[data-tight] .statusButtonLabel { display: none; }
 
 
@@ -2198,7 +2197,7 @@
 .root[data-compact] .terminalActions { padding: 0; }
 .root[data-compact] .actionGroup { gap: 0; }
 .root[data-compact] .actionGroup + .actionGroup { --group-space: var(--space-1); }
-.root[data-compact] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageTwiglaneBtn) { width: 26px; }
+.root[data-compact] .terminalActions .toolButton[data-size] { width: 26px; }
 .root[data-compact] .composerTrigger[data-size] { width: 26px; padding: 0; }
 .root[data-compact] .composerTrigger .toolLabel { display: none; }
 .root[data-compact] .terminalBody { padding: var(--space-2_5) var(--space-1_5) var(--space-1) var(--space-2_5); }

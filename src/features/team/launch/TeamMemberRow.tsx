@@ -10,10 +10,12 @@ import { inferRolePresetId, memberStart, TEAM_ROLES, type RoleText, type TeamRol
 import styles from '../TeamLaunchDialog.module.css';
 
 /** One line says who does what with which CLI and model. How the member starts is behind the arrow. */
-export function TeamMemberRow({ member, index, tools, open, removable, tooLong, roleText, onToggle, onChange, onRemove }: {
+export function TeamMemberRow({ member, index, tools, missing, open, removable, tooLong, roleText, onToggle, onChange, onRemove }: {
   member: CreateTeamMemberInput;
   index: number;
   tools: readonly AdapterDescriptor[];
+  /** Enabled, but not found on this computer. */
+  missing: ReadonlySet<string>;
   open: boolean;
   removable: boolean;
   tooLong: boolean;
@@ -48,7 +50,7 @@ export function TeamMemberRow({ member, index, tools, open, removable, tooLong, 
           }
         }} />
       <FilterSelect className={styles.cell} label={t('sessions.teamMemberCli')} value={member.toolId}
-        options={tools.map((item) => ({ value: item.id, label: item.name, icon: <ToolIcon toolId={item.id} size={14} /> }))}
+        options={tools.map((item) => ({ value: item.id, label: item.name, note: missing.has(item.id) ? t('sessions.teamToolMissingShort') : undefined, icon: <ToolIcon toolId={item.id} size={14} /> }))}
         onChange={(toolId) => {
           if (toolId === member.toolId) return;
           const start = memberStart(tools.find((item) => item.id === toolId));
@@ -97,6 +99,7 @@ export function TeamMemberRow({ member, index, tools, open, removable, tooLong, 
       </label>
       {removable && <Button size="sm" variant="ghost" className={styles.remove} data-team-remove-member={index} onClick={onRemove}>{t('sessions.teamRemoveMember')}</Button>}
     </div>}
+    {tool && missing.has(tool.id) && <p role="alert" className={styles.error} data-team-member-missing={index}>{t('sessions.teamToolMissing', { tool: tool.name })}</p>}
     {tooLong && <p role="alert" className={styles.error}>{t('sessions.teamIssue_member_size')}</p>}
   </li>;
 }

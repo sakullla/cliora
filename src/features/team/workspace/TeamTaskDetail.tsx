@@ -69,7 +69,7 @@ export function TeamTaskDetail({ view, members, readOnly, busy, onOpenTask, onFo
         onChange={(next) => { if (next !== (task.assignedMemberId ?? '')) onReassign(task, next || null); }}
       />)}
       {owner && task.claimedByMemberId && field(t('sessions.teamFieldWorker'), <>
-        <Owner member={owner} />
+        <Owner member={owner} />{' '}
         {owner.sessionId && <button type="button" className={styles.link} onClick={() => onFocusSession(owner.sessionId!)}>{t('sessions.teamFocusSession')}</button>}
       </>)}
       {field(t('sessions.teamFieldBefore'), links(dependencies))}

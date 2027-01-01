@@ -27,6 +27,18 @@ Sizes above are the standard density. Compact and relaxed restate the same token
 
 `src/components/SidePanel.tsx` is a modal panel at the right edge for a flow beside its page: title, hint, back, footer. Up to 760px of window width it takes the whole window. `closeDisabled` holds it open during a write, against Escape too. The focus returns to the control that opened it; pass `fallbackFocus` when that control can be removed or disabled meanwhile. `GuideDialog` shares this behavior through `useModalSurface`. Do not open one over the other.
 
+The flows that write something (distilling a record, copying a memory, importing or updating Skills, probing MCP servers) use `FlowPanel` in it: source, preview, confirm, result. A change a person made is asked about before it is lost; a value chosen for them is not. A panel steps aside while its page is hidden and comes back as it was.
+
+## Teams and comparisons
+
+A team, a new team and a comparison are views of the main area (`src/features/sessions/stageView.ts`), not dialogs. The panes stay mounted below them, and choosing any session, from wherever, returns to the sessions. What needs a person stands first, the work after it, and what is finished is folded. Each view has one primary button.
+
+Agent teams are off by default (`agent_teams_enabled`), and every place that offers one reads that switch. While the sessions are still being read, or could not be, no member and no candidate is shown as ended.
+
+## Words
+
+Chinese says 工作树. Names of the code such as DAG, mailbox, Mission Control, 门禁, `ownedPaths` and "CLI env" do not appear in the interface: say task relations, messages, team, verification, paths and environment variables. `tests/native/ui-words.test.mjs` checks every entry of both dictionaries and finds entries that nothing uses; an exception is one key with its reason.
+
 ## Errors
 
 Show a failure through `errorMessage`, `failureReason` or `formatFailure` of `src/lib/feedback.ts`, never `error.message`: a `TypeError` then becomes a general explanation with the next step, and its text goes to the console. A test looks for the raw form.

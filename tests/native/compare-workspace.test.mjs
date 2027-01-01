@@ -33,6 +33,23 @@ test('a follow-up is sent once while the page is left, and what is typed meanwhi
   assert.equal(memory.view.state.text, 'third');
 });
 
+test('a sent message is only cut off where it is still there as it was sent', async () => {
+  const after = async (sent, ...typed) => {
+    const memory = newCompareViewMemory();
+    writeFollowup(memory, sent);
+    await send(memory, async () => { for (const text of typed) writeFollowup(memory, text); return ok(3); });
+    assert.equal(memory.sending, null);
+    return memory.view.state.text;
+  };
+  for (const text of ['testing other modules', 'test-suite', 'test.ts is missing', 'tests', 'test_a']) assert.equal(await after('test', text), text);
+  assert.equal(await after('补充测试', '补充测试用例说明'), '补充测试用例说明');
+  // Rewritten on the way to the same beginning: it is another message.
+  assert.equal(await after('test', 'te', 'test other modules'), 'test other modules');
+  assert.equal(await after('test', ''), '');
+  assert.equal(await after('test', 'test, then lint'), ', then lint');
+  assert.equal(await after('test', 'test\nlint'), 'lint');
+});
+
 test('only what certainly failed is sent again, and the choice of the user comes back after it', async () => {
   const memory = newCompareViewMemory();
   toggleFollowupTarget(memory, 'c', false);

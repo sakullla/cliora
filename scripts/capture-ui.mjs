@@ -121,7 +121,7 @@ export const uiAreaDefinitions = {
           const project = page.locator('[data-business-workspaces]').first();
           await project.locator('[data-repository-id="repo-47"]').waitFor({ state: 'attached' });
           const row = project.locator('[data-repository-id="repo-0"]');
-          await row.getByLabel(`api ${t('工作目录')}`).selectOption('/work/commerce/team-0/api-feature');
+          await row.getByLabel(/^api (?:工作目录|Working directory)$/).selectOption('/work/commerce/team-0/api-feature');
           await page.evaluate(() => window.__workspaceFixture.setWorktrees('workspace-commerce', 'repo-0', [
             { name: 'main', branch: 'main', path: '/work/commerce/team-0/api', current: true },
             { name: 'hotfix', branch: 'hotfix/urgent', path: '/work/commerce/team-0/api-hotfix', current: false },

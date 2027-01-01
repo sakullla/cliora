@@ -4,10 +4,12 @@
  * switched, hidden behind other pages, idle and are closed. It never touches an installed Cliora.
  *
  *   npm run build && node scripts/measure-memory.mjs [--engine chromium|webkit] [--dist <folder>]
- *     [--terminals 8] [--conversations 6] [--turns 60] [--kilobytes 2048] [--idle 40] [--out <file.json>] [--snapshots <folder>]
+ *     [--scenario sessions|team|compare] [--terminals 8] [--conversations 6] [--turns 60] [--kilobytes 2048] [--idle 40] [--out <file.json>] [--snapshots <folder>]
  *
  * chromium: numbers after a forced collection. JS heap, nodes and listeners therefore exclude
  * garbage; what remains is a bounded cache, state in use, or a leak.
+ * --scenario team | compare opens a team of three members with 60 tasks, or a comparison of four candidates, and
+ * returns to a session, over and over; it also runs on a build that showed them in a dialog.
  * --snapshots also writes a heap snapshot of the idle and closed phases of the full run.
  * webkit (macOS, needs swiftc): a WKWebView of its own; `footprint` of its web content process,
  * before (`uncollectedMB`) and after a forced collection.
@@ -21,15 +23,17 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { installAcpMock, snapshot } from '../tests/ui/acpMock.ts';
-import { installHost, installProbes } from './memory-scenario.mjs';
+import { installDesktopFeatureStubs } from '../tests/ui/fixtures.ts';
+import { comparisonData, installHost, installProbes, teamData } from './memory-scenario.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { values: args } = parseArgs({ options: {
-  engine: { type: 'string', default: 'chromium' }, dist: { type: 'string', default: 'dist' }, out: { type: 'string' },
+  engine: { type: 'string', default: 'chromium' }, scenario: { type: 'string', default: 'sessions' }, dist: { type: 'string', default: 'dist' }, out: { type: 'string' },
   terminals: { type: 'string', default: '8' }, conversations: { type: 'string', default: '6' }, turns: { type: 'string', default: '60' },
   kilobytes: { type: 'string', default: '2048' }, idle: { type: 'string', default: '40' }, rounds: { type: 'string', default: '3' }, snapshots: { type: 'string' }, 'skip-baseline': { type: 'boolean', default: false },
 } });
 if (!['chromium', 'webkit'].includes(args.engine)) throw new Error('--engine must be chromium or webkit');
+if (!['sessions', 'team', 'compare'].includes(args.scenario)) throw new Error('--scenario must be sessions, team or compare');
 const size = { terminals: Number(args.terminals), conversations: Number(args.conversations), turns: Number(args.turns), kilobytes: Number(args.kilobytes) };
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
@@ -45,7 +49,7 @@ async function serveBuild() {
   return { url: `http://127.0.0.1:${server.address().port}/`, stop: () => { server.close(); server.closeAllConnections(); } };
 }
 
-async function initScripts(count) {
+async function initScripts(count, view = null) {
   const scripts = [];
   const source = (value, arg) => typeof value === 'string' ? value : `(${value})(${arg === undefined ? '' : JSON.stringify(arg)});`;
   const collect = { addInitScript: async (value, arg) => { scripts.push(source(value, arg)); } };
@@ -54,6 +58,7 @@ async function initScripts(count) {
     sessions: Array.from({ length: count.terminals }, (_, index) => ({ id: `term-${index}`, toolId: 'codex', projectId: null, directory: `/work/terminal-${index}`, mode: 'normal', running: true, exitCode: null, startedAt: 1 })),
     conversations: Array.from({ length: count.conversations }, (_, index) => snapshot({ id: `chat-${index}`, directory: `/work/chat-${index}`, nativeSessionId: `native-${index}` })),
   });
+  if (view) await installDesktopFeatureStubs(collect, { agentTeamsEnabled: true, teams: view === 'team' ? [teamData()] : [], compareGroups: view === 'compare' ? [comparisonData(count.conversations)] : [] });
   scripts.push(source(installHost, { records: 600 }));
   return scripts;
 }
@@ -209,8 +214,57 @@ async function scenario(url, count, full) {
   return { phases, switchMs: Object.fromEntries(Object.entries(switches).map(([kind, list]) => [kind, median(list)])), switchCpuMs: Object.fromEntries(Object.entries(cpu).map(([kind, list]) => [kind, median(list)])) };
 }
 
+/** Opens one page of the workbench from the list of sessions and leaves it again, `visits` times and twice as often. */
+async function viewScenario(url, view) {
+  const visits = 20;
+  const count = { terminals: 0, conversations: 4 };
+  const page = await (args.engine === 'webkit' ? openWebkit : openChromium)(url, await initScripts(count, view));
+  const phases = {};
+  const times = { open: [], cpu: [] };
+  const phase = async (name) => { phases[name] = await page.measure(); process.stderr.write(`  ${name}: ${JSON.stringify(phases[name], (_, value) => typeof value === 'number' ? Math.round(value * 10) / 10 : value)}\n`); };
+  const visit = async (turns, record) => {
+    for (let turn = 0; turn < turns; turn += 1) {
+      const before = await page.cpu?.();
+      const open = await page.run(`window.__memory.openView('${view}')`);
+      if (record) { times.open.push(open); if (before !== undefined) times.cpu.push(await page.cpu() - before); }
+      await page.run("window.__memory.pause(120).then(() => null)");
+      await page.run(`window.__memory.leaveView('chat-${turn % count.conversations}').then(() => null)`);
+    }
+    // Every phase ends on the same session, or the released conversations would differ between them.
+    for (let index = count.conversations - 1; index >= 0; index -= 1) await page.run(`window.__memory.select('chat-${index}').then(() => null)`);
+    await page.run('window.__memory.pause(2000).then(() => null)');
+  };
+  try {
+    for (let index = 0; index < count.conversations; index += 1) {
+      await page.run(`window.__memory.select('chat-${index}').then(() => null)`);
+      await page.run(`window.__memory.fillConversation('chat-${index}', 20, ${index * 100}).then(() => null)`);
+    }
+    await page.run('window.__memory.pause(1500).then(() => null)');
+    await phase('filled');
+    await visit(1, false);
+    await phase('firstVisit');
+    await visit(visits, true);
+    await phase('visited');
+    // The same visits again, twice as many: growth from here is a leak, not a first use.
+    await visit(visits * 2, true);
+    await phase('visitedAgain');
+    await page.run(`window.__memory.pause(${Number(args.idle) * 1000}).then(() => null)`);
+    await phase('idle');
+  } finally { await page.close(); }
+  if (page.errors.length) throw new Error(`page errors: ${page.errors.join('; ')}`);
+  const middle = (list) => { const sorted = [...list].sort((a, b) => a - b); return sorted.length ? { median: sorted[sorted.length >> 1], max: sorted.at(-1) } : null; };
+  return { phases, openMs: middle(times.open), openCpuMs: middle(times.cpu) };
+}
+
 const preview = await serveBuild();
-try {
+if (args.scenario !== 'sessions') {
+  try {
+    process.stderr.write(`${args.scenario}\n`);
+    const report = JSON.stringify({ engine: args.engine, scenario: args.scenario, run: await viewScenario(preview.url, args.scenario) }, (_, value) => typeof value === 'number' ? Math.round(value * 10) / 10 : value, 2);
+    if (args.out) writeFileSync(args.out, `${report}\n`);
+    console.log(report);
+  } finally { preview.stop(); }
+} else try {
   // One session of each kind through the same steps: what the application keeps once its pages,
   // fonts and highlighters were used at all. The end of the full run is compared with it.
   process.stderr.write('warm baseline (1 terminal + 1 conversation)\n');

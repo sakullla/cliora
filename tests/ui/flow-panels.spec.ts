@@ -115,6 +115,73 @@ test('a prompt draft is guarded, cannot be saved twice, and opens in the library
   await expect.poll(() => page.locator('[data-prompt-library] input').evaluateAll(nodes => nodes.map(node => (node as HTMLInputElement).value))).toContain('配置继承检查');
 });
 
+test('a memory target chosen by hand is asked about before it is lost, one chosen for the user is not', async ({ page }) => {
+  await distill(page, 'memory');
+  const question = panel(page).locator('[data-flow-leave]');
+  const changes = async (change: () => Promise<void>, back: () => Promise<void>) => {
+    await change();
+    await page.keyboard.press('Escape');
+    await expect(question).toBeVisible();
+    await question.getByRole('button', { name: '继续编辑' }).click();
+    await back();
+  };
+  const choose = async (label: string, name: string) => {
+    await panel(page).getByRole('button', { name: label }).click();
+    await page.getByRole('option', { name }).click();
+  };
+  await changes(() => choose('目标 CLI', 'Claude Code'), () => choose('目标 CLI', 'Codex'));
+  await changes(() => choose('作用域', '用户级（全局）'), () => choose('作用域', '项目级'));
+  const path = panel(page).locator('input[type="text"]').first();
+  const before = await path.inputValue();
+  await changes(() => path.fill('/work/elsewhere'), () => path.fill(before));
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+});
+
+test('a memory target that vanishes takes its preview with it', async ({ page }) => {
+  await page.addInitScript(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const { invoke, transformCallback } = api;
+    const handlers = new Map<number, (event: unknown) => void>();
+    api.transformCallback = (callback: (event: unknown) => void, once?: boolean) => { const id = transformCallback(callback, once); handlers.set(id, callback); return id; };
+    api.invoke = async (command: string, args: any) => {
+      if (command === 'plugin:event|listen' && args.event === 'cliora:portable-changed') (window as any).__portableChanged = () => handlers.get(args.handler)!({ event: args.event, id: 1, payload: null });
+      return invoke(command, args);
+    };
+  });
+  await page.reload();
+  await distill(page, 'memory');
+  await panel(page).locator('[data-distill-preview]').click();
+  await step(page, 'preview');
+  const before = await flow(page, state => state.count('save_memory'));
+  await flow(page, state => { delete state.memories.codex; });
+  // Settings imported in another window read the catalog again.
+  await page.evaluate(() => (window as any).__portableChanged());
+  await expect(panel(page).locator('[data-distill-moved]')).toContainText('Claude Code');
+  await step(page, 'source');
+  await expect(panel(page).locator('[data-distill-confirm]')).toHaveCount(0);
+  expect(await flow(page, state => state.count('save_memory'))).toBe(before);
+});
+
+test('a draft in the records stays while a notification leads elsewhere', async ({ page }) => {
+  await distill(page, 'prompt');
+  const title = panel(page).locator('[data-distill-title]');
+  await title.fill('尚未保存的标题');
+  await page.evaluate(() => (document.querySelector('.nav button[aria-label="首页"]') as HTMLButtonElement).click());
+  await expect(panel(page)).toBeHidden();
+  await nav(page, '记录');
+  await expect(title).toHaveValue('尚未保存的标题');
+  // Another tab of the same page steps in front of it as well.
+  await page.evaluate(() => (document.querySelector('#records-tab-usage, [role="tab"][aria-controls*="usage"]') as HTMLButtonElement).click());
+  await expect(panel(page)).toBeHidden();
+  await page.getByRole('tab', { name: '会话', exact: true }).click();
+  await expect(title).toHaveValue('尚未保存的标题');
+  await page.keyboard.press('Escape');
+  await panel(page).getByRole('button', { name: '放弃并关闭' }).click();
+  await expect(panel(page)).toHaveCount(0);
+  await expect(page.locator('[data-reader-more] > summary')).toBeFocused();
+});
+
 test('a memory conflict is compared again when it changes, masks both sides, and opens the right entry', async ({ page }) => {
   await distill(page, 'memory');
   await panel(page).locator('[data-distill-memory-id]').fill('release-ritual');
@@ -162,7 +229,12 @@ test('an empty file at the destination is replaced, not created, and a vanished 
 
 test('a Skill draft says what it replaces, asks again after a refusal, and opens in the library', async ({ page }) => {
   await distill(page, 'skill');
+  // The preview stays closed for a name that is no directory, and the reason is there.
+  await panel(page).locator('[data-distill-skill-name]').fill('Code Review');
+  await expect(panel(page).locator('[data-distill-name-invalid]')).toContainText('小写字母');
+  await expect(panel(page).locator('[data-distill-preview]')).toBeDisabled();
   await guardsDraft(page, panel(page).locator('[data-distill-skill-name]'), 'code-review');
+  await expect(panel(page).locator('[data-distill-name-invalid]')).toHaveCount(0);
   await panel(page).locator('[data-distill-preview]').click();
   await step(page, 'confirm');
   await expect(panel(page).locator('[data-write-preview]')).toContainText('将整体替换现有的同名 Skill（3 个文件）');
@@ -186,6 +258,15 @@ test('a memory copy shows its path, the differences and the targets it cannot us
   const opener = await openCopy(page);
   await expect(panel(page)).toContainText('Grok（只读存储，不能新建）');
   await expect(panel(page).locator('[data-memory-copy-path]')).toHaveText('/Users/dev/.claude_code/memory/release-ritual.md');
+  // The first place is chosen for the user; another CLI is a choice of their own.
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+  await opener.click();
+  await panel(page).getByRole('button', { name: '目标 CLI' }).click();
+  await page.getByRole('option', { name: 'Claude Code' }).click();
+  await page.keyboard.press('Escape');
+  await expect(panel(page).locator('[data-flow-leave]')).toBeVisible();
+  await panel(page).getByRole('button', { name: '继续编辑' }).click();
   await guardsDraft(page, panel(page).getByRole('textbox'), 'release-copy');
   await panel(page).getByRole('textbox').fill('release-ritual');
   await panel(page).getByRole('button', { name: '预览写入内容' }).click();
@@ -262,6 +343,35 @@ test('stopping the single previews keeps what was read, and closing returns the 
   await page.keyboard.press('Escape');
   await expect(panel(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: '从 GitHub / 公共目录导入', exact: true }).first()).toBeFocused();
+});
+
+test('the one download of a whole selection can be stopped, and its late answer changes nothing', async ({ page }) => {
+  await flow(page, state => { state.hold.preview_github_selection = true; });
+  await previewRemote(page);
+  await expect.poll(() => flow(page, state => state.waiting('preview_github_selection'))).toBe(1);
+  await panel(page).getByRole('button', { name: '停止', exact: true }).click();
+  await expect(importRow(page, 'code-review')).toContainText('未读取');
+  await flow(page, state => { state.hold = {}; state.release(); });
+  await panel(page).getByRole('button', { name: '重新预览 · api-guide' }).click();
+  await expect(importRow(page, 'api-guide')).toContainText('可以导入');
+  await expect(importRow(page, 'code-review')).toContainText('未读取');
+  expect(await flow(page, state => state.count('preview_github_skill'))).toBe(1);
+});
+
+test('a panel that stepped aside with its page returns the focus to its first opener', async ({ page }) => {
+  await openSkills(page);
+  const opener = page.getByRole('button', { name: '从 GitHub / 公共目录导入', exact: true }).first();
+  await opener.click();
+  await step(page, 'source');
+  await page.evaluate(() => (document.querySelector('.nav button[aria-label="记录"]') as HTMLButtonElement).click());
+  await expect(panel(page)).toBeHidden();
+  await nav(page, '资料库');
+  await step(page, 'source');
+  // The change of the page gives its title the focus one frame later.
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+  await expect(opener).toBeFocused();
 });
 
 test('update checks run one at a time, stop, retry, and apply only a reviewed difference', async ({ page }) => {

@@ -106,7 +106,8 @@
 .resizer::before { content: ''; position: absolute; inset: 0 -4px; }
 .resizer::after { content: ''; position: absolute; top: 50%; left: -2px; width: 5px; height: 34px; margin-top: calc(var(--space-4) * -1); border-radius: var(--radius-pill); background: var(--line-strong); opacity: 0; transition: opacity var(--fast) var(--ease); }
 .resizer:hover, .resizer:focus-visible { background: var(--accent-line); }
-.resizer:hover::after, .resizer:focus-visible::after { opacity: .9; background: var(--focus); }
+.resizer:hover::after { opacity: .9; }
+.resizer:focus-visible::after { opacity: .9; background: var(--focus); }
 .resizer:focus-visible { outline: none; }
 
 /* ---------- Document column ------------------------------------------- */

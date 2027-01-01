@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { runConfigurationCapture } from './capture-configuration.mjs';
 import { runRuleResultsCapture } from './capture-library-rule-results.mjs';
+import { runFlowsCapture } from './capture-flows.mjs';
 import { runMemoryCapture } from './capture-memory.mjs';
 import {
   ACCEPTANCE, ACCEPTANCE_NOTE, isMainModule, localeOut, parseCaptureArgs,
@@ -26,6 +27,7 @@ const areaRunners = [
   { id: 'rule-results', manifest: 'capture-rule-results-manifest.json', run: (ctx) => runRuleResultsCapture(ctx) },
   { id: 'memory', manifest: 'capture-memory-manifest.json', run: (ctx) => runMemoryCapture(ctx) },
   { id: 'sync', manifest: 'capture-sync-manifest.json', run: (ctx) => runSyncCapture(ctx) },
+  { id: 'flows', manifest: 'capture-flows-manifest.json', run: (ctx) => runFlowsCapture(ctx) },
   { id: 'workbench', manifest: 'capture-workbench-manifest.json', run: (ctx) => runWorkbenchCapture(ctx) },
 ];
 

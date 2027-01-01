@@ -68,7 +68,9 @@ export function createDraftMemberId(): string {
 
 /** Infers the matching built-in role preset for a member role label. */
 export function inferRolePresetId(role?: string | null): TeamRolePresetId {
-  return ROLE_NAMES[(role ?? '').trim().toLowerCase()] ?? 'custom';
+  const name = (role ?? '').trim().toLowerCase();
+  // A role can be any word, also one that every object has.
+  return Object.hasOwn(ROLE_NAMES, name) ? ROLE_NAMES[name] : 'custom';
 }
 
 export type TeamDraftValidationIssue =
@@ -294,6 +296,12 @@ export function suggestedTools<T extends TeamTool>(tools: readonly T[], preferre
   const conversations = launchable.filter((tool) => tool.acp?.state === 'supported');
   const pool = conversations.length ? conversations : launchable;
   return [...pool.filter((tool) => tool.id === preferredToolId), ...pool.filter((tool) => tool.id !== preferredToolId)];
+}
+
+/** The CLIs a suggestion may take: those found on this computer. When none is, it takes what is enabled. */
+export function installedTools<T extends TeamTool>(tools: readonly T[], missing: ReadonlySet<string>): readonly T[] {
+  const found = tools.filter((tool) => !missing.has(tool.id));
+  return found.some(isTeamTool) ? found : tools;
 }
 
 /** How a new member of this CLI starts: the way it can be reached, with the profile that asks. */

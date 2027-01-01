@@ -1225,8 +1225,6 @@ export const native = {
     command<PublicSkillSearchResult>('search_public_skill_index', { query, indexUrl }),
   checkSkillUpdates: (packageId: string) =>
     command<SkillUpdateCheck>('check_skill_updates', { packageId }),
-  checkAllSkillUpdates: () =>
-    command<SkillUpdateCheck[]>('check_all_skill_updates'),
   applySkillUpdate: (packageId: string, expectedNew: string, expectedExisting: string) =>
     command<SkillPackage>('apply_skill_update', { packageId, expectedNew, expectedExisting }),
   /** Evaluate current deduplicated quota & budget alerts across all configured queries (R8). */

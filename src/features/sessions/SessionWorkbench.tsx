@@ -111,7 +111,7 @@ import {
   type WorkbenchGridTopology,
 } from './grid/workbenchGridModel';
 import { CompareWorkspace } from './compare/CompareWorkspace';
-import { compareGroupListed, newCompareViewMemory, type CompareViewMemory } from './compare/compareWorkspaceModel';
+import { compareGroupListed, newCompareViewMemory, type CompareViewMemory, type SessionsRead } from './compare/compareWorkspaceModel';
 import { StageHeader, type StageFrame } from './StageHeader';
 import { resolveStageView, SESSIONS_VIEW, steppedSession, type StageView } from './stageView';
 import { createDefaultCompareCandidates } from './compare/CompareLauncherPanel';
@@ -989,7 +989,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const [sessionListSucceeded, setSessionListSucceeded] = useState(false);
   const sessionListSucceededRef = useRef(false);
   sessionListSucceededRef.current = sessionListSucceeded;
+  /** The list answered at least once: reading it again does not make what it says unknown. */
+  const [sessionsListed, setSessionsListed] = useState(false);
   const [acpListReady, setAcpListReady] = useState(false);
+  const [acpListFailed, setAcpListFailed] = useState(false);
   const [listError, setListError] = useState('');
   const [actionError, setActionError] = useState('');
   /** The last attempt to reach a host's saved sessions failed; a working session there clears it. */
@@ -1918,8 +1921,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     const reading = new Set<string>();
     const hydrate = () => {
       void readConversations().then(() => {
-        if (alive) setAcpListReady(true);
-      }).catch(() => { /* A missing list read leaves the event stream as the only source. */ });
+        if (alive) { setAcpListReady(true); setAcpListFailed(false); }
+      }).catch(() => { if (alive) setAcpListFailed(true); /* The event stream is then the only source. */ });
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') hydrate();
@@ -1965,10 +1968,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     if (!active || !nativeAvailable) return;
     let alive = true;
     void readConversations().then(() => {
-      if (alive) setAcpListReady(true);
-    }).catch(() => {});
+      if (alive) { setAcpListReady(true); setAcpListFailed(false); }
+    }).catch(() => { if (alive) setAcpListFailed(true); });
     return () => { alive = false; };
-  }, [active]);
+  }, [active, reload]);
   // Each saved record publishes its own stages. A restored record becomes a real session at
   // once; a failed one keeps the record and its retry, and never blocks the others.
   useEffect(() => {
@@ -3563,6 +3566,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       for (const item of next) if (!firstSeenAt.current.has(item.id)) firstSeenAt.current.set(item.id, item.startedAt ?? now);
       applyListedSessions(next);
       setSessionListSucceeded(true);
+      setSessionsListed(true);
       setListError('');
       const takeFocus = !!focusSessionId
         && appliedFocusToken.current !== focusToken
@@ -8246,6 +8250,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     setLastTeamId(detail.team.id);
     setTeams((prev) => [{ ...detail.team, members: detail.members }, ...prev.filter((item) => item.id !== detail.team.id)]);
     setTeamDraftOpen(false);
+    if (teamLaunch.draft.touched) setNotice(t('sessions.teamNextGoalKept'));
     // The page of the team shows each start. Someone who went on to a session stays there.
     setStageView((current) => current.kind === 'team-new' ? { kind: 'team', teamId: detail.team.id } : current);
     if (autoLaunchMembers && nativeAvailable && agentTeamsRef.current) {
@@ -9081,13 +9086,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   /** Teams run on this computer. Elsewhere only the way to them is listed. */
   const railTeams = useMemo<TeamListItem[]>(
     () => activeTargetId === 'local' ? teams : teams.map((team) => ({ ...team, members: [] })), [teams, activeTargetId]);
+  // A session that is not listed is only gone when both lists answered and nothing is being restored.
+  const sessionsRead: SessionsRead = !nativeAvailable ? 'known'
+    : listError || (acpListFailed && !acpListReady) ? 'failed'
+      : !sessionsListed || !acpListReady || !restoreListReady || restoreRows.some((row) => row.stage !== 'failed') ? 'loading' : 'known';
   const railGroups = useMemo(() => groupRailSessions(railSessions, {
     teams: railTeams,
     collapsedTeams,
     compareGroups,
     collapsedCompareGroups,
-    // They run on this computer. While the sessions are read nobody knows which are empty.
-    closedComparisons: activeTargetId === 'local' && !loading ? { collapsed: closedComparesCollapsed, openId: comparedGroup?.id ?? null } : undefined,
+    // They run on this computer.
+    closedComparisons: activeTargetId === 'local' ? { collapsed: closedComparesCollapsed, openId: comparedGroup?.id ?? null, read: sessionsRead } : undefined,
     sessionIds: scopedSessions.map((item) => item.id),
     endedCollapsed,
     archivedCollapsed,
@@ -9096,7 +9105,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     search: railSearch,
     filter: railStatusFilter,
     selectedId,
-  }), [railSessions, railTeams, collapsedTeams, compareGroups, collapsedCompareGroups, closedComparesCollapsed, comparedGroup?.id, scopedSessions, activeTargetId, loading, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
+  }), [railSessions, railTeams, collapsedTeams, compareGroups, collapsedCompareGroups, closedComparesCollapsed, comparedGroup?.id, scopedSessions, activeTargetId, sessionsRead, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
   const railGroupsRef = useRef(railGroups);
   railGroupsRef.current = railGroups;
   switchableSessionIdsRef.current = railGroups.renderedIds;
@@ -10262,6 +10271,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
           group={comparedGroup}
           memory={compareViewOf(comparedGroup.id)}
           sessionsById={new Map(scopedSessions.map((item) => [item.id, item]))}
+          sessionsRead={sessionsRead}
+          onReadSessions={() => setReload((value) => value + 1)}
           readSnapshot={readAcpSnapshot}
           subscribeSnapshot={acpStore.subscribe}
           onFetchChanges={async ({ sessionId, worktreePath }) => {

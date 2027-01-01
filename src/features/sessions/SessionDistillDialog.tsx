@@ -147,6 +147,9 @@ export function SessionDistillDialog({
   const [memoryScope, setMemoryScope] = useState<'global' | 'project'>('global');
   const [memoryProjectPath, setMemoryProjectPath] = useState('');
   const [memoryId, setMemoryId] = useState('');
+  /** The target chosen for the user. Another one is a change worth a question before closing. */
+  const [seedTarget, setSeedTarget] = useState<{ toolId: string; scope: 'global' | 'project' } | null>(null);
+  const [movedTo, setMovedTo] = useState('');
   /** What the preview found at the destination; null while the draft is being edited. */
   const [checked, setChecked] = useState<Checked | null>(null);
   const [saved, setSaved] = useState<{ asset: SavedAsset; message: string; path: string | null } | null>(null);
@@ -179,6 +182,8 @@ export function SessionDistillDialog({
     setTitle(baseTitle);
     setTags(request.tags ?? '');
     setTargetToolId('');
+    setSeedTarget(null);
+    setMovedTo('');
     setMemoryProjectPath(request.projectPath?.trim() ?? '');
     setMemoryId(slugifyAscii(baseTitle, '_', 'session_note'));
     setChecked(null);
@@ -199,9 +204,14 @@ export function SessionDistillDialog({
   useEffect(() => {
     if (request.kind !== 'memory' || !memoryTools.length || memoryTools.some(item => item.id === targetToolId)) return;
     const selected = memoryTools.find(item => item.id === request.sourceToolId) ?? memoryTools[0];
-    const scope = selected.management?.memory?.scope;
+    const offered = selected.management?.memory?.scope;
+    const scope = request.projectPath && offered?.project ? 'project' : offered?.global ? 'global' : 'project';
     setTargetToolId(selected.id);
-    setMemoryScope(request.projectPath && scope?.project ? 'project' : scope?.global ? 'global' : 'project');
+    setMemoryScope(scope);
+    setSeedTarget({ toolId: selected.id, scope });
+    // What was read at the former target says nothing about this one.
+    setChecked(null);
+    setMovedTo(targetToolId ? selected.name : '');
   }, [request, memoryTools, targetToolId]);
 
   const needsCatalog = request.kind === 'memory' && !tools?.length;
@@ -244,15 +254,22 @@ export function SessionDistillDialog({
   const memoryTarget: MemoryTarget | null = selectedMemoryTool && (memoryScope === 'global' || cleanProject)
     ? { toolId: selectedMemoryTool.id, scope: memoryScope, projectPath: memoryScope === 'project' ? cleanProject : null } : null;
   const skillBody = request.kind === 'skill' ? syncSkillFrontmatterName(body, cleanSkill) : body;
+  // A name that cannot be used says so; an empty one only waits.
+  const memoryIdInvalid = !!cleanMemoryId && !validMemorySlug(cleanMemoryId);
+  const skillNameInvalid = !!cleanSkill && !validSkillSlug(cleanSkill);
   const complete = !!body.trim() && (request.kind === 'prompt' ? !!title.trim()
     : request.kind === 'memory' ? !!memoryTarget && validMemorySlug(cleanMemoryId)
       : !loadingSkills && validSkillSlug(cleanSkill));
   const dirty = !saved && !!seed && (title !== seed.title || tags !== seed.tags || body !== seed.body && skillBody !== syncSkillFrontmatterName(seed.body, cleanSkill)
-    || memoryId !== seed.memoryId || skillName !== seed.skillName);
+    || memoryId !== seed.memoryId || skillName !== seed.skillName
+    || !!seedTarget && (targetToolId !== seedTarget.toolId || memoryScope !== seedTarget.scope || memoryScope === 'project' && cleanProject !== (request.projectPath?.trim() ?? '')));
+  const targetKey = JSON.stringify(memoryTarget);
+  const liveTarget = useRef(targetKey); liveTarget.current = targetKey;
 
   /** One read or write at a time; an answer only counts while its request is still on screen. */
   async function act(run: (current: () => boolean) => Promise<void>) {
     const current = () => liveRequest.current === request;
+    setMovedTo('');
     if (writing.current || !current() || !nativeAvailable || !complete) return;
     writing.current = true;
     setSaving(true);
@@ -270,7 +287,7 @@ export function SessionDistillDialog({
       const conflict = request.kind === 'memory' ? await inspectMemory(memoryTarget!, cleanMemoryId) : null;
       // The issues are a hint: without them the text itself is still there to review.
       const manifest = request.kind === 'skill' ? await native.analyzeSkillDocument(cleanSkill, skillBody).catch(() => null) : null;
-      if (current()) setChecked({ conflict, again: false, manifest: isSkillManifest(manifest) ? manifest : null });
+      if (current() && liveTarget.current === targetKey) setChecked({ conflict, again: false, manifest: isSkillManifest(manifest) ? manifest : null });
     });
   }
 
@@ -291,7 +308,7 @@ export function SessionDistillDialog({
         const result = await writeMemoryDraft(target, cleanMemoryId, body, checked.conflict, current);
         if (!result) return;
         if (result.conflict) {
-          if (current()) setChecked({ conflict: result.conflict, again: true, manifest: null });
+          if (current() && liveTarget.current === targetKey) setChecked({ conflict: result.conflict, again: true, manifest: null });
           return;
         }
         window.dispatchEvent(new CustomEvent('cliora:memories-changed', { detail: { toolId: target.toolId } }));
@@ -501,9 +518,11 @@ export function SessionDistillDialog({
                   type="text"
                   data-distill-memory-id=""
                   value={memoryId}
+                  aria-invalid={memoryIdInvalid || undefined}
                   onChange={(event) => { setMemoryId(event.currentTarget.value); }}
                 />
               </label>
+              {memoryIdInvalid && <p className={styles.alert} role="alert" data-distill-name-invalid="">{t('common.memory.idInvalid')}</p>}
               <label className={styles.field}>
                 <span>{t('records.reader.distillMemoryBodyLabel')}</span>
                 <textarea
@@ -528,6 +547,7 @@ export function SessionDistillDialog({
                   disabled={saving}
                   type="text"
                   data-distill-skill-name=""
+                  aria-invalid={skillNameInvalid || undefined}
                   value={skillName}
                   onChange={(event) => {
                     const next = event.currentTarget.value;
@@ -539,6 +559,7 @@ export function SessionDistillDialog({
               </label>
               {skillMatch && <p className={styles.conflictNote} role="status">{t('records.reader.distillSkillConflictNote', { name: skillMatch.name })}</p>}
             </div>
+            {skillNameInvalid && <p className={styles.alert} role="alert" data-distill-name-invalid="">{t('records.reader.distillSkillNameInvalid')}</p>}
             <label className={styles.field}>
               <span>{t('records.reader.distillSkillBodyLabel')}</span>
               <textarea
@@ -553,6 +574,7 @@ export function SessionDistillDialog({
           </>
         )}
 
+        {movedTo && <p className={styles.alert} role="alert" data-distill-moved="">{t('records.reader.distillMemoryMoved', { tool: movedTo })}</p>}
         {error && <p className={styles.alert} role="alert">{error}</p>}
         {error && ((loadingSkills && request.kind === 'skill') || (needsCatalog && !catalog.length)) && (
           <Button size="sm" onClick={() => { setError(''); setRetry(n => n + 1); }}>{t('common.editor.retry')}</Button>

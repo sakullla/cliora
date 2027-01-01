@@ -147,6 +147,14 @@ export function errorMessage(error: unknown, fallback?: string): string {
   return fallback ?? (error == null ? '' : String(error));
 }
 
+/** A reason with the next step behind it, unless the reason already says it. */
+export function withNextStep(reason: string, error: unknown): string {
+  const action = error && typeof error === 'object' ? (error as { action?: unknown }).action : null;
+  const next = typeof action === 'string' ? action.trim() : '';
+  const plain = (text: string) => text.replace(/[\s，,。.！!]/g, '');
+  return !next || plain(reason).includes(plain(next)) ? reason : `${reason} · ${next}`;
+}
+
 /** What went wrong without the suggested next step, for places that offer the step as a button. */
 export function failureReason(error: unknown, fallback: string): string {
   if (isProgramError(error)) {

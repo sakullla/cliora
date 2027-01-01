@@ -44,6 +44,8 @@ export type CompareViewMemory = {
   view: CompareView;
   /** The page was left: the cleanup finishes the worktree it is at and starts no other. */
   stop: boolean;
+  /** The message on its way out of the field. `kept` ends when the field no longer begins with it. */
+  sending: { text: string; kept: boolean } | null;
   scroll: Record<string, number>;
   listeners: Set<() => void>;
 };
@@ -59,6 +61,7 @@ export function newCompareViewMemory(): CompareViewMemory {
       cleanup: { running: false, error: '', results: {} },
     },
     stop: false,
+    sending: null,
     scroll: {},
     listeners: new Set(),
   };
@@ -75,6 +78,9 @@ export function changeCompareView(memory: CompareViewMemory, patch: {
   };
   for (const listener of memory.listeners) listener();
 }
+
+/** Whether the lists of sessions have answered. Until then nobody can say that a session is gone. */
+export type SessionsRead = 'loading' | 'failed' | 'known';
 
 /** Listed without a session too, until the rest is cleaned up or the user removes it. */
 export function compareGroupListed(group: CompareGroup): boolean {
@@ -97,6 +103,8 @@ export function toggleFollowupTarget(memory: CompareViewMemory, id: string, chec
 
 /** An emptied field starts a new message, which goes to everybody the user has not unticked. */
 export function writeFollowup(memory: CompareViewMemory, text: string) {
+  const { sending } = memory;
+  if (sending && !text.trimStart().startsWith(sending.text)) sending.kept = false;
   const { outcome } = memory.view.followup;
   changeCompareView(memory, {
     state: { text, ...(text ? {} : { targets: null }) },
@@ -106,6 +114,17 @@ export function writeFollowup(memory: CompareViewMemory, text: string) {
 }
 
 let unsentIds = 0;
+
+/**
+ * What the field holds beyond the message that left it. The message is only cut off where it is still
+ * there as it was sent: a longer word or another sentence that begins alike stays whole.
+ */
+function withoutSent(field: string, sending: { text: string; kept: boolean }): string {
+  const start = field.trimStart();
+  if (!sending.kept || !start.startsWith(sending.text)) return field;
+  const rest = start.slice(sending.text.length);
+  return !rest || /^(?:\s|[，。；：！？、…]|[,.;:!?](?=\s|$))/.test(rest) ? rest.trimStart() : field;
+}
 
 /**
  * Sends the field, or with `unsent` that one message again. The caller may be gone when the answer
@@ -121,12 +140,16 @@ export async function sendFollowup(
   const text = (unsent?.text ?? memory.view.state.text).trim();
   if (memory.view.followup.busy || !text || !ids.length) return;
   changeCompareView(memory, { followup: { busy: true, outcome: null, error: '' } });
+  const sending = { text, kept: true };
+  if (!unsent) memory.sending = sending;
   let outcome: BroadcastOutcome;
   try {
     outcome = await deliver([...ids], text);
   } catch (error) {
     changeCompareView(memory, { followup: { busy: false, error: explain(error) } });
     return;
+  } finally {
+    memory.sending = null;
   }
   const waiting = memory.view.followup.unsent.filter((item) => item.id !== unsent?.id);
   const failed = outcome.failed;
@@ -146,9 +169,8 @@ export async function sendFollowup(
     changeCompareView(memory, { state: { targets: again }, followup: { busy: false, outcome } });
     return;
   }
-  const rest = field.trimStart().startsWith(text) ? field.trimStart().slice(text.length).trimStart() : field;
   changeCompareView(memory, {
-    state: { text: rest, targets: null },
+    state: { text: withoutSent(field, sending), targets: null },
     followup: { busy: false, outcome, unsent: failed.length ? [...waiting, { id: ++unsentIds, text, ids: again, failed }] : waiting },
   });
 }

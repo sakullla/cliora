@@ -29,8 +29,6 @@ nav > .row { grid-template-columns: minmax(0, 1fr) auto; align-content: center; 
 .rowMeta > .rowSummary { flex: 1 1 0; min-width: 7em; color: var(--text-3); }
 .rowType { flex: none; }
 .rowScope { flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.scopeBadge { flex: 0 1 auto; max-width: 70%; }
 .metaText { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
 .metaText > svg { flex: none; }
 

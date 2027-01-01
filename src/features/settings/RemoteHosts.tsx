@@ -4,7 +4,7 @@ import { open as pickFile } from '@tauri-apps/plugin-dialog';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { confirmAction } from '../../lib/confirm';
-import { errorMessage, formatFailure } from '../../lib/feedback';
+import { errorMessage, formatFailure, withNextStep } from '../../lib/feedback';
 import { getRemoteHostHealth, native, nativeAvailable } from '../../lib/native';
 import type { LocalRemoteAgentInfo, RemoteTarget, SshConfigImportPreview, SshConfigImportSelection } from '../../types/remote';
 import { Badge, Button, IconButton, StatePanel } from '../../components/ui';
@@ -33,8 +33,7 @@ function formatBytes(sizeBytes: number): string {
 
 function errorText(error: unknown, fallback: string) {
   if (typeof error === 'string') return error;
-  const value = error as { message?: string; action?: string } | null;
-  return [errorMessage(error, '') || fallback, value?.action].filter(Boolean).join(' · ');
+  return withNextStep(errorMessage(error, '') || fallback, error);
 }
 
 const notifyTargetsChanged = () => window.dispatchEvent(new Event('cliora:remote-targets-changed'));

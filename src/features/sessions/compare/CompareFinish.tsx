@@ -3,7 +3,7 @@ import { Icon } from '../../../components/Icon';
 import { Button } from '../../../components/ui';
 import { displayPath } from '../../../lib/paths';
 import type { CompareCandidateRecord, RejectedCleanupPlanItem } from './compareGroupModel';
-import type { CompareCleanupState } from './compareWorkspaceModel';
+import type { CompareCleanupState, SessionsRead } from './compareWorkspaceModel';
 import type { useCompareCleanup } from './useCompareCleanup';
 import styles from './CompareWorkspace.module.css';
 
@@ -16,9 +16,10 @@ const BLOCKED: Record<string, string> = {
 };
 
 /** After a candidate was adopted: hand it to the review, then remove what the others left. */
-export function CompareFinish({ adopted, reviewable, reviewed, kept, cleanup, finish, onKeep, onReview }: {
+export function CompareFinish({ adopted, reviewable, sessionsRead, reviewed, kept, cleanup, finish, onKeep, onReview }: {
   adopted: CompareCandidateRecord;
   reviewable: boolean;
+  sessionsRead: SessionsRead;
   reviewed: boolean;
   kept: readonly string[];
   cleanup: CompareCleanupState;
@@ -30,7 +31,7 @@ export function CompareFinish({ adopted, reviewable, reviewed, kept, cleanup, fi
   const { plan, busy } = finish;
   const targets = plan.filter((item) => !item.blockedReason && !kept.includes(item.candidateId));
   const removed = Object.entries(cleanup.results).filter(([, item]) => item.outcome === 'removed');
-  const second = reviewed || !reviewable;
+  const second = reviewed || (!reviewable && sessionsRead === 'known');
 
   return <section className={styles.finish} data-compare-adopted-chain="" aria-label={t('sessions.compareAdoptedNextTitle', { label: adopted.label })}>
     <h3>{t('sessions.compareAdoptedNextTitle', { label: adopted.label })}</h3>
@@ -38,7 +39,7 @@ export function CompareFinish({ adopted, reviewable, reviewed, kept, cleanup, fi
       <span className={styles.stepMark} aria-hidden="true">{reviewed ? <Icon name="check" size={12} /> : 1}</span>
       <div className={styles.stepText}>
         <strong>{t('sessions.compareReviewStep')}</strong>
-        <span className={styles.quiet}>{t(!reviewable ? 'sessions.compareReviewClosed' : reviewed ? 'sessions.compareReviewOpened' : 'sessions.compareReviewHint')}</span>
+        <span className={styles.quiet}>{t(!reviewable ? sessionsRead === 'loading' ? 'sessions.compareSessionsLoading' : sessionsRead === 'failed' ? 'sessions.compareReplyUnread' : 'sessions.compareReviewClosed' : reviewed ? 'sessions.compareReviewOpened' : 'sessions.compareReviewHint')}</span>
       </div>
       {reviewable && <Button size="sm" variant={second ? 'secondary' : 'primary'} data-compare-adopted-twiglane="" icon={<Icon name="arrowUpRight" size={13} />} onClick={onReview}>
         {t('sessions.compareAdoptedTwiglane')}

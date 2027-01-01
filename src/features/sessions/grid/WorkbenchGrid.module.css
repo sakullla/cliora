@@ -176,6 +176,10 @@
 .rowResizer:hover::before,
 .rowResizer:focus-visible::before {
   height: 2px;
+  background: var(--line-strong);
+}
+
+.rowResizer:focus-visible::before {
   background: var(--focus);
 }
 

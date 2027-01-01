@@ -31,6 +31,7 @@ async function prepare(page: Page, { clis, git = true }: { clis?: Cli[]; git?: b
     win.__team = { calls: [], held: [], hold: [] };
     win.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
       if (command === 'worktree_base_preview') return { available: git, kind: 'default', reference: git ? 'main' : null, candidates: [] };
+      if (command === 'scan_installed_tools_fast') return (clis ?? []).map(([toolId, name]) => ({ toolId, name, installed: !((window as any).__absent ?? []).includes(toolId) }));
       if (command.startsWith('team_')) win.__team.calls.push({ command, args: structuredClone(args) });
       if (win.__team.hold.includes(command)) {
         const failure = await new Promise<string | undefined>((answer) => { win.__team.held.push({ command, answer }); });
@@ -125,11 +126,55 @@ test('from the home page the task, its folder and the CLI come along, and an unf
   await expect(goal(page)).toHaveValue('订单导出支持断点续传');
   await form(page).locator('[data-team-offer-take]').click();
   await expect(goal(page)).toHaveValue('另一个目标');
-  await expect(form(page).locator('[data-team-offer]')).toHaveCount(0);
+  // The goal that made room is offered in turn, and after the start it is the draft.
+  await expect(form(page).locator('[data-team-offer]')).toContainText('订单导出支持断点续传');
   await submit(page).click();
   await expect(teamPage(page)).toBeVisible();
   const [input] = await created(page);
   expect([input.name, input.goal, input.workspaceDir]).toEqual(['另一个目标', '另一个目标', first]);
+  await expect(page.locator('[data-workbench-notice]')).toContainText('另一个目标还没有启动');
+  await openHome(page);
+  await composer.locator('[data-home-team]').click();
+  await expect(goal(page)).toHaveValue('订单导出支持断点续传');
+});
+
+test('starting the older draft keeps the goal that came from the home page', async ({ page }) => {
+  await page.addInitScript(installHomeFixtures as (options: unknown) => void, { data: homeData() });
+  await installDesktopFeatureStubs(page, { agentTeamsEnabled: true });
+  await prepare(page);
+  await page.goto('/');
+  await openHome(page);
+  const composer = page.locator('[data-home-composer]');
+  await composer.locator('textarea').fill('先做的目标');
+  await composer.locator('[data-home-team]').click();
+  await expect(goal(page)).toHaveValue('先做的目标');
+  await openHome(page);
+  await composer.locator('textarea').fill('后来的目标');
+  await composer.locator('[data-home-team]').click();
+  await expect(form(page).locator('[data-team-offer]')).toContainText('后来的目标');
+  await submit(page).click();
+  await expect(teamPage(page)).toBeVisible();
+  expect((await created(page)).map((input) => input.goal)).toEqual(['先做的目标']);
+  await openHome(page);
+  await composer.locator('[data-home-team]').click();
+  await expect(goal(page)).toHaveValue('后来的目标');
+  await expect(form(page).locator('[data-team-offer]')).toHaveCount(0);
+});
+
+test('a CLI that is not installed gets no member by itself, and says so when it is chosen', async ({ page }) => {
+  await page.addInitScript(() => { (window as any).__absent = ['one']; });
+  await open(page, { clis: [['one', 'Alpha'], ['two', 'Beta'], ['three', 'Gamma']] });
+  const cli = (index: number) => member(page, index).getByRole('button', { name: 'CLI', exact: true });
+  await expect(cli(0)).toContainText('Beta');
+  await expect(cli(1)).toContainText('Gamma');
+  await expect(cli(2)).toContainText('Beta');
+  await cli(0).click();
+  await page.getByRole('option', { name: /Alpha/ }).click();
+  await expect(form(page).locator('[data-team-member-missing="0"]')).toContainText('没有找到 Alpha');
+  // A late answer changes the suggestion only after another look.
+  await form(page).locator('[data-team-draft-clear]').click();
+  await confirm(page).getByRole('button', { name: /清空|放弃|清除/ }).click();
+  await expect(cli(0)).toContainText('Beta');
 });
 
 test('switched off, neither the home page nor the launcher offers a team or reads one', async ({ page }) => {

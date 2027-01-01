@@ -11,11 +11,11 @@ import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 import type { CreateTeamMemberInput, TeamDetail } from '../../types/team';
 import type { StageFrame } from '../sessions/StageHeader';
 import { StagePage } from '../sessions/StagePage';
-import { changeLaunch, draftMembers, launchInput, looksSmall, newTeamDraft, takeOffer, teamNameOf, type TeamDraft, type TeamLaunchMemory } from './launch/launchDraft';
+import { changeLaunch, draftMembers, dropOffer, finishLaunch, launchInput, looksSmall, newTeamDraft, takeOffer, teamNameOf, type TeamDraft, type TeamLaunchMemory } from './launch/launchDraft';
 import { TeamMemberRow } from './launch/TeamMemberRow';
 import { TeamPlan } from './launch/TeamPlan';
 import { chooseReviewer, editTask, type EditableTask } from './taskDraft';
-import { createDraftMemberId, isTeamTool, memberStart, suggestedTools, TEAM_COMBOS, validateTeamDraft, type TeamComboId, type TeamDraftValidationIssue, type TeamRoleId } from './teamModel';
+import { createDraftMemberId, installedTools, isTeamTool, memberStart, suggestedTools, TEAM_COMBOS, validateTeamDraft, type TeamComboId, type TeamDraftValidationIssue, type TeamRoleId } from './teamModel';
 import { TeamLimitFields } from './TeamLimitFields';
 import { TeamTaskFields } from './TeamTaskFields';
 import styles from './TeamLaunchDialog.module.css';
@@ -38,16 +38,34 @@ function worktreesIn(directory: string): Promise<boolean> {
   return Promise.race([read, new Promise<boolean>((resolve) => { window.setTimeout(() => resolve(true), CHECK_LIMIT); })]);
 }
 
-export function TeamLaunchDialog({ memory, shown, frame, onBack, tools, onCreated }: TeamLaunchDialogProps) {
+const NONE_MISSING: ReadonlySet<string> = new Set();
+/** The CLIs that are enabled but not on this computer. An unanswered scan says nothing about any. */
+function readMissing(): Promise<ReadonlySet<string>> {
+  const read = native.scanInstalledToolsFast(false).then(
+    (rows) => new Set(Array.isArray(rows) ? rows.filter((row) => row.installed === false).map((row) => row.toolId) : []), () => NONE_MISSING);
+  return Promise.race([read, new Promise<ReadonlySet<string>>((resolve) => { window.setTimeout(() => resolve(NONE_MISSING), CHECK_LIMIT); })]);
+}
+
+export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled, onCreated }: TeamLaunchDialogProps) {
   const { t } = useTranslation();
   const subscribe = useCallback((listener: () => void) => {
     memory.listeners.add(listener);
     return () => { memory.listeners.delete(listener); };
   }, [memory]);
   const draft = useSyncExternalStore(subscribe, () => memory.draft);
-  const offer = useSyncExternalStore(subscribe, () => memory.offer);
+  const offers = useSyncExternalStore(subscribe, () => memory.offers);
   const { busy, error } = useSyncExternalStore(subscribe, () => memory.action);
-  const launchable = useMemo(() => tools.filter(isTeamTool), [tools]);
+  const [missing, setMissing] = useState(NONE_MISSING);
+  const scan = useRef<Promise<ReadonlySet<string>> | null>(null);
+  useEffect(() => {
+    if (!shown || !nativeAvailable) return;
+    let live = true;
+    void (scan.current = readMissing()).then((next) => { if (live) setMissing(next); });
+    return () => { live = false; };
+  }, [shown]);
+  // Suggestions only take what is installed; by hand every enabled CLI can be chosen, and says so when it is not.
+  const tools = useMemo(() => installedTools(enabled, missing), [enabled, missing]);
+  const launchable = useMemo(() => enabled.filter(isTeamTool), [enabled]);
   const roleText = useCallback((role: TeamRoleId) => ({ name: t(`sessions.teamRole_${role}`), prompt: t(`sessions.teamRolePrompt_${role}`) }), [t]);
 
   const goalField = useRef<HTMLTextAreaElement>(null);
@@ -141,6 +159,14 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools, onCreate
     let failure = '';
     try {
       const { draft: sent } = memory;
+      const absent = await scan.current ?? missing;
+      const found = installedTools(enabled, absent);
+      const chosen = (from: readonly AdapterDescriptor[]) => draftMembers(sent, from, roleText, worktrees).map((member) => member.toolId).join('\n');
+      if (chosen(found) !== chosen(tools)) {
+        setMissing(absent);
+        failure = t('sessions.teamToolsChanged');
+        return;
+      }
       const possible = checked?.directory === directory ? checked.worktrees : await worktreesIn(directory);
       if (possible !== worktrees && !sent.members) {
         // Not what the page said would happen, so it is not done without another look.
@@ -149,7 +175,7 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools, onCreate
         return;
       }
       const detail = await agentTeam.create(launchInput(sent, draftMembers(sent, tools, roleText, possible), t('sessions.teamDefaultName')));
-      changeLaunch(memory, { draft: newTeamDraft(), offer: null });
+      finishLaunch(memory);
       onCreated(detail, sent.autoLaunch);
     } catch (reason) {
       failure = formatFailure(reason, t('sessions.teamCreateFailed'), '');
@@ -184,11 +210,11 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools, onCreate
     </>}
   >
     <div className={styles.form} data-team-launch-dialog="" inert={busy}>
-      {offer && <div className={styles.offer} role="status" data-team-offer="">
-        <span>{t('sessions.teamDraftKept')}</span>
-        <Button size="sm" data-team-offer-take="" onClick={() => { takeOffer(memory); goalField.current?.focus(); }}>{t(offer.goal?.trim() ? 'sessions.teamOfferGoal' : 'sessions.teamOfferDirectory')}</Button>
-        <IconButton size="sm" aria-label={t('sessions.teamOfferDismiss')} icon={<Icon name="close" size={13} />} onClick={() => { changeLaunch(memory, { offer: null }); goalField.current?.focus(); }} />
-      </div>}
+      {offers.map((offer, index) => <div key={index} className={styles.offer} role="status" data-team-offer="">
+        <span title={offer.goal?.trim() || undefined}>{offer.goal?.trim() ? t('sessions.teamOfferWaiting', { goal: teamNameOf(offer.goal) }) : t('sessions.teamDraftKept')}</span>
+        <Button size="sm" data-team-offer-take="" onClick={() => { takeOffer(memory, offer); goalField.current?.focus(); }}>{t(offer.goal?.trim() ? 'sessions.teamOfferGoal' : 'sessions.teamOfferDirectory')}</Button>
+        <IconButton size="sm" aria-label={t('sessions.teamOfferDismiss')} icon={<Icon name="close" size={13} />} onClick={() => { dropOffer(memory, offer); goalField.current?.focus(); }} />
+      </div>)}
       <div className={styles.goal}>
         <label>
           <span>{t('sessions.teamGoalQuestion')}</span>
@@ -225,7 +251,7 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools, onCreate
         <ul className={styles.memberList}>
           {members.map((member, index) => {
             const id = member.id ?? String(index);
-            return <TeamMemberRow key={id} member={member} index={index} tools={launchable} open={draft.openMembers.includes(id)} removable={members.length > 1} roleText={roleText}
+            return <TeamMemberRow key={id} member={member} index={index} tools={launchable} missing={missing} open={draft.openMembers.includes(id)} removable={members.length > 1} roleText={roleText}
               tooLong={issues.some((issue) => issue.kind === 'member_size' && issue.index === index)}
               onToggle={() => look({ openMembers: memory.draft.openMembers.includes(id) ? memory.draft.openMembers.filter((item) => item !== id) : [...memory.draft.openMembers, id] })}
               onChange={(patch) => updateMember(index, patch)} onRemove={() => removeMember(index)} />;

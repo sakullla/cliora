@@ -43,8 +43,8 @@ export type TeamDraft = {
  */
 export type TeamLaunchMemory = {
   draft: TeamDraft;
-  /** What the form was opened with while it still held an older draft. */
-  offer: TeamSeed | null;
+  /** What the form was opened with while it still held another draft, the newest first. None is dropped unasked. */
+  offers: readonly TeamSeed[];
   action: { busy: boolean; error: string };
   listeners: Set<() => void>;
 };
@@ -63,10 +63,10 @@ export function newTeamDraft(seed: TeamSeed = {}): TeamDraft {
 }
 
 export function newLaunchMemory(): TeamLaunchMemory {
-  return { draft: newTeamDraft(), offer: null, action: { busy: false, error: '' }, listeners: new Set() };
+  return { draft: newTeamDraft(), offers: [], action: { busy: false, error: '' }, listeners: new Set() };
 }
 
-export function changeLaunch(memory: TeamLaunchMemory, patch: Partial<Pick<TeamLaunchMemory, 'draft' | 'offer' | 'action'>>) {
+export function changeLaunch(memory: TeamLaunchMemory, patch: Partial<Pick<TeamLaunchMemory, 'draft' | 'offers' | 'action'>>) {
   Object.assign(memory, patch);
   for (const listener of memory.listeners) listener();
 }
@@ -75,29 +75,51 @@ export function changeLaunch(memory: TeamLaunchMemory, patch: Partial<Pick<TeamL
 export function seedLaunch(memory: TeamLaunchMemory, seed: TeamSeed) {
   const { draft, action } = memory;
   if (!draft.touched && !action.busy) {
-    changeLaunch(memory, { draft: newTeamDraft(seed), offer: null, action: { busy: false, error: '' } });
+    changeLaunch(memory, { draft: newTeamDraft(seed), action: { busy: false, error: '' } });
     return;
   }
   const goal = seed.goal?.trim();
   const directory = seed.directory?.trim();
-  if ((goal && goal !== draft.goal.trim()) || (directory && directory !== draft.workspaceDir.trim())) changeLaunch(memory, { offer: seed });
+  if ((goal && goal !== draft.goal.trim()) || (directory && directory !== draft.workspaceDir.trim())) {
+    changeLaunch(memory, { offers: [seed, ...withoutSeed(memory.offers, seed)] });
+  }
 }
 
-export function takeOffer(memory: TeamLaunchMemory) {
-  const { offer, draft } = memory;
-  if (!offer) return;
+const goalOf = (seed: TeamSeed) => seed.goal?.trim() ?? '';
+/** One entry for each goal, and one folder that came without a goal: that is only where the user was. */
+const withoutSeed = (offers: readonly TeamSeed[], seed: TeamSeed) => offers.filter((item) => goalOf(item) !== goalOf(seed));
+
+export function dropOffer(memory: TeamLaunchMemory, offer: TeamSeed) {
+  changeLaunch(memory, { offers: memory.offers.filter((item) => item !== offer) });
+}
+
+/** Puts an offer into the form. A goal that was there takes its place among the offers. */
+export function takeOffer(memory: TeamLaunchMemory, offer: TeamSeed) {
+  const { draft } = memory;
+  if (!memory.offers.includes(offer)) return;
   const next = newTeamDraft(offer);
+  const rest = memory.offers.filter((item) => item !== offer);
+  const former: TeamSeed = { goal: draft.goal, directory: draft.workspaceDir, projectId: draft.project?.id ?? null };
   changeLaunch(memory, {
-    offer: null,
+    offers: next.goal && goalOf(former) && goalOf(former) !== next.goal ? [former, ...withoutSeed(rest, former)] : rest,
     draft: { ...draft, goal: next.goal || draft.goal, ...(next.workspaceDir ? { workspaceDir: next.workspaceDir, project: next.project } : {}) },
   });
 }
 
+/** The team was created. The next goal that waits becomes the draft; a folder alone is no work that could be lost. */
+export function finishLaunch(memory: TeamLaunchMemory) {
+  const [next, ...rest] = memory.offers.filter(goalOf);
+  changeLaunch(memory, { draft: newTeamDraft(next), offers: rest });
+}
+
 const NAME_LENGTH = 40;
+/** The mark of a heading or a list item is no part of a name. "1.5" is no mark. */
+const LINE_MARK = /^(?:#{1,6}\s+|[-*+•]\s+|[（(]?\d{1,3}[.)、．）]\s*(?!\d))+/;
 
 /** The first sentence of the goal, short enough for a list. */
 export function teamNameOf(goal: string): string {
-  const line = goal.split(/\r?\n/).map((item) => item.trim()).find(Boolean) ?? '';
+  const lines = goal.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+  const line = lines.map((item) => item.replace(LINE_MARK, '').trim()).find(Boolean) ?? lines[0] ?? '';
   const sentence = line.split(/[。！？；]|[.!?;](?=\s|$)/)[0].trim() || line;
   const letters = Array.from(sentence);
   return letters.length > NAME_LENGTH ? letters.slice(0, NAME_LENGTH - 1).join('').trimEnd() + '…' : sentence;

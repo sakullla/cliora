@@ -34,6 +34,8 @@ import { canResumeRemoteAsConversation, failedInWorkbench, historyConversationRe
 import { QuotaOverview, type QuotaFocus } from '../tools/QuotaOverview';
 import { UsageDashboard, type UsageNotify } from './UsageDashboard';
 import type { SavedAsset } from '../../lib/savedAsset';
+import { PageVisibility } from '../../lib/pageVisibility';
+import { SessionDistillDialog, type SessionDistillRequest } from '../sessions/SessionDistillDialog';
 import { SessionReader, type ReaderTools } from './SessionReader';
 import { childTitle, childTrail } from './SessionAssociation';
 import { DateRangeFilter, type RangeKey } from './DateRangeFilter';
@@ -131,6 +133,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const remoteReads = useRemoteReads(remoteTargetId, '', active);
   const native = remoteReads.native;
   const [tab, setTab] = useState<RecordsTab>('sessions');
+  /** Kept apart from the opened session, which a hidden page releases. */
+  const [distill, setDistill] = useState<SessionDistillRequest | null>(null);
   const [quotaFocus, setQuotaFocus] = useState<QuotaFocus | null>(null);
   const handledTabIntent = useRef<number | null>(null);
   useEffect(() => {
@@ -1574,7 +1578,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           })}
         </nav> : null}
         {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead(null)}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={readerKey} detail={readerDetail}
-          visit={visiting ? { query: visiting.query, current: visitIndex, onReturn: finishVisit } : undefined} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} distillEnabled={remoteTargetId === 'local'} tools={tools} onOpenSaved={onOpenSaved} />}
+          visit={visiting ? { query: visiting.query, current: visitIndex, onReturn: finishVisit } : undefined} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} onActiveQuestion={handleActiveQuestion} outline={sides === 'none' && outline.length > 1 ? compactOutlineList : undefined} moreRef={actionsRef} onDistill={remoteTargetId === 'local' ? setDistill : undefined} />}
       </> : detailError ? <StatePanel className={styles.detailState} state="error" title={t('records.page.openFailed')} detail={detailError} action={<Button size="sm" onClick={retryDetail}>{t('records.page.reloadSession')}</Button>} /> : (selectedId && sessions.some((item) => item.id === selectedId)) || (remoteLoading && !sessions.length) ? <div className={styles.detailLoading} role="status" aria-label={t('records.page.loadingSession')}><span className={styles.detailSkeleton} /><span className={styles.detailSkeleton} data-size="short" /><span className={styles.detailSkeleton} data-size="block" /></div>
       : sessions.length > 0 && <StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.page.pickSessionTitle')} detail={t('records.page.pickSession')} />}</div>
       </div>
@@ -1604,6 +1608,13 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       </aside>}
       </div>
     </div>
+    {distill && <PageVisibility.Provider value={active && tab === 'sessions'}><SessionDistillDialog
+      request={distill}
+      tools={tools}
+      onOpenSaved={onOpenSaved}
+      fallbackFocus={() => detailRef.current?.querySelector<HTMLElement>('[data-reader-more] > summary') ?? null}
+      onClose={() => setDistill(null)}
+    /></PageVisibility.Provider>}
     {remoteTargetId === 'local' && <div className={styles.usagePane} {...tabPanelProps('records', 'usage')} hidden={tab !== 'usage'}><UsageDashboard actions={usageActions} search={search} onSearchChange={setSearch} favoriteOnly={favoriteOnly} onClearSearch={() => setSearch('')} onClearFavoriteOnly={() => setFavoriteOnly(false)} active={active && tab === 'usage'} tools={tools} projects={projects} prices={prices} onPricesChange={setPrices}
       scanVersion={scanVersion} scanning={scanning || backgroundScanning} lastScanAt={lastScanAt} onOpenSession={openSession} onOpenQuota={() => { setQuotaFocus(null); setTab('quota'); }} notify={notify} /></div>}
     {remoteTargetId === 'local' && <div className={styles.usagePane} {...tabPanelProps('records', 'quota')} hidden={tab !== 'quota'}><QuotaOverview active={active && tab === 'quota'} tools={tools} focus={quotaFocus} onOpenConfig={onOpenConnections} onOpenPlace={setTab} /></div>}

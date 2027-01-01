@@ -44,6 +44,7 @@
   pointer-events: none;
 }
 :global(.search-field).field[data-field-frame] > .input {
+  text-overflow: ellipsis;
   flex: 1 1 auto;
   width: 0;
   min-width: 0;

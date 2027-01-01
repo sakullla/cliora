@@ -267,7 +267,13 @@ export function SkillRemoteDialog({
   }
 
   function stopReading() {
-    if (!readStop.current) return;
+    if (!readStop.current) {
+      // The whole selection comes as one download. Its answer no longer counts, and each item can be read by itself.
+      generation.current++;
+      setReading(null);
+      setItems(current => current.map(item => item.state === 'reading' ? { ...item, state: 'unread' } : item));
+      return;
+    }
     readStop.current.stopped = true;
     setReading(current => current && { ...current, stopping: true });
   }
@@ -328,7 +334,7 @@ export function SkillRemoteDialog({
 
   function backToSource() {
     generation.current++;
-    stopReading();
+    if (readStop.current) readStop.current.stopped = true;
     setReading(null);
     setItems([]);
     setStep('source');
@@ -547,7 +553,7 @@ export function SkillRemoteDialog({
       )}
       </> : <>
         {reading && <FlowProgress done={readDone} total={reading.keys.length} names={items.filter(item => item.state === 'reading').map(item => item.label)}
-          stopping={reading.stopping} onStop={readStop.current ? stopReading : undefined} />}
+          stopping={reading.stopping} onStop={stopReading} />}
         {step === 'result' && <p className={styles.muted} role="status">{t('tools.skillRemote.importSummary', { ok: imported, rest: items.length - imported })}</p>}
         <FlowRows label={t('tools.skillRemote.importList')}>{items.map(row)}</FlowRows>
       </>}

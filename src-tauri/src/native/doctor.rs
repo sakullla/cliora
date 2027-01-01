@@ -528,6 +528,7 @@ fn check_tool(
             Err(error) => (None, Some(error)),
         };
     let context_id = accounts::selection::current(tool_id).map(|context| context.id);
+    let bound_context = context_id.clone();
 
     // --- 1. Installation & version compatibility ---
     let probe = if context_error.is_some() {
@@ -875,7 +876,22 @@ fn check_tool(
         .filter(|account| matches!(account.state, AccountState::Expired | AccountState::Error))
         .map(|account| account.label.as_str())
         .collect();
-    if !expired_accounts.is_empty() {
+    // A signed-out account only matters to the configuration in use. The context in force names it: an
+    // account is found by the contexts it holds, never by comparing the id of a context with its own.
+    let signed_out = tool_accounts.iter().find(|account| {
+        account.state == AccountState::SignedOut
+            && bound_context.as_deref().is_some_and(|id| {
+                account.context.iter().chain(&account.retired_contexts).any(|context| context.id == id)
+            })
+    });
+    if !expired_accounts.is_empty() || signed_out.is_some() {
+        let mut detail = String::new();
+        if !expired_accounts.is_empty() {
+            detail.push_str(&format!("以下受管账号已过期或状态异常：{}。", expired_accounts.join("、")));
+        }
+        if let Some(account) = signed_out {
+            detail.push_str(&format!("当前配置使用的受管账号已退出登录：{}。", account.label));
+        }
         items.push(DoctorCheckItem {
             id: format!("account-managed:{tool_id}"),
             category: DoctorCategory::Account,
@@ -883,7 +899,7 @@ fn check_tool(
             tool_id: Some(tool_id.into()),
             tool_name: Some(tool_name.into()),
             title: format!("{tool_name} 受管账号需要重新登录"),
-            detail: format!("以下受管账号已过期或状态异常：{}。", expired_accounts.join("、")),
+            detail,
             actions: vec![DoctorFixAction::open("open_accounts", "打开账号管理", Some(tool_id))],
         });
     } else if !tool_accounts.is_empty() {
@@ -1670,6 +1686,93 @@ mod tests {
         assert_eq!(links(), ["https://nodejs.org"]);
         std::fs::write(dir.path().join(format!("npm{suffix}")), "").unwrap();
         assert!(links().is_empty());
+    }
+
+    /// The stored record of the one account of `tool`.
+    fn stored_account(db: &Database, tool: &str) -> String {
+        db.with_connection(|conn| {
+            conn.query_row("SELECT data FROM auth_accounts WHERE tool=?1 ORDER BY id LIMIT 1", [tool], |row| row.get(0))
+                .map_err(|e| e.to_string())
+        })
+        .unwrap()
+    }
+
+    fn set_account_state(db: &Database, tool: &str, state: AccountState) {
+        let mut account: accounts::AuthAccount = serde_json::from_str(&stored_account(db, tool)).unwrap();
+        account.state = state;
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE auth_accounts SET data=?1 WHERE id=?2",
+                [serde_json::to_string(&account).unwrap(), account.id.clone()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    }
+
+    fn managed_account(report: &DoctorReport) -> &DoctorCheckItem {
+        report.items.iter().find(|item| item.id == "account-managed:codex").unwrap()
+    }
+
+    #[test]
+    fn a_signed_out_account_is_a_finding_only_while_the_configuration_in_use_needs_it() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("codex", "0.118.0");
+        let context = bind_account(&db, home, "codex", CODEX_MODEL);
+        // Two different names, so a comparison of one with the other would never match.
+        assert_ne!(context.id, "account-codex");
+        assert_eq!(managed_account(&doctor(&db, home, &registry, Some("codex"))).severity, DoctorSeverity::Ok);
+
+        set_account_state(&db, "codex", AccountState::SignedOut);
+        let before = stored_account(&db, "codex");
+        let report = doctor(&db, home, &registry, Some("codex"));
+        let item = managed_account(&report);
+        assert_eq!(item.severity, DoctorSeverity::Warning);
+        assert!(item.detail.contains("已退出登录：Work"), "{}", item.detail);
+        assert!(!item.detail.contains("已过期"), "{}", item.detail);
+        assert!(item.actions.iter().any(|action| action.kind == "open_accounts"));
+        // One cause is reported once, and the record is as it was.
+        assert!(!has(&report, "config-context:codex"));
+        assert_eq!(report.items.iter().filter(|item| item.category == DoctorCategory::Account && item.severity == DoctorSeverity::Warning).count(), 1);
+        assert_eq!(stored_account(&db, "codex"), before);
+
+        // Nothing uses it any more.
+        db.with_connection(|conn| {
+            conn.execute("DELETE FROM applied_bindings", []).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let report = doctor(&db, home, &registry, Some("codex"));
+        assert_eq!(managed_account(&report).severity, DoctorSeverity::Ok);
+        assert_eq!(stored_account(&db, "codex"), before);
+    }
+
+    #[test]
+    fn an_expired_account_is_reported_as_before_whether_or_not_it_is_in_use() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("codex", "0.118.0");
+        bind_account(&db, home, "codex", CODEX_MODEL);
+        for bound in [true, false] {
+            if !bound {
+                db.with_connection(|conn| {
+                    conn.execute("DELETE FROM applied_bindings", []).map(|_| ()).map_err(|e| e.to_string())
+                })
+                .unwrap();
+            }
+            for state in [AccountState::Expired, AccountState::Error] {
+                set_account_state(&db, "codex", state);
+                let before = stored_account(&db, "codex");
+                let report = doctor(&db, home, &registry, Some("codex"));
+                let item = managed_account(&report);
+                assert_eq!(item.severity, DoctorSeverity::Warning);
+                assert_eq!(item.detail, "以下受管账号已过期或状态异常：Work。");
+                assert_eq!(stored_account(&db, "codex"), before);
+            }
+        }
     }
 
     #[test]

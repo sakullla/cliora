@@ -407,6 +407,55 @@ test('twenty old comparisons take one line after the sessions and read nothing u
   expect(await reads()).toEqual([]);
 });
 
+for (const command of ['list_acp_sessions', 'list_workbench_sessions']) test(`while ${command} is out or failed, no comparison passes for one without sessions`, async ({ page }) => {
+  await installAcpMock(page, { conversations: [talk('a'), talk('b')] });
+  await installDesktopFeatureStubs(page, { compareGroups: [{
+    id: 'cmp', title: '登录限流', repositoryRoot: '/repo', adoptedCandidateId: 'a', createdAt: 1, updatedAt: 1,
+    data: { prompt: 'p', baseRef: 'main', candidates: ['a', 'b'].map((id, index) => candidate(id, index)) },
+  }] });
+  await page.addInitScript((held) => {
+    const target = window as any;
+    const original = target.__TAURI_INTERNALS__.invoke;
+    target.__read = { mode: 'hold', waiting: [] };
+    target.__TAURI_INTERNALS__.invoke = async (name: string, args: unknown) => {
+      if (name === held && target.__read.mode === 'hold') await new Promise((go) => target.__read.waiting.push(go));
+      if (name === held && target.__read.mode === 'fail') throw { code: 'native_error', message: '读取失败', action: '' };
+      // The terminal list names no conversation, so the comparison hangs on both answers.
+      return original(name, args);
+    };
+  }, command);
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await page.goto('/');
+  const group = page.locator('[data-group="closed-comparisons"]');
+  const entry = page.locator('[data-compare-group-summary="cmp"]');
+  const answer = (mode: string) => page.evaluate((next) => { const read = (window as any).__read; read.mode = next; read.waiting.splice(0).forEach((go: () => void) => go()); }, mode);
+  await expect.poll(() => page.evaluate(() => (window as any).__read.waiting.length)).toBeGreaterThan(0);
+  if (command === 'list_acp_sessions') {
+    await expect(group).toHaveAttribute('data-sessions-read', 'loading');
+    await expect(entry).toContainText('正在读取会话');
+    await entry.click();
+    await expect(column(page, 'a').locator('[data-status="loading"]')).toBeVisible();
+    await expect(workspace(page)).not.toContainText('会话已关闭');
+  }
+  await answer('fail');
+  await expect(page.locator('body')).not.toContainText('没有会话');
+  if (command === 'list_acp_sessions') {
+    await expect(entry).toContainText('会话读取失败');
+    await expect(column(page, 'a').locator('[data-status="failed"]')).toBeVisible();
+    await expect(workspace(page).locator('[data-compare-sessions-failed]')).toContainText('无法确认会话是否还在');
+    await expect(workspace(page)).not.toContainText('会话已关闭');
+    await answer('pass');
+    await workspace(page).locator('[data-compare-sessions-failed] button').click();
+    await expect(column(page, 'a').locator('[data-compare-open-session]')).toBeVisible();
+    await expect(page.locator('[data-compare-sessions-failed]')).toHaveCount(0);
+  } else {
+    await answer('pass');
+    await page.getByRole('button', { name: '重试' }).first().click();
+  }
+  await expect(group).toHaveCount(0);
+  await expect(page.locator('[data-session-id="a"]').first()).toBeVisible();
+});
+
 test('from the icons, the closed comparisons open the sidebar on their list', async ({ page }) => {
   await installAcpMock(page, { conversations: [talk('x')] });
   await installDesktopFeatureStubs(page, { compareGroups: ['one', 'two'].map((id) => ({

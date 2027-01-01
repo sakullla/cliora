@@ -230,6 +230,7 @@ test('a damaged input hides under the same names what the whole one hides', () =
   for (const raw of [
     '{"env":{"AWS_SECRET_ACCESS_KEY":"canary/abc+def","SECRET_KEY_BASE":"canary2","DB_PASSWORD_PROD":"canary3"},"command":"deploy …',
     '{"password":["canary"],"a":1,"a":2}', '{"password":"x"canary","a":1}', "{'password': 'canary', 'a': 1}", '{password: "canary"', '{"password":canary two}', '{"DB_PASSWORD"_PROD":"canary"', '{"password"\\:"canary"',
+    '{"args":["--password",["canary"]],"a":1', '{"args":["--password",{"v":"canary"}]', '{"args":["--password",["canary',
     '{"pass\\u0077ord":"canary"', '{"command":"curl -H \\"Cookie: a=canary; b=canary\\" x"', '{"command":"DB_PASSWORD_PROD=\\"canary two\\" deploy"',
     '{"command":"run --password \\"canary two\\" x"', '{"text":"a\\nsk-canary0123456789012345"',
   ]) assert.doesNotMatch(everything(preview(raw)), /canary/, raw);
@@ -282,6 +283,7 @@ test('the word behind an option that names a secret is hidden in any list', () =
   for (const input of [
     { command: { program: 'x', args: ['--password', 'canary'] } }, { command: [['x', '--token', 'canary']] },
     { arguments: { options: ['--password', 'canary'] } }, { note: [{ deep: ['--api-key', 'canary', 'keep'] }] },
+    { command: { args: ['--password', ['canary']] } }, { argv: ['--password', { v: 'canary' }] }, { command: ['x', '--auth-token', '--canary'] }, { args: ['--auth-token', '-canary'] },
     { command: { args: ['--password', 12345678] } }, { command: { args: ['--token', '--password', 'canary'] } },
   ]) {
     const shown = request({ rawInput: JSON.stringify(input) });

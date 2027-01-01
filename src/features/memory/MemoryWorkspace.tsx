@@ -63,7 +63,7 @@ type CopyDraft = {
   destination: string;
   id: string;
   picked: string[];
-  /** The name was typed or a folder picked, so closing asks first. */
+  /** The name, the CLI or the place was changed by hand, so closing asks first. */
   touched: boolean;
   /** Set once the destination was read: null means the write creates the file. */
   checked: { conflict: MemoryConflict | null; again: boolean } | null;
@@ -1497,7 +1497,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
               options={copyWritableTargets.map((item) => ({ value: item.id, label: item.name }))}
               disabled={copyBusy}
               onChange={(nextTool) => {
-                setCopyDraft((prev) => prev ? { ...prev, targetToolId: nextTool, destination: '', checked: null } : prev);
+                setCopyDraft((prev) => prev ? { ...prev, targetToolId: nextTool, destination: '', touched: true, checked: null } : prev);
                 void loadCopyTargetAggregate(nextTool);
               }}
             />
@@ -1513,7 +1513,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
                 value={copyDraft.destination}
                 options={copyDestinations.map((item) => ({ value: item.value, label: item.label, detail: item.detail, note: item.note }))}
                 disabled={copyBusy || copyDestinations.length === 0}
-                onChange={(value) => setCopyDraft((prev) => prev ? { ...prev, destination: value, checked: null } : prev)}
+                onChange={(value) => setCopyDraft((prev) => prev ? { ...prev, destination: value, touched: prev.touched || value !== prev.destination, checked: null } : prev)}
                 onPickFolder={copyTargetMemory?.scope.project ? () => void chooseCopyFolder() : undefined}
                 pickFolderLabel={t('common.memory.pickFolder')}
               />

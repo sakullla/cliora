@@ -34,7 +34,7 @@ async function openWorktreeAdvanced(page: Page, options: { resume?: boolean; bas
   if (options.prompt) {
     await launcher.locator('[data-launcher-input]').fill(options.prompt);
   }
-  await launcher.getByRole('radiogroup', { name: '启动位置', exact: true }).getByRole('radio', { name: /Worktree/ }).click();
+  await launcher.getByRole('radiogroup', { name: '启动位置', exact: true }).getByRole('radio', { name: /工作树/ }).click();
   await launcher.locator('[data-launcher-advanced]').click();
   const drawer = page.locator('[data-launcher-advanced-drawer]');
   await expect(drawer).toBeVisible();
