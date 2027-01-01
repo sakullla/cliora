@@ -4,7 +4,7 @@ import { FilterSelect } from '../../../components/FilterSelect';
 import { Icon } from '../../../components/Icon';
 import { RowMenu } from '../../../components/RowMenu';
 import { SidePanel } from '../../../components/SidePanel';
-import { Button, IconButton, SearchField, Segmented } from '../../../components/ui';
+import { Button, SearchField, Segmented } from '../../../components/ui';
 import { confirmAction } from '../../../lib/confirm';
 import { formatFailure } from '../../../lib/feedback';
 import { agentTeam } from '../../../lib/native';
@@ -25,7 +25,10 @@ import { TeamMembers, type TeamStarts } from './TeamMembers';
 import { TeamTaskDetail } from './TeamTaskDetail';
 import { FinishedTasks, Pager, TaskGroup, TaskRow } from './TeamTaskList';
 import { useKeptScroll, useTeamMemory, useTeamWorkspace } from './useTeamWorkspace';
-import { BROADCAST, changeTeamView, clearSentMail, groupTasks, listQuery, readTaskLayout, rememberTaskLayout, teamWaits, type FinishedStatus, type TaskLayout, type TeamPanel, type TeamViewMemory, type TeamViewState } from './workspaceModel';
+import {
+  BROADCAST, changeTeamView, clearSentMail, groupTasks, listQuery, readTaskLayout, rememberTaskLayout, teamWaits,
+  type FinishedStatus, type TeamDrawerKind, type TeamMainTab, type TeamViewMemory, type TeamViewState,
+} from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
 
 type Props = {
@@ -51,8 +54,12 @@ type Props = {
   onClose: () => void;
 };
 
-/** Below this width of the page the right side lies over the list. */
-const SPLIT_WIDTH = 860;
+/** Minimum workspace width to host the 4-tab view switcher inline in the single-row top bar. */
+const INLINE_TABS_WIDTH = 640;
+const INLINE_TABS_SWITCHER_EXTRA = 140;
+const INLINE_TABS_CHROME_EXTRA = 140;
+
+const TEAM_TABS: readonly TeamMainTab[] = ['tasks', 'graph', 'activity', 'members'];
 
 export function TeamWorkspace(props: Props) {
   const { t } = useTranslation();
@@ -73,11 +80,21 @@ export function TeamWorkspace(props: Props) {
 }
 
 type Confirmation = { title: string; message: string };
+type DrawerMode = 'edit' | 'task' | TeamDrawerKind | null;
 
 function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, onSelectTeam, onOpenCreateTeam, onTeamsChanged, onLaunchMember, onFocusSession, onInspectDiff, onReviewTwiglane, onRespondInboxInline, onSelectInboxItem, onClose }: Props & { listed: TeamRecord }) {
   const { t } = useTranslation();
   const teamId = listed.id;
-  const [memory] = useState(() => memoryOf(teamId));
+  const [memory] = useState(() => {
+    const mem = memoryOf(teamId);
+    // SessionWorkbench requests opening the Members view when clicking a rail member row.
+    if (mem.state.panelOpen) {
+      if (mem.state.panel === 'members') mem.state = { ...mem.state, tab: 'members', panelOpen: false };
+      else if (mem.state.panel === 'activity') mem.state = { ...mem.state, tab: 'activity', panelOpen: false };
+      else if (mem.state.panel === 'usage') mem.state = { ...mem.state, drawer: 'usage', panelOpen: false };
+    }
+    return mem;
+  });
   const { view, action: { busy, error, failed, settled } } = useTeamMemory(memory);
   const update = useCallback((patch: Partial<TeamViewState>) => changeTeamView(memory, patch), [memory]);
   const clearError = () => changeTeamView(memory, {}, { error: '', failed: '' });
@@ -88,20 +105,30 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
   }, []);
 
   const root = useRef<HTMLDivElement>(null);
-  const [split, setSplit] = useState(true);
+  const inlineThreshold = INLINE_TABS_WIDTH
+    + (frame.switcher ? INLINE_TABS_SWITCHER_EXTRA : 0)
+    + (frame.chrome === 'windows' || frame.chrome === 'linux' ? INLINE_TABS_CHROME_EXTRA : 0);
+  const [inlineTabs, setInlineTabs] = useState(true);
   useLayoutEffect(() => {
     const node = root.current;
     if (!node) return;
-    const measure = () => { if (node.clientWidth) setSplit(node.clientWidth >= SPLIT_WIDTH); };
+    const measure = () => { if (node.clientWidth) setInlineTabs(node.clientWidth >= inlineThreshold); };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [inlineThreshold]);
+
+  const activeTab: TeamMainTab = view.tab ?? (readTaskLayout() === 'graph' ? 'graph' : 'tasks');
+  const graphShown = activeTab === 'graph';
+  const tasksShown = activeTab === 'tasks';
+  const activityShown = activeTab === 'activity';
+  const membersShown = activeTab === 'members';
 
   const draft = view.editing ? view.drafts[view.editing] : undefined;
-  const side: 'edit' | 'task' | TeamPanel = draft ? 'edit' : view.taskId ? 'task' : view.panel;
-  const sideShown = split || side === 'edit' || side === 'task' || view.panelOpen;
+  const drawerKind: DrawerMode = draft ? 'edit' : view.taskId ? 'task' : view.drawer;
+  const drawerOpen = drawerKind !== null;
+
   const [search, setSearch] = useState(view.search);
   useEffect(() => {
     if (search.trim() === view.search) return;
@@ -109,19 +136,24 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     return () => window.clearTimeout(timer);
   }, [search, view.search]);
 
-  const [layout, setLayout] = useState(readTaskLayout);
-  const graphShown = layout === 'graph';
   const graph = useRef<TeamTaskGraphHandle>(null);
-  function chooseLayout(next: TaskLayout) {
-    rememberTaskLayout(next);
-    setLayout(next);
+  function chooseTab(next: TeamMainTab) {
+    if (next === 'tasks') rememberTaskLayout('list');
+    else if (next === 'graph') rememberTaskLayout('graph');
+    update({ tab: next });
+    clearError();
   }
-  const list = graphShown ? null : listQuery(view);
+
+  const list = tasksShown ? listQuery(view) : null;
   const data = useTeamWorkspace(teamId, {
-    taskPages: view.taskPages, taskId: view.taskId, list, graph: graphShown,
-    feed: sideShown && side === 'activity' ? { memberId: view.feedMember, pages: view.feedPages } : null,
+    taskPages: view.taskPages,
+    taskId: view.taskId,
+    list,
+    graph: graphShown,
+    feed: activityShown ? { memberId: view.feedMember, pages: view.feedPages } : null,
   });
   const { overview, board, refresh } = data;
+
   // A start can also come from the session list.
   const seenStarts = useRef(starts);
   useEffect(() => {
@@ -136,6 +168,7 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     seenSettled.current = settled;
     refresh();
   }, [settled, refresh]);
+
   const team = overview?.team ?? listed;
   const readOnly = isTeamTerminal(team.status);
   const members = useMemo(() => new Map((overview?.members ?? []).map((member) => [member.id, member])), [overview?.members]);
@@ -148,10 +181,12 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     .filter((member) => !member.sessionId && starts.errors[member.id])
     .map((member) => ({ member, reason: starts.errors[member.id], busy: starts.busy.has(member.id) }));
 
-  const listScroll = useKeptScroll(memory.scroll, graphShown ? 'graph' : 'list', !!overview && (!list || !!board));
-  const sideKey = side === 'task' ? 'task:' + view.taskId : side === 'edit' ? 'edit:' + view.editing : side;
-  const sideReady = side === 'task' ? !!data.task : side === 'activity' ? !!data.activity : !!overview;
-  const sideScroll = useKeptScroll(memory.scroll, sideKey, sideReady);
+  const listScroll = useKeptScroll(memory.scroll, 'list', tasksShown && !!overview && (!list || !!board));
+  const activityScroll = useKeptScroll(memory.scroll, 'activity', activityShown && !!data.activity);
+  const membersScroll = useKeptScroll(memory.scroll, 'members', membersShown && !!overview);
+  const drawerKey = drawerKind === 'task' ? 'task:' + view.taskId : drawerKind === 'edit' ? 'edit:' + view.editing : drawerKind ?? 'none';
+  const drawerReady = drawerKind === 'task' ? !!data.task : !!overview;
+  const drawerScroll = useKeptScroll(memory.scroll, drawerKey, drawerOpen && drawerReady);
 
   function filter(patch: Partial<Pick<TeamViewState, 'search' | 'status' | 'memberId' | 'dependsOn' | 'filterPage'>>) {
     update({ filterPage: 0, ...patch });
@@ -161,54 +196,59 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     memory.scroll.list = 0;
     listScroll.ref.current?.scrollTo(0, 0);
   }
-  const inSide = () => !!document.activeElement?.closest('[data-team-side]');
-  /** The first control of the side: the way back. */
-  function focusSide() {
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-team-side-back]')?.focus({ preventScroll: true }));
-  }
   function openTask(taskId: string) {
-    // The link that was followed is gone with the task it stood in.
-    if (split && inSide()) focusSide();
     delete memory.scroll['task:' + taskId];
-    update({ taskId, editing: null });
-    clearError();
+    const savingThis = memory.action.busy === 'save-task:' + taskId && !!memory.state.drafts[taskId];
+    update({ taskId, editing: savingThis ? taskId : null, drawer: null });
+    if (failed !== 'save-task:' + taskId) clearError();
   }
-  function selectInGraph(taskId: string | null, source: GraphSelectSource) {
+  function selectInGraph(taskId: string | null, _source: GraphSelectSource) {
     if (!taskId) {
       update({ taskId: null, editing: null });
       return;
     }
     openTask(taskId);
-    if (split && source === 'keyboard') focusSide();
   }
   /** Where the focus belongs once the details of this task are closed. */
-  function focusTask(from: string) {
-    if (graph.current?.focusTask(from)) return;
+  function focusTask(from: string): boolean {
+    if (graph.current?.focusTask(from)) return true;
     const rows = root.current?.querySelectorAll<HTMLElement>('[data-team-task]') ?? [];
-    const row = [...rows].find((item) => item.dataset.teamTask === from);
-    (row?.matches('button') ? row : row?.querySelector('button') ?? root.current?.querySelector<HTMLElement>('[aria-checked="true"]'))?.focus({ preventScroll: true });
+    const match = [...rows].find((item) => item.dataset.teamTask === from);
+    const target = match?.matches('button') ? match : match?.querySelector('button');
+    if (target) {
+      target.focus({ preventScroll: true });
+      return document.activeElement === target;
+    }
+    return false;
   }
-  function openPanel(panel: TeamPanel) {
-    update({ panel, panelOpen: true, taskId: null, editing: null });
+  const restoreFromTaskRef = useRef(false);
+  function openDrawer(drawer: TeamDrawerKind) {
+    update({ drawer, taskId: null, editing: null });
     clearError();
   }
   function openLimits() {
-    openPanel('usage');
+    openDrawer('usage');
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-team-limits] [data-team-limit="maxTotalWakes"]')?.focus());
   }
-  /** One step back: from a form to the task, from a task to the panel, and over the list back to it. */
-  function closeSide() {
+  function closeDrawer() {
     const from = view.taskId;
-    if (view.editing) update({ editing: null });
-    else update({ taskId: null, panelOpen: false });
-    if (!split || view.editing || !from) return;
-    requestAnimationFrame(() => focusTask(from));
+    const onTaskCanvas = tasksShown || graphShown;
+    restoreFromTaskRef.current = onTaskCanvas && !!from;
+    update({ editing: null, taskId: null, drawer: null });
+    if (onTaskCanvas && from) {
+      requestAnimationFrame(() => {
+        restoreFromTaskRef.current = false;
+        if (!focusTask(from)) {
+          root.current?.querySelector<HTMLElement>('[data-team-search], [role="radio"][aria-checked="true"]')?.focus({ preventScroll: true });
+        }
+      });
+    }
   }
   function edit(task: TeamTaskRecord | null) {
     const key = task?.id ?? 'new';
     const drafts = view.drafts[key] ? view.drafts : { ...view.drafts, [key]: startTaskEdit(task, data.task?.dependencies) };
-    update({ drafts, editing: key });
-    clearError();
+    update({ drafts, editing: key, drawer: null });
+    if (failed !== 'save-task:' + key) clearError();
   }
   /** After a save only the draft that was saved goes. */
   function dropDraft(key: string, saved = memory.state.drafts[key]) {
@@ -248,7 +288,7 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     // The recipient chosen in the list stays for the next message; what applied to this one does not.
     update({ mail: clearSentMail(memory.state.mail, sent) });
     delete memory.scroll.activity;
-    if (mounted.current && side === 'activity') sideScroll.ref.current?.scrollTo(0, 0);
+    if (mounted.current && activityShown) activityScroll.ref.current?.scrollTo(0, 0);
   });
 
   const row = (task: Parameters<typeof TaskRow>[0]['task']) =>
@@ -262,23 +302,23 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
   const filtering = list?.kind === 'filter';
   const graphMembers = overview?.members;
   const filterCount = [view.status, view.memberId, view.dependsOn].filter(Boolean).length;
-  const composerShown = side === 'activity' && sideShown && !!overview && !readOnly;
+  const composerShown = activityShown && !!overview && !readOnly;
   const sendFailed = composerShown && failed === 'send';
   const errorNote = error && !sendFailed && <p className={styles.error} role="alert" data-team-error="">{error}</p>;
   const waits = teamWaits(team, wakeLimitReached(team));
 
-  let content: ReactNode = null;
+  let drawerContent: ReactNode = null;
   if (overview) {
     if (draft && view.editing) {
       const key = view.editing;
-      content = !readOnly && <TeamTaskEditor
+      drawerContent = !readOnly && <TeamTaskEditor
         key={key} detail={overview} editor={draft} busy={!!busy} saving={busy === 'save-task:' + key}
         onChange={(next) => update({ drafts: { ...memory.state.drafts, [key]: next } })}
         onCancel={() => dropDraft(key)}
         onSave={(save) => void run('save-task:' + key, async () => { await save(); dropDraft(key, draft); })}
       />;
     } else if (view.taskId) {
-      content = data.task
+      drawerContent = data.task
         ? <TeamTaskDetail view={data.task} members={members} readOnly={readOnly} busy={busy} onOpenTask={openTask} onFocusSession={onFocusSession}
           onEdit={() => edit(data.task!.task)} onRelease={release} onRetry={retry}
           onSkip={(task) => void run('skip:' + task.id, () => agentTeam.skipTask(teamId, task.id, t('sessions.teamSkippedByUser')),
@@ -290,50 +330,37 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
         : data.taskFailure
           ? <p className={styles.error} role="alert">{formatFailure(data.taskFailure, t('sessions.teamLoadFailed'), '')}</p>
           : <p className={styles.note} role="status">{t('sessions.loading')}</p>;
-    } else if (view.panel === 'members') {
-      content = <TeamMembers team={team} members={overview.members} tools={tools} starts={starts} readOnly={readOnly} busy={busy}
-        onStart={start} onFocusSession={onFocusSession} onInspectDiff={onInspectDiff} onReview={onReviewTwiglane}
-        onStop={(member) => void run('stop:' + member.id, () => agentTeam.stopMember(teamId, member.id),
-          { title: t('sessions.teamStopMember'), message: t('sessions.teamConfirmStop', { name: member.name }) })}
-      />;
-    } else if (view.panel === 'usage') {
+    } else if (view.drawer === 'usage') {
       const limits = [team.maxConcurrency, team.maxAutoRounds, team.config?.maxTotalWakes, team.costBudgetUsd].join();
-      content = <>
+      drawerContent = <>
         <TeamCoordination detail={overview} />
-        {!readOnly && <TeamLimitsEditor key={limits} team={team} busy={!!busy} onCancel={() => openPanel('activity')}
+        {!readOnly && <TeamLimitsEditor key={limits} team={team} busy={!!busy} onCancel={closeDrawer}
           onSave={(next) => void run('limits', () => agentTeam.updateLimits(teamId, next))} />}
       </>;
-    } else if (data.activity) {
-      content = <TeamFeed items={data.activity.items} more={data.activity.more} busy={data.feedLoading} members={members} opened={view.openMessages}
-        onToggle={(key) => update({ openMessages: view.openMessages.includes(key) ? view.openMessages.filter((item) => item !== key) : [...view.openMessages, key] })}
-        onMore={() => update({ feedPages: view.feedPages + 1 })} onOpenTask={openTask} />;
-    } else {
-      content = data.feedFailure
-        ? <div className={styles.error} role="alert">{formatFailure(data.feedFailure, t('sessions.teamLoadFailed'), '')}<Button size="sm" onClick={refresh}>{t('sessions.teamRetryTask')}</Button></div>
-        : <p className={styles.note} role="status">{t('sessions.loading')}</p>;
+    } else if (view.drawer === 'goal') {
+      drawerContent = <div className={styles.goalDrawer} data-team-goal-detail="">
+        <p className={styles.prose}>{team.goal}</p>
+        {team.workspaceDir && <dl className={styles.fields}>
+          <dt>{t('sessions.teamWorkspaceLabel')}</dt>
+          <dd>{team.workspaceDir}</dd>
+        </dl>}
+      </div>;
     }
   }
-  const back = side === 'edit' || side === 'task';
-  const sideTitle = side === 'edit' ? t(view.editing === 'new' ? 'sessions.teamAddTask' : 'sessions.teamEditTask')
-    : side === 'task' ? t('sessions.teamTaskDetails') : t(`sessions.teamPanel_${side}`);
-  const sideContent = <div className={styles.side} data-team-side={side}>
-    <div className={styles.sideHead}>
-      {back ? split && <>
-        <IconButton size="sm" data-team-side-back="" aria-label={t('common.dialog.back')} icon={<Icon name="arrowLeft" size={15} />} onClick={closeSide} />
-        <strong>{sideTitle}</strong>
-      </> : <Segmented<TeamPanel> size="sm" label={t('sessions.teamPanelLabel')} value={view.panel} onChange={openPanel}
-        options={(['activity', 'members', 'usage'] as const).map((value) => ({ value, label: t(`sessions.teamPanel_${value}`) }))} />}
-      {side === 'activity' && overview && <FilterSelect className={styles.feedFilter} label={t('sessions.teamFilterMember')} value={view.feedMember ?? 'all'}
-        options={[{ value: 'all', label: t('sessions.teamFilterAllMembers') }, ...overview.members.map((member) => ({ value: member.id, label: member.name }))]}
-        onChange={(value) => { delete memory.scroll.activity; sideScroll.ref.current?.scrollTo(0, 0); update({ feedMember: value === 'all' ? null : value, feedPages: 1 }); }} />}
-    </div>
-    <div ref={sideScroll.ref} className={styles.sideBody} data-team-side-body="" onScroll={sideScroll.onScroll}>
-      {!split && errorNote}
-      {content}
-    </div>
-    {composerShown && <TeamComposer teamId={teamId} members={overview.members} hasTasks={overview.metrics.totalTasks > 0}
-      mail={view.mail} busy={!!busy} sending={busy === 'send'} error={sendFailed ? error : ''} onChange={(patch) => update({ mail: { ...memory.state.mail, ...patch } })} onSend={send} />}
-  </div>;
+
+  const drawerTitle = drawerKind === 'edit' ? t(view.editing === 'new' ? 'sessions.teamAddTask' : 'sessions.teamEditTask')
+    : drawerKind === 'task' ? t('sessions.teamTaskDetails')
+      : drawerKind === 'goal' ? t('sessions.teamGoalLabel')
+        : t('sessions.teamPanel_usage');
+
+  const viewTabs = <Segmented<TeamMainTab>
+    size="sm"
+    className={styles.viewTabs}
+    label={t('sessions.teamViewLabel')}
+    value={activeTab}
+    onChange={chooseTab}
+    options={TEAM_TABS.map((value) => ({ value, label: <span data-team-tab={value}>{t(`sessions.teamView_${value}`)}</span> }))}
+  />;
 
   const { totalTasks = 0, completedTasks = 0 } = overview?.metrics ?? {};
   return <StagePage
@@ -343,92 +370,128 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
       {overview && <span className={styles.progress} title={t('sessions.teamMetricProgress')} data-team-progress="">{completedTasks}/{totalTasks}</span>}
     </>}
     actions={<>
-      {!split && <Button size="sm" variant="ghost" data-team-open-panel="" onClick={() => openPanel('activity')}>{t('sessions.teamPanel_activity')}</Button>}
+      {inlineTabs && viewTabs}
       {!readOnly && (team.status === 'active'
-        ? <Button size="sm" disabled={!!busy} loading={busy === 'pause'} data-team-pause="" onClick={() => void run('pause', () => agentTeam.pause(teamId, t('sessions.teamPausedByUser')))}>{t('sessions.teamPause')}</Button>
-        : <Button size="sm" disabled={!!busy || wakeLimitReached(team)} loading={busy === 'resume'} data-team-resume="" onClick={resume}>{t('sessions.teamResume')}</Button>)}
+        ? <Button size="sm" variant="secondary" disabled={!!busy} loading={busy === 'pause'} data-team-pause="" onClick={() => void run('pause', () => agentTeam.pause(teamId, t('sessions.teamPausedByUser')))}>{t('sessions.teamPause')}</Button>
+        : <Button size="sm" variant="primary" disabled={!!busy || wakeLimitReached(team)} loading={busy === 'resume'} data-team-resume="" onClick={resume}>{t('sessions.teamResume')}</Button>)}
       <RowMenu label={t('sessions.teamMenu')} title={t('sessions.teamMenu')}>
+        {team.goal && <button type="button" role="menuitem" data-team-open-goal="" onClick={() => openDrawer('goal')}>{t('sessions.teamGoalLabel')}</button>}
+        <button type="button" role="menuitem" data-team-edit-limits="" onClick={() => openDrawer('usage')}>{t('sessions.teamPanel_usage')}</button>
+        {teams.length > 1 && <div role="separator" />}
         {teams.length > 1 && <div role="group" aria-label={t('sessions.teamSelectLabel')}>
           <div data-menu-heading="">{t('sessions.teamSelectLabel')}</div>
           {teams.map((item) => <button key={item.id} type="button" role="menuitemradio" aria-checked={item.id === teamId} data-team-switch={item.id} onClick={() => onSelectTeam(item.id)}>
             <span>{item.name}</span><small>{t(`sessions.teamStatus_${item.status}`)}</small>
           </button>)}
         </div>}
-        {teams.length > 1 && <div role="separator" />}
+        <div role="separator" />
         <button type="button" role="menuitem" data-team-open-create="" onClick={onOpenCreateTeam}>{t('sessions.teamNewButton')}</button>
-        {!readOnly && <button type="button" role="menuitem" data-team-edit-limits="" onClick={() => openPanel('usage')}>{t('sessions.teamEditLimits')}</button>}
         {!readOnly && <button type="button" role="menuitem" data-danger="true" data-team-disband="" disabled={!!busy} onClick={() => void run('disband', () => agentTeam.disband(teamId),
           { title: t('sessions.teamDisband'), message: t('sessions.teamConfirmDisband', { name: team.name }) })}>{t('sessions.teamDisband')}</button>}
       </RowMenu>
     </>}
   >
-    <div ref={root} className={styles.root} data-split={split} data-team-workspace={teamId}>
-      <div ref={listScroll.ref} className={styles.list} data-team-tasks-panel="" data-layout={layout} onScroll={listScroll.onScroll}>
-        <div className={styles.listBody}>
-          {team.goal && <details className={styles.goal}><summary>{t('sessions.teamGoalLabel')}<span> · {team.goal}</span></summary><p className={styles.prose}>{team.goal}</p></details>}
-          {team.pauseReason && !waits && <p className={styles.quiet}>{team.pauseReason}</p>}
-          <div className={styles.toolbar}>
-            <Segmented<TaskLayout> size="sm" className={styles.layout} label={t('sessions.teamLayoutLabel')} value={layout} onChange={chooseLayout}
-              options={[{ value: 'list', label: <span data-team-layout="list">{t('sessions.teamLayout_list')}</span> }, { value: 'graph', label: <span data-team-layout="graph">{t('sessions.teamLayout_graph')}</span> }]} />
-            {!graphShown && <SearchField size="sm" className={styles.search} label={t('sessions.teamSearch')} placeholder={t('sessions.teamSearch')} value={search} onChange={setSearch} inputData={{ 'data-team-search': '' }} />}
-            {!graphShown && <Button size="sm" variant="ghost" icon={<Icon name="sliders" size={14} />} aria-expanded={view.filtersOpen} data-team-filters="" onClick={() => update({ filtersOpen: !view.filtersOpen })}>
-              {filterCount ? t('sessions.teamFiltersActive', { count: filterCount }) : t('sessions.teamFilters')}
-            </Button>}
-            {!readOnly && <Button size="sm" variant="ghost" icon={<Icon name="plus" size={14} />} disabled={!overview} data-team-toggle-add-task="" onClick={() => edit(null)}>{t(view.drafts.new && view.editing !== 'new' ? 'sessions.teamContinueDraft' : 'sessions.teamAddTask')}</Button>}
-          </div>
-          {view.filtersOpen && !graphShown && overview && <div className={styles.filters}>
-            <FilterSelect className={styles.filterSelect} label={t('sessions.teamFilterStatus')} value={view.status ?? 'all'}
-              options={[{ value: 'all', label: t('sessions.teamFilterAll') }, ...TASK_STATUS_ORDER.map((status) => ({ value: status, label: t(`sessions.teamTaskStatus_${status}`) }))]}
-              onChange={(value) => filter({ status: value === 'all' ? null : value as TaskStatus })} />
-            <FilterSelect className={styles.filterSelect} label={t('sessions.teamFilterMember')} value={view.memberId ?? 'all'}
-              options={[{ value: 'all', label: t('sessions.teamFilterAllMembers') }, ...overview.members.map((member) => ({ value: member.id, label: member.name }))]}
-              onChange={(value) => filter({ memberId: value === 'all' ? null : value })} />
-            <TeamTaskPicker teamId={teamId} label={t('sessions.teamFilterDependency')} selected={view.dependsOn ? [view.dependsOn] : []} onChange={([task]) => filter({ dependsOn: task ?? null })} />
-          </div>}
-          {split && errorNote}
-          {!split && !sideShown && errorNote}
-          {!!data.failure && <div className={styles.error} role="alert">
-            {formatFailure(data.failure, t('sessions.teamLoadFailed'), '')}
-            <Button size="sm" onClick={refresh}>{t('sessions.teamRetryTask')}</Button>
-          </div>}
-          {!overview ? data.loading && <p className={styles.note} role="status">{t('sessions.loading')}</p> : <>
-            <div className={styles.needs} data-team-needs=""><TeamAttention
-              team={team} waits={waits} approvals={approvals} tasks={readOnly || filtering ? [] : groups.attention} known={overview.tasks} members={members}
-              failedStarts={failedStarts} busy={busy} selectedId={view.taskId}
-              onOpenTask={openTask} onOpenLimits={openLimits} onResume={resume} onRelease={release} onRetry={retry} onStart={start}
-              onDecide={onRespondInboxInline && !readOnly ? (item, decision) => void run(decision + item.id, () => onRespondInboxInline(item, decision), undefined, false) : undefined}
-              onOpenRequest={onSelectInboxItem}
-            /></div>
-            {graphShown ? <div className={styles.graph} data-team-graph-area="">
-              {data.graph && graphMembers ? <TeamTaskGraph ref={graph} graph={data.graph} members={graphMembers} selectedId={view.taskId} onSelect={selectInGraph} kept={memory.graph} />
-                : data.graphFailure ? <div className={styles.error} role="alert">{formatFailure(data.graphFailure, t('sessions.teamLoadFailed'), '')}<Button size="sm" onClick={refresh}>{t('sessions.teamRetryTask')}</Button></div>
-                  : <p className={styles.note} role="status">{t('sessions.loading')}</p>}
-            </div> : filtering ? <section className={styles.group} data-team-group="matches" aria-label={t('sessions.teamMatches')}>
-              {!board ? <p className={styles.note} role="status">{t('sessions.loading')}</p> : <>
-                <h3 className={styles.groupHead}>{t('sessions.teamMatches')}<span>{board.matching}</span></h3>
-                {board.tasks.length ? <ul className={styles.rows} aria-busy={data.listLoading}>{board.tasks.map(row)}</ul> : <p className={styles.note}>{t('sessions.teamNoTasks')}</p>}
-                <Pager board={board} busy={data.listLoading} onPage={(filterPage) => filter({ filterPage })} />
-              </>}
-            </section> : <>
-              {readOnly && groups.attention.length > 0 && <TaskGroup name="open" label={t('sessions.teamGroupOpen')} count={groups.attention.length}><ul className={styles.rows}>{groups.attention.map(row)}</ul></TaskGroup>}
-              {groups.running.length > 0 && <TaskGroup name="running" label={t('sessions.teamGroupRunning')} count={groups.running.length}><ul className={styles.rows}>{groups.running.map(row)}</ul></TaskGroup>}
-              {groups.next.length > 0 && <TaskGroup name="next" label={t('sessions.teamGroupNext')} count={groups.next.length}><ul className={styles.rows}>{groups.next.map(row)}</ul></TaskGroup>}
-              {overview.remaining > 0 && <Button size="sm" variant="ghost" loading={data.loading} data-team-more-tasks="" onClick={() => update({ taskPages: view.taskPages + 1 })}>{t('sessions.teamMoreTasks', { count: overview.remaining })}</Button>}
-              {finished('completed')}
-              {finished('cancelled')}
-              {!totalTasks && <p className={styles.note}>{t('sessions.teamNoTasksYet')}</p>}
-            </>}
-          </>}
+    <div ref={root} className={styles.root} data-team-workspace={teamId} data-team-active-tab={activeTab}>
+      {!inlineTabs && <div className={styles.subTabs}>{viewTabs}</div>}
+      {!drawerOpen && errorNote && <div className={styles.topNotice}>{errorNote}</div>}
+      {!!data.failure && <div className={styles.topNotice}><div className={styles.error} role="alert">
+        {formatFailure(data.failure, t('sessions.teamLoadFailed'), '')}
+        <Button size="sm" onClick={refresh}>{t('sessions.teamRetryTask')}</Button>
+      </div></div>}
+      {overview && <div className={styles.needs} data-team-needs="" data-canvas={graphShown ? 'full' : undefined}><TeamAttention
+        team={team} waits={waits} approvals={approvals} tasks={readOnly || filtering ? [] : groups.attention} known={overview.tasks} members={members}
+        failedStarts={failedStarts} busy={busy} selectedId={view.taskId}
+        onOpenTask={openTask} onOpenLimits={openLimits} onResume={resume} onRelease={release} onRetry={retry} onStart={start}
+        onDecide={onRespondInboxInline && !readOnly ? (item, decision) => void run(decision + item.id, () => onRespondInboxInline(item, decision), undefined, false) : undefined}
+        onOpenRequest={onSelectInboxItem}
+      /></div>}
+      {!overview ? data.loading && <div className={styles.canvasColumn}><p className={styles.note} role="status">{t('sessions.loading')}</p></div>
+        : graphShown ? <div className={styles.graphArea} data-team-graph-area="">
+          {data.graph && graphMembers ? <TeamTaskGraph ref={graph} graph={data.graph} members={graphMembers} selectedId={view.taskId} onSelect={selectInGraph} kept={memory.graph} />
+            : data.graphFailure ? <div className={styles.error} role="alert">{formatFailure(data.graphFailure, t('sessions.teamLoadFailed'), '')}<Button size="sm" onClick={refresh}>{t('sessions.teamRetryTask')}</Button></div>
+              : <p className={styles.note} role="status">{t('sessions.loading')}</p>}
         </div>
-      </div>
-      {split ? <aside className={styles.sidePane} aria-label={sideTitle}>{sideContent}</aside>
-        : <SidePanel open={sideShown} title={back ? sideTitle : t('sessions.teamPanelLabel')} onClose={() => {
-          const from = view.taskId;
-          update({ editing: null, taskId: null, panelOpen: false });
-          // A task opened from another one's details is not where the focus came from.
-          if (graphShown && from) requestAnimationFrame(() => requestAnimationFrame(() => focusTask(from)));
-        }} onBack={side === 'edit' && view.taskId ? closeSide : undefined}
-          fallbackFocus={() => root.current?.querySelector<HTMLElement>('[data-team-search], [aria-checked="true"]') ?? null}>{sideContent}</SidePanel>}
+          : activityShown ? <div className={styles.activityView} data-team-activity-panel="">
+            <div className={styles.activityHead}>
+              <FilterSelect className={styles.feedFilter} label={t('sessions.teamFilterMember')} value={view.feedMember ?? 'all'}
+                options={[{ value: 'all', label: t('sessions.teamFilterAllMembers') }, ...overview.members.map((member) => ({ value: member.id, label: member.name }))]}
+                onChange={(value) => { delete memory.scroll.activity; activityScroll.ref.current?.scrollTo(0, 0); update({ feedMember: value === 'all' ? null : value, feedPages: 1 }); }} />
+            </div>
+            <div ref={activityScroll.ref} className={styles.activityBody} data-team-activity-body="" onScroll={activityScroll.onScroll}>
+              {data.activity ? <TeamFeed items={data.activity.items} more={data.activity.more} busy={data.feedLoading} members={members} opened={view.openMessages}
+                onToggle={(key) => update({ openMessages: view.openMessages.includes(key) ? view.openMessages.filter((item) => item !== key) : [...view.openMessages, key] })}
+                onMore={() => update({ feedPages: view.feedPages + 1 })} onOpenTask={openTask} />
+                : data.feedFailure
+                  ? <div className={styles.error} role="alert">{formatFailure(data.feedFailure, t('sessions.teamLoadFailed'), '')}<Button size="sm" onClick={refresh}>{t('sessions.teamRetryTask')}</Button></div>
+                  : <p className={styles.note} role="status">{t('sessions.loading')}</p>}
+            </div>
+            {composerShown && <div className={styles.activityComposer}>
+              <TeamComposer teamId={teamId} members={overview.members} hasTasks={overview.metrics.totalTasks > 0}
+                mail={view.mail} busy={!!busy} sending={busy === 'send'} error={sendFailed ? error : ''}
+                onChange={(patch) => update({ mail: { ...memory.state.mail, ...patch } })} onSend={send} />
+            </div>}
+          </div>
+            : membersShown ? <div ref={membersScroll.ref} className={styles.list} data-team-members-view="" onScroll={membersScroll.onScroll}>
+              <div className={styles.membersBody}>
+                <TeamMembers team={team} members={overview.members} tools={tools} starts={starts} readOnly={readOnly} busy={busy}
+                  onStart={start} onFocusSession={onFocusSession} onInspectDiff={onInspectDiff} onReview={onReviewTwiglane}
+                  onStop={(member) => void run('stop:' + member.id, () => agentTeam.stopMember(teamId, member.id),
+                    { title: t('sessions.teamStopMember'), message: t('sessions.teamConfirmStop', { name: member.name }) })}
+                />
+              </div>
+            </div>
+              : <div ref={listScroll.ref} className={styles.list} data-team-tasks-panel="" onScroll={listScroll.onScroll}>
+                <div className={styles.listBody}>
+                  {team.pauseReason && !waits && <p className={styles.quiet}>{team.pauseReason}</p>}
+                  <div className={styles.toolbar}>
+                    <SearchField size="sm" className={styles.search} label={t('sessions.teamSearch')} placeholder={t('sessions.teamSearch')} value={search} onChange={setSearch} inputData={{ 'data-team-search': '' }} />
+                    <Button size="sm" variant="ghost" icon={<Icon name="sliders" size={14} />} aria-expanded={view.filtersOpen} data-team-filters="" onClick={() => update({ filtersOpen: !view.filtersOpen })}>
+                      {filterCount ? t('sessions.teamFiltersActive', { count: filterCount }) : t('sessions.teamFilters')}
+                    </Button>
+                    {!readOnly && <Button size="sm" variant="ghost" icon={<Icon name="plus" size={14} />} disabled={!overview} data-team-toggle-add-task="" onClick={() => edit(null)}>{t(view.drafts.new && view.editing !== 'new' ? 'sessions.teamContinueDraft' : 'sessions.teamAddTask')}</Button>}
+                  </div>
+                  {view.filtersOpen && <div className={styles.filters}>
+                    <FilterSelect className={styles.filterSelect} label={t('sessions.teamFilterStatus')} value={view.status ?? 'all'}
+                      options={[{ value: 'all', label: t('sessions.teamFilterAll') }, ...TASK_STATUS_ORDER.map((status) => ({ value: status, label: t(`sessions.teamTaskStatus_${status}`) }))]}
+                      onChange={(value) => filter({ status: value === 'all' ? null : value as TaskStatus })} />
+                    <FilterSelect className={styles.filterSelect} label={t('sessions.teamFilterMember')} value={view.memberId ?? 'all'}
+                      options={[{ value: 'all', label: t('sessions.teamFilterAllMembers') }, ...overview.members.map((member) => ({ value: member.id, label: member.name }))]}
+                      onChange={(value) => filter({ memberId: value === 'all' ? null : value })} />
+                    <TeamTaskPicker teamId={teamId} label={t('sessions.teamFilterDependency')} selected={view.dependsOn ? [view.dependsOn] : []} onChange={([task]) => filter({ dependsOn: task ?? null })} />
+                  </div>}
+                  {filtering ? <section className={styles.group} data-team-group="matches" aria-label={t('sessions.teamMatches')}>
+                    {!board ? <p className={styles.note} role="status">{t('sessions.loading')}</p> : <>
+                      <h3 className={styles.groupHead}>{t('sessions.teamMatches')}<span>{board.matching}</span></h3>
+                      {board.tasks.length ? <ul className={styles.rows} aria-busy={data.listLoading}>{board.tasks.map(row)}</ul> : <p className={styles.note}>{t('sessions.teamNoTasks')}</p>}
+                      <Pager board={board} busy={data.listLoading} onPage={(filterPage) => filter({ filterPage })} />
+                    </>}
+                  </section> : <>
+                    {readOnly && groups.attention.length > 0 && <TaskGroup name="open" label={t('sessions.teamGroupOpen')} count={groups.attention.length}><ul className={styles.rows}>{groups.attention.map(row)}</ul></TaskGroup>}
+                    {groups.running.length > 0 && <TaskGroup name="running" label={t('sessions.teamGroupRunning')} count={groups.running.length}><ul className={styles.rows}>{groups.running.map(row)}</ul></TaskGroup>}
+                    {groups.next.length > 0 && <TaskGroup name="next" label={t('sessions.teamGroupNext')} count={groups.next.length}><ul className={styles.rows}>{groups.next.map(row)}</ul></TaskGroup>}
+                    {overview.remaining > 0 && <Button size="sm" variant="ghost" loading={data.loading} data-team-more-tasks="" onClick={() => update({ taskPages: view.taskPages + 1 })}>{t('sessions.teamMoreTasks', { count: overview.remaining })}</Button>}
+                    {finished('completed')}
+                    {finished('cancelled')}
+                    {!totalTasks && <p className={styles.note}>{t('sessions.teamNoTasksYet')}</p>}
+                  </>}
+                </div>
+              </div>}
+      <SidePanel
+        open={drawerOpen}
+        size="medium"
+        title={drawerTitle}
+        restoreFocus={!restoreFromTaskRef.current}
+        onBack={drawerKind === 'edit' && view.taskId ? () => update({ editing: null }) : undefined}
+        onClose={closeDrawer}
+        fallbackFocus={() => root.current?.querySelector<HTMLElement>('[data-team-search], [role="radio"][aria-checked="true"]') ?? null}
+      >
+        <div className={styles.side} data-team-side={drawerKind ?? undefined}>
+          <div ref={drawerScroll.ref} className={styles.sideBody} data-team-side-body="" onScroll={drawerScroll.onScroll}>
+            {errorNote}
+            {drawerContent}
+          </div>
+        </div>
+      </SidePanel>
     </div>
   </StagePage>;
 }

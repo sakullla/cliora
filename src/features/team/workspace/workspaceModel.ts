@@ -5,13 +5,20 @@ import type { GraphPlace } from '../graph/graphModel';
 import type { TaskEditorState } from '../TeamTaskEditor';
 
 export type TeamPanel = 'activity' | 'members' | 'usage';
+export type TeamMainTab = 'tasks' | 'graph' | 'activity' | 'members';
+export type TeamDrawerKind = 'goal' | 'usage';
 export type FinishedStatus = Extract<TaskStatus, 'completed' | 'cancelled'>;
 
 /** Everything of one team's page that has to be there again after a look at a session. */
 export type TeamViewState = {
+  /** Active top-level workspace tab. Null falls back to the remembered task layout (`tasks` or `graph`). */
+  tab: TeamMainTab | null;
+  /** Lightweight secondary drawer (`goal` or `usage`), separate from task detail / editor. */
+  drawer: TeamDrawerKind | null;
   taskId: string | null;
+  /** Legacy panel target honored when SessionWorkbench opens a specific member from the rail. */
   panel: TeamPanel;
-  /** Only read where the panel lies over the list instead of beside it. */
+  /** Only set by external callers (e.g., rail member click) to request opening `panel`. */
   panelOpen: boolean;
   search: string;
   status: TaskStatus | null;
@@ -92,7 +99,7 @@ export function clearSentMail(mail: TeamViewState['mail'], sent: TeamViewState['
 export function newTeamViewMemory(): TeamViewMemory {
   return {
     state: {
-      taskId: null, panel: 'activity', panelOpen: false, search: '', status: null, memberId: null, dependsOn: null, filterPage: 0,
+      tab: null, drawer: null, taskId: null, panel: 'activity', panelOpen: false, search: '', status: null, memberId: null, dependsOn: null, filterPage: 0,
       filtersOpen: false, finished: null, taskPages: 1, feedMember: null, feedPages: 1, openMessages: [], drafts: {}, editing: null,
       mail: EMPTY_MAIL,
     },

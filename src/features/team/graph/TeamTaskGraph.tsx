@@ -11,8 +11,6 @@ import styles from './TeamTaskGraph.module.css';
 const NODE_WIDTH = 208;
 const MAX_SCALE = 2;
 const MIN_SCALE = 0.25;
-/** A large graph opens at a size that can be read, not squeezed into the window. */
-const START_SCALE = 0.75;
 const NAMES_READ_OUT = 5;
 const MOVE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
 
@@ -93,7 +91,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
   const { density } = useInterfaceDensity();
   const height = DENSITY_METRICS[density].rowTwoLine;
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => kept?.place?.opened ?? new Set());
-  const [zoom, setZoom] = useState<GraphPlace['zoom']>(() => kept?.place?.zoom ?? 'start');
+  const [zoom, setZoom] = useState<GraphPlace['zoom']>(() => kept?.place?.zoom ?? 'fit');
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [activeId, setActiveId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -180,7 +178,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
 
   const { layout, order, places } = view;
   const fit = layout.width && size.width ? Math.min(1, Math.floor(Math.min(size.width / layout.width, size.height / layout.height) * 1000) / 1000) : 1;
-  const scale = zoom === 'fit' ? Math.max(0.02, fit) : zoom === 'start' ? Math.max(START_SCALE, fit) : zoom;
+  const scale = zoom === 'fit' || zoom === 'start' ? Math.max(0.02, fit) : zoom;
   const offsetX = Math.max(0, (size.width - layout.width * scale) / 2);
   const offsetY = Math.max(0, (size.height - layout.height * scale) / 2);
   const tabId = activeId && places.has(activeId) ? activeId : selectedId && places.has(selectedId) ? selectedId : order[0]?.id;

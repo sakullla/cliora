@@ -2457,7 +2457,14 @@
   display: none;
 }
 
-.teamRow,
+.teamRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--rail-group-h);
+  border-radius: var(--radius-sm);
+}
 .memberRow {
   position: relative;
   display: flex;
@@ -2468,9 +2475,26 @@
 }
 .teamRow:hover,
 .memberRow:hover { background: var(--wb-row-hover); }
-.teamRow[data-current] { background: var(--selected); }
-.teamRow[data-current]:hover { background: var(--selected-hover); }
-.teamOpen,
+.teamRow[data-current] { background: color-mix(in srgb, var(--selected) 52%, transparent); }
+.teamRow[data-current]:hover { background: color-mix(in srgb, var(--selected-hover) 68%, transparent); }
+.teamOpen {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-1_5);
+  min-width: 0;
+  height: var(--rail-group-h);
+  min-height: 0;
+  padding: 0 var(--space-1_5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  text-align: left;
+  white-space: nowrap;
+}
 .memberOpen {
   display: flex;
   flex: 1 1 auto;
@@ -2491,10 +2515,11 @@
 }
 .teamOpen:hover:not(:disabled),
 .memberOpen:hover:not(:disabled) { background: transparent; box-shadow: none; }
-.teamOpen > strong,
+.teamOpen > strong { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: var(--fs-caption); font-weight: var(--fw-semibold); text-overflow: ellipsis; }
 .memberOpen > span { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: var(--fs-control); font-weight: var(--fw-medium); text-overflow: ellipsis; }
+.teamRow[data-current] .teamOpen { color: var(--text); }
 .teamRow[data-current] .teamOpen > strong { font-weight: var(--fw-semibold); }
-.teamIcon { position: relative; display: inline-grid; flex: none; place-items: center; width: 18px; color: var(--text-3); }
+.teamIcon { position: relative; display: inline-grid; flex: none; place-items: center; width: 16px; color: var(--text-3); }
 .teamState,
 .memberOpen > small { flex: none; margin-left: auto; color: var(--text-3); font-size: var(--fs-micro); }
 .teamState[data-waits] { color: var(--warning); font-weight: var(--fw-semibold); }

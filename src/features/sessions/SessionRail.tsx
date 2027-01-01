@@ -758,7 +758,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
           <div className={styles.teamRow} role="presentation" data-current={current || undefined}>
             <button type="button" className={styles.teamOpen} data-rail-team={team.id} data-workbench-team-trigger="" aria-current={current || undefined}
               title={compact ? undefined : name} data-tip={compact ? name : undefined} aria-label={compact ? name : undefined} onClick={() => onOpenTeam?.(team.id)}>
-              <span className={styles.teamIcon}><Icon name="grid" size={compact ? 18 : 15} />{compact && waits && <span className={styles.slimNotice} aria-hidden="true" />}</span>
+              <span className={styles.teamIcon}><Icon name="grid" size={compact ? 18 : 13} />{compact && waits && <span className={styles.slimNotice} aria-hidden="true" />}</span>
               {!compact && <><strong>{team.name}</strong>{state && <span className={styles.teamState} data-waits={waits || undefined}>{state}</span>}</>}
               {!compact && groupNeeds(items, collapsed)}
             </button>

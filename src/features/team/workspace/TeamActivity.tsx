@@ -3,7 +3,7 @@ import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
 import { Button } from '../../../components/ui';
 import type { TaskReference, TeamActivityItem, TeamMemberRecord } from '../../../types/team';
-import { relativeTime } from '../../home/relativeTime';
+import { isValidTimestamp, relativeTime } from '../../home/relativeTime';
 import { activityKey, messageExcerpt, messageLabel } from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
 
@@ -34,13 +34,15 @@ function Entry({ item, members, opened, onToggle, onOpenTask }: EntryProps) {
   // The words of Cliora's own messages are for the agent. They stay closed, however short.
   const excerpt = label ? '' : messageExcerpt(text);
   const shown = opened || excerpt === null ? text : excerpt;
+  const validTime = isValidTimestamp(item.at);
+  const timeText = validTime ? relativeTime(item.at, i18n.language, 'short') : '';
 
   return <li className={styles.entry} data-team-activity={item.kind} data-team-mail-item={message?.id} data-message-kind={message?.kind}>
     <span className={styles.entryIcon} aria-hidden="true">{from ? <ToolIcon toolId={from.toolId} size={16} /> : <Icon name={who === 'Cliora' ? 'leaf' : 'user'} size={15} />}</span>
     <div className={styles.entryBody}>
       <p className={styles.entryHead}>
         <strong>{who}</strong>{to && <span> → {to}</span>}
-        <time dateTime={new Date(item.at).toISOString()} title={new Date(item.at).toLocaleString(i18n.language)}>{relativeTime(item.at, i18n.language, 'short')}</time>
+        {validTime && timeText && <time dateTime={new Date(item.at).toISOString()} title={new Date(item.at).toLocaleString(i18n.language)}>{timeText}</time>}
         {message && !label && message.deliveryState !== 'read' && <span className={styles.quiet}>{t(`sessions.teamDelivery_${message.deliveryState}`)}</span>}
       </p>
       {(headline || task) && <p className={styles.entryLine}>

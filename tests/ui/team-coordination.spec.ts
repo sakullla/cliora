@@ -71,15 +71,22 @@ async function prepare(page: Page, teams: TeamDetail[], width = 1360) {
 
 const board = (page: Page) => page.locator('[data-team-workspace]');
 const side = (page: Page) => page.locator('[data-team-side]');
+const activity = (page: Page) => page.locator('[data-team-activity-panel]');
+const membersView = (page: Page) => page.locator('[data-team-members-view]');
 const row = (page: Page, id: string) => page.locator(`[data-team-group] [data-team-task="${id}"]`);
 const group = (page: Page, name: string) => page.locator(`[data-team-group="${name}"]`);
-async function openPanel(page: Page, name: '动态' | '成员' | '用量与上限') {
-  if (!await side(page).isVisible()) await page.locator('[data-team-open-panel]').click();
-  await side(page).getByRole('radio', { name }).click();
-}
 async function teamMenu(page: Page, item: string) {
+  if (await side(page).isVisible()) await page.keyboard.press('Escape');
   await page.locator('[data-stage-page="team"]').getByRole('button', { name: '团队操作' }).click();
   await page.getByRole('menu', { name: '团队操作' }).locator(item).click();
+}
+async function openPanel(page: Page, name: '任务' | '关系图' | '动态' | '成员' | '用量与上限') {
+  if (name === '用量与上限') {
+    await teamMenu(page, '[data-team-edit-limits]');
+    return;
+  }
+  if (await side(page).isVisible()) await page.keyboard.press('Escape');
+  await page.locator('[data-stage-page="team"]').getByRole('radio', { name }).click();
 }
 const teamCalls = (page: Page) => page.evaluate(() => (window as unknown as TeamTestWindow).__featureStubState.teamCalls.slice());
 
@@ -135,9 +142,6 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
       const scan = async (view: string, prepare?: () => Promise<void>) => {
         for (const [width, height] of [[720, 640], [760, 640], [761, 760], [900, 800], [1360, 900], [1920, 1080], [2560, 1440]]) {
           await page.setViewportSize({ width, height });
-          // The page measures itself and moves its side over the list or beside it.
-          if (view !== 'launch') await expect(page.locator('[data-team-workspace]')).toHaveAttribute('data-split', String(width >= 1360));
-          if (!['list', 'graph', 'launch'].includes(view) && !await side(page).isVisible()) await page.locator('[data-team-open-panel]').click();
           await prepare?.();
           const errors = await dialog.evaluate(async (root) => {
             await document.fonts.ready;
@@ -148,7 +152,7 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
             const out = [];
             if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1) out.push('dialog');
             for (const el of root.querySelectorAll<HTMLElement>(
-              '[data-stage-body], [data-stage-page] > footer, [data-stage-page] > header, [data-team-workspace], [data-team-tasks-panel], [data-team-side], [data-team-side-body], [data-team-launch-dialog], section, li, [data-team-limits], [data-team-inline-task-form], [data-team-composer]',
+              '[data-stage-body], [data-stage-page] > footer, [data-stage-page] > header, [data-team-workspace], [data-team-tasks-panel], [data-team-activity-panel], [data-team-activity-body], [data-team-members-view], [data-team-side], [data-team-side-body], [data-team-launch-dialog], section, li, [data-team-limits], [data-team-inline-task-form], [data-team-composer]',
             )) {
               if (el.scrollWidth > el.clientWidth + 1) out.push(el.className + ' overflows by ' + (el.scrollWidth - el.clientWidth));
             }
@@ -161,7 +165,7 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
               if (el.matches('button') && !el.matches('[data-team-dep]') && rect.width < 24 && rect.height > 48) out.push('vertical ' + el.outerHTML.slice(0, 90));
             }
             // The parts of one line never lie over each other.
-            for (const line of root.querySelectorAll<HTMLElement>('[data-team-task], [data-team-member-card] > div, [data-team-composer] > div, [data-team-composer] label, [data-team-member-draft] > div, [data-stage-page] > footer, [data-stage-page] > header, [data-stage-page] > header > div')) {
+            for (const line of root.querySelectorAll<HTMLElement>('[data-team-task], [data-team-member-card] > div, [data-team-composer] > div, [data-team-composer] label, [data-stage-page] > footer, [data-stage-page] > header, [data-stage-page] > header > div')) {
               const parts = [...line.children].map((el) => el.getBoundingClientRect()).filter((rect) => rect.width && rect.height);
               parts.forEach((a, i) => parts.slice(i + 1).forEach((b) => {
                 if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) out.push('overlap in ' + line.outerHTML.slice(0, 120));
@@ -175,46 +179,46 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
           }
         }
       };
-      const panel = async (name: string) => {
-        // The scan ends wide, where the right side stands beside the list.
-        await side(page).locator('[role="radiogroup"]').first().getByRole('radio').nth(['activity', 'members', 'usage'].indexOf(name)).click();
-        await page.evaluate(() => document.querySelector('[data-team-side-body]')!.scrollTo(0, 0));
+      const switchTo = async (tab: 'tasks' | 'graph' | 'activity' | 'members') => {
+        if (await side(page).isVisible()) await page.keyboard.press('Escape');
+        await page.locator(`[data-team-tab="${tab}"]`).click();
       };
       await expect(page.locator('[data-team-task="search-task-02"]')).toBeVisible();
       await page.locator('[data-team-filters]').click();
       await page.locator('[data-team-finished="completed"]').click();
       await scan('list');
-      await page.locator('[data-team-layout="graph"]').click();
+      await switchTo('graph');
       await expect(page.locator('[data-graph-node]').first()).toBeVisible();
       await scan('graph');
-      await page.locator('[data-team-layout="list"]').click();
-      await panel('activity');
-      await side(page).locator('[data-team-mail-options]').click();
-      await side(page).locator('[data-team-message-toggle]').first().click();
+      await switchTo('activity');
+      await activity(page).locator('[data-team-mail-options]').click();
+      await activity(page).locator('[data-team-message-toggle]').first().click();
       await scan('activity');
-      // The question about the recipient and the list of members are gone when the side moves.
-      const words = side(page).locator('[data-team-mailbox-input]');
+      const words = activity(page).locator('[data-team-mailbox-input]');
       await scan('recipient', async () => {
         await words.fill('@' + team.members[1].name + ' @Planner ');
-        await side(page).locator('[data-team-mailbox-send]').click();
-        await expect(side(page).locator('[data-team-mail-who]')).toBeVisible();
+        await activity(page).locator('[data-team-mailbox-send]').click();
+        await expect(activity(page).locator('[data-team-mail-who]')).toBeVisible();
       });
       await scan('mention', async () => {
         await words.fill('');
         await words.pressSequentially('@');
-        await expect(side(page).locator('[data-team-mentions]')).toBeVisible();
+        await expect(activity(page).locator('[data-team-mentions]')).toBeVisible();
       });
       await words.fill('');
-      await panel('members');
-      await side(page).locator('[data-team-terminal-help] summary').click();
+      await switchTo('members');
+      await membersView(page).locator('[data-team-terminal-help] summary').click();
       await scan('members');
-      await panel('usage');
+      await page.getByRole('button', { name: language === 'en' ? 'Team actions' : '团队操作' }).click();
+      await page.locator('[data-team-edit-limits]').click();
       await scan('usage');
+      await page.keyboard.press('Escape');
+      await switchTo('tasks');
       await page.locator('button[data-team-task="search-task-01"]').click();
       await scan('task');
       await side(page).locator('[data-team-edit-task]').click();
       await scan('editor');
-      await side(page).locator('[data-team-side-back]').click();
+      await page.keyboard.press('Escape');
       await page.getByRole('button', { name: language === 'en' ? 'Team actions' : '团队操作' }).click();
       await page.locator('[data-team-open-create]').click();
       await openOptional(page);
@@ -256,17 +260,23 @@ test('team and global inbox share safe one-time answers and recover failed submi
   await expect(page.getByRole('log')).toContainText('Current conversation');
   await page.locator('[data-rail-team]').click();
   const panel = group(page, 'attention');
+  // Compact strip shows first 3 items and folds remaining 2 behind toggle.
+  await expect(panel.locator('[data-team-approval]')).toHaveCount(3);
+  await expect(panel.locator('[data-team-attention-toggle]')).toHaveText('展开其余 2 项');
+  await panel.locator('[data-team-attention-toggle]').click();
   await expect(panel.locator('[data-team-approval]')).toHaveCount(5);
   await expect(panel.locator('[data-team-decision]')).toHaveCount(2);
   await expect(panel.locator('[data-team-jump-only]')).toHaveCount(3);
   await expect(panel.locator('[data-team-approval="sensitive"] [data-team-decision]')).toHaveCount(0);
   await expect(page.locator('[data-stage-page="team"]')).not.toContainText('hidden-canary');
-  // The same readable content as in the inbox, where the first request is still listed.
+  // Compact AcpRequestContent in team shows the same command as the global inbox.
   const read = (scope: Locator) => scope.locator('[data-request-content]').innerText();
+  const denyContent = panel.locator('[data-team-approval="deny-only"] [data-request-content]');
+  await expect(denyContent).toHaveAttribute('data-compact', 'true');
   const shownInTeam = await read(panel.locator('[data-team-approval="deny-only"]'));
   expect(shownInTeam).toContain('npm test');
   await page.locator('[data-inbox-trigger]').first().click();
-  expect(await read(page.locator('[data-global-inbox] [data-inbox-request="deny-only"]'))).toBe(shownInTeam);
+  expect(await read(page.locator('[data-global-inbox] [data-inbox-request="deny-only"]'))).toContain('npm test');
   await page.keyboard.press('Escape');
   const denyButton = panel.locator('[data-team-approval="deny-only"] [data-team-decision="deny"]');
   const approveButton = panel.locator('[data-team-approval="approve-bad"] [data-team-decision="approve"]');
@@ -339,6 +349,14 @@ test('both open tasks of 57 are on the first screen, and finished ones take one 
   await prepare(page, [sampleTeam()]);
   await page.setViewportSize({ width: 1360, height: 900 });
   await expect(page.locator('[data-team-progress]')).toHaveText('55/57');
+  // Single-focus canvas: no persistent 1/3 right pane or persistent goal fold bar.
+  await expect(side(page)).toHaveCount(0);
+  await expect(board(page).locator('details')).toHaveCount(0);
+  // Team goal lives in the More menu and opens a lightweight SidePanel drawer.
+  await teamMenu(page, '[data-team-open-goal]');
+  await expect(side(page).locator('[data-team-goal-detail]')).toContainText('Keep Chinese search and indexing responsive');
+  await page.keyboard.press('Escape');
+  await expect(side(page)).toHaveCount(0);
   await expect(row(page, 'search-task-00')).toBeInViewport({ ratio: 1 });
   await expect(row(page, 'search-task-01')).toBeInViewport({ ratio: 1 });
   await expect(row(page, 'search-task-01')).toContainText('等 1 项前置');
@@ -359,6 +377,8 @@ test('both open tasks of 57 are on the first screen, and finished ones take one 
   await expect(done).toHaveCount(7);
   await done.last().click();
   await expect(side(page).locator('[data-team-result]')).toHaveText('Indexed successfully');
+  await page.keyboard.press('Escape');
+  await expect(side(page)).toHaveCount(0);
   await finished.click();
   await expect(done).toHaveCount(0);
 });
@@ -388,18 +408,18 @@ test('filters, linked tasks, messages and terminal help stay usable at 720px', a
   await expect(matches).toHaveCount(1);
   await expect(matches).toContainText('Implement search');
   await openPanel(page, '成员');
-  await side(page).locator('[data-team-terminal-help] summary').click();
-  await expect(side(page).locator('[data-team-terminal-help]')).toContainText('CLIORA_TEAM_HELPER');
-  await expect(side(page).locator('[data-team-terminal-help]')).not.toContainText('CLIORA_TEAM_TOKEN');
+  await membersView(page).locator('[data-team-terminal-help] summary').click();
+  await expect(membersView(page).locator('[data-team-terminal-help]')).toContainText('CLIORA_TEAM_HELPER');
+  await expect(membersView(page).locator('[data-team-terminal-help]')).not.toContainText('CLIORA_TEAM_TOKEN');
   await checkLayout(page, 'members-720');
   await openPanel(page, '用量与上限');
   await expect(side(page).locator('[data-team-metrics]')).toContainText('55/57');
   await expect(side(page).locator('[data-team-metrics]')).toContainText('6.0 KiB');
   await expect(side(page).locator('[data-team-metrics]')).toContainText('投递 9 封');
   await openPanel(page, '动态');
-  await expect(side(page).locator('[data-team-activity]')).toHaveCount(40);
+  await expect(activity(page).locator('[data-team-activity]')).toHaveCount(40);
   await checkLayout(page, 'activity-720');
-  const first = side(page).locator('[data-team-mail-item="mail-0"]');
+  const first = activity(page).locator('[data-team-mail-item="mail-0"]');
   await expect(first).toHaveCount(1);
   await first.getByRole('button', { name: 'Implement search queries' }).click();
   await expect(side(page).locator('[data-team-task-detail="search-task-00"]')).toBeVisible();
@@ -421,7 +441,7 @@ test('a task draft survives a look at the activity and keeps its dependencies on
   await page.keyboard.press('Escape');
   await expect(editor).toHaveCount(0);
   await openPanel(page, '动态');
-  await page.keyboard.press('Escape');
+  await openPanel(page, '任务');
   await page.getByRole('button', { name: '继续编辑新任务' }).click();
   await expect(title).toHaveValue('Draft 31');
   await expect(title).toBeInViewport({ ratio: 1 });
@@ -436,9 +456,9 @@ test('a task draft survives a look at the activity and keeps its dependencies on
 
 test('usage bursts update the open board without loading any snapshots and limits survive an explicit resume', async ({ page }) => {
   await prepare(page, [sampleTeam()]);
-  const board = page.locator('[data-stage-page="team"]');
+  const teamPage = page.locator('[data-stage-page="team"]');
   await openPanel(page, '用量与上限');
-  await expect(board.locator('[data-team-tokens]')).toHaveText('20');
+  await expect(side(page).locator('[data-team-tokens]')).toHaveText('20');
   await page.evaluate(() => {
     const win = window as unknown as TeamTestWindow;
     const { teams, teamCalls } = win.__featureStubState;
@@ -456,38 +476,40 @@ test('usage bursts update the open board without loading any snapshots and limit
     detail.members[0].estimatedCostUsd = 0.13;
     detail.team.estimatedCostUsd = 0.13;
   });
-  await expect(board.locator('[data-team-tokens]')).toHaveText('100');
-  await expect(board.locator('[data-team-reported]')).toContainText('80 轮');
-  await expect(board.locator('[data-team-reported]')).toContainText('输入 279 · 输出 0');
-  await expect(board.locator('[data-team-cost]')).toContainText('$0.13');
+  await expect(side(page).locator('[data-team-tokens]')).toHaveText('100');
+  await expect(side(page).locator('[data-team-reported]')).toContainText('80 轮');
+  await expect(side(page).locator('[data-team-reported]')).toContainText('输入 279 · 输出 0');
+  await expect(side(page).locator('[data-team-cost]')).toContainText('$0.13');
   await checkLayout(page, 'usage-1360');
-  const limit = board.locator('[data-team-limit="maxTotalWakes"]');
+  const limit = side(page).locator('[data-team-limit="maxTotalWakes"]');
   await expect(limit).toHaveValue('16');
   await limit.fill('0');
-  await expect(board.locator('[data-team-save-limits]')).toBeDisabled();
+  await expect(side(page).locator('[data-team-save-limits]')).toBeDisabled();
   await limit.fill('8');
   await checkLayout(page, 'limits-1360');
   await expect.poll(() => page.evaluate(() => (window as unknown as TeamTestWindow).__featureStubState.teamCalls)).toEqual([]);
-  await board.locator('[data-team-save-limits]').click();
-  await expect(board.locator('[data-team-status="waiting_human"]')).toBeVisible();
+  await side(page).locator('[data-team-save-limits]').click();
+  await page.keyboard.press('Escape');
+  await expect(teamPage.locator('[data-team-status="waiting_human"]')).toBeVisible();
   await expect(group(page, 'attention').locator('[data-team-waits="limit"]')).toContainText('已达到上限');
-  await expect(board.locator('[data-team-resume]')).toBeDisabled();
-  await openPanel(page, '动态');
+  await expect(teamPage.locator('[data-team-resume]')).toBeDisabled();
   await group(page, 'attention').getByRole('button', { name: '调整上限' }).click();
   await limit.fill('12');
-  await board.locator('[data-team-save-limits]').click();
-  await expect(board.locator('[data-team-wakes]')).toHaveText('8 / 12');
-  await expect(board.locator('[data-team-status="waiting_human"]')).toBeVisible();
-  await board.locator('[data-team-resume]').click();
-  await expect(board.locator('[data-team-status="active"]')).toBeVisible();
-  await expect(board.locator('[data-team-wakes]')).toHaveText('8 / 12');
+  await side(page).locator('[data-team-save-limits]').click();
+  await expect(side(page).locator('[data-team-wakes]')).toHaveText('8 / 12');
+  await page.keyboard.press('Escape');
+  await expect(teamPage.locator('[data-team-status="waiting_human"]')).toBeVisible();
+  await teamPage.locator('[data-team-resume]').click();
+  await expect(teamPage.locator('[data-team-status="active"]')).toBeVisible();
+  await openPanel(page, '用量与上限');
+  await expect(side(page).locator('[data-team-wakes]')).toHaveText('8 / 12');
   await page.evaluate(() => {
     const win = window as unknown as TeamTestWindow;
     win.__featureStubState.teamCalls.length = 0;
     win.__featureStubState.teams.get('search')!.team.autoWakeCount = 9;
     for (let i = 0; i < 60; i++) win.__emitFeatureEvent('cliora:team-updated', { teamId: 'search' });
   });
-  await expect(board.locator('[data-team-wakes]')).toHaveText('9 / 12');
+  await expect(side(page).locator('[data-team-wakes]')).toHaveText('9 / 12');
   const calls = await page.evaluate(() => (window as unknown as TeamTestWindow).__featureStubState.teamCalls);
   expect(calls.filter((command) => command === 'team_get_overview')).toHaveLength(1);
   expect(calls.filter((command) => command === 'team_list').length).toBeLessThanOrEqual(1);
@@ -578,14 +600,17 @@ test('switching teams isolates drafts and destructive actions require fresh conf
   await expect(team.locator('[data-team-error]')).toBeVisible();
   await expect(side(page).locator('[data-team-result]')).toHaveText('Version two');
   await expect(approve).toHaveCount(1);
-  await side(page).locator('[data-team-side-back]').click();
+  await page.keyboard.press('Escape');
+  await expect(side(page)).toHaveCount(0);
   await expect(row(page, 'search-task-00')).toBeFocused();
-  await side(page).locator('[data-team-mailbox-input]').fill('Do not cross teams.');
+  await openPanel(page, '动态');
+  await activity(page).locator('[data-team-mailbox-input]').fill('Do not cross teams.');
   await teamMenu(page, '[data-team-switch="another"]');
   await expect(row(page, 'another-task-00')).toBeVisible();
-  await expect(side(page).locator('[data-team-mailbox-input]')).toHaveValue('');
+  await openPanel(page, '动态');
+  await expect(activity(page).locator('[data-team-mailbox-input]')).toHaveValue('');
   await page.locator('[data-rail-team="search"]').click();
-  await expect(side(page).locator('[data-team-mailbox-input]')).toHaveValue('Do not cross teams.');
+  await expect(activity(page).locator('[data-team-mailbox-input]')).toHaveValue('Do not cross teams.');
   await page.locator('[data-rail-team="another"]').click();
   await teamMenu(page, '[data-team-disband]');
   await expect(confirm).toContainText('另一支团队');
@@ -594,8 +619,9 @@ test('switching teams isolates drafts and destructive actions require fresh conf
   await teamMenu(page, '[data-team-disband]');
   await confirm.getByRole('button', { name: '解散团队' }).click();
   await expect(team.locator('[data-team-status="disbanded"]')).toBeVisible();
-  await expect(side(page).locator('[data-team-composer]')).toHaveCount(0);
+  await expect(activity(page).locator('[data-team-composer]')).toHaveCount(0);
   await expect(team.locator('[data-team-toggle-add-task], [data-team-pause], [data-team-resume]')).toHaveCount(0);
+  await openPanel(page, '任务');
   await page.locator('[data-team-finished="completed"]').click();
   await expect(group(page, 'completed').locator('[data-team-task]')).toHaveCount(24);
   await group(page, 'completed').locator('[data-team-task]').first().click();
@@ -676,7 +702,7 @@ test('team launch validates scope, bounds parallel starts and keeps successful s
   await expect(failed).toHaveCount(1);
   await expect(failed).toContainText('启动失败');
   await failed.getByRole('button').first().click();
-  await expect(side(page).locator('[data-team-launch-error]')).toContainText('Member setup failed');
+  await expect(membersView(page).locator('[data-team-launch-error]')).toContainText('Member setup failed');
   await expect(page.locator('[data-team-launch-member]')).toHaveCount(1);
   await page.locator('[data-team-launch-member]').click();
   await expect(page.locator('[data-team-launch-member], [data-team-launch-error], [data-team-failed-start], [data-rail-member]')).toHaveCount(0);
@@ -685,33 +711,32 @@ test('team launch validates scope, bounds parallel starts and keeps successful s
 test('a reference-only message is labelled and never becomes the default for the next handoff', async ({ page }) => {
   await prepare(page, [sampleTeam()], 720);
   await openPanel(page, '动态');
-  const options = side(page).locator('[data-team-mail-options]');
-  const inboxOnly = side(page).locator('[data-team-inbox-only]');
+  const options = activity(page).locator('[data-team-mail-options]');
+  const inboxOnly = activity(page).locator('[data-team-inbox-only]');
   await options.click();
   await expect(inboxOnly).not.toBeChecked();
   await inboxOnly.check();
-  await side(page).getByRole('button', { name: '收件人' }).click();
+  await activity(page).getByRole('button', { name: '收件人' }).click();
   await page.getByRole('option', { name: 'Worker' }).click();
-  await side(page).locator('[data-team-mailbox-input]').fill('Reference notes');
-  await side(page).locator('[data-team-mailbox-send]').click();
-  const sent = (text: string) => side(page).locator('[data-team-mail-item]').filter({ hasText: text });
+  await activity(page).locator('[data-team-mailbox-input]').fill('Reference notes');
+  await activity(page).locator('[data-team-mailbox-send]').click();
+  const sent = (text: string) => activity(page).locator('[data-team-mail-item]').filter({ hasText: text });
   await expect(sent('Reference notes')).toContainText('仅放入收件箱');
   await expect(sent('Reference notes')).toContainText('你 → Worker');
   await expect(sent('Reference notes')).not.toContainText('团队通知');
   await options.click();
   await expect(inboxOnly).not.toBeChecked();
-  await side(page).locator('[data-team-mailbox-input]').fill('Action requested');
-  await side(page).locator('[data-team-mailbox-send]').click();
+  await activity(page).locator('[data-team-mailbox-input]').fill('Action requested');
+  await activity(page).locator('[data-team-mailbox-send]').click();
   await expect(sent('Action requested')).toContainText('已投递');
 });
 
 test('the first read of a team follows subscription and still loads if the event host rejects it', async ({ page }) => {
   await prepare(page, [sampleTeam()]);
-  await openPanel(page, '用量与上限');
-  const board = page.locator('[data-team-workspace]');
+  const workspace = page.locator('[data-team-workspace]');
   const trigger = page.locator('[data-rail-team]');
   await page.keyboard.press('Escape');
-  await expect(board).toHaveCount(0);
+  await expect(workspace).toHaveCount(0);
   type ListenWindow = TeamTestWindow & {
     __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { event?: string }) => Promise<unknown> };
     __listenAttempts: number;
@@ -744,10 +769,13 @@ test('the first read of a team follows subscription and still loads if the event
     return beforeListen;
   });
   expect(reads).toBe(0);
-  await expect(board.locator('[data-team-tokens]')).toHaveText('63');
+  await openPanel(page, '用量与上限');
+  await expect(side(page).locator('[data-team-tokens]')).toHaveText('63');
   await page.keyboard.press('Escape');
-  await expect(board).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(workspace).toHaveCount(0);
   await trigger.click();
-  await expect(board.locator('[data-team-tokens]')).toHaveText('63');
+  await openPanel(page, '用量与上限');
+  await expect(side(page).locator('[data-team-tokens]')).toHaveText('63');
   expect(await page.evaluate(() => (window as unknown as ListenWindow).__listenAttempts)).toBe(2);
 });

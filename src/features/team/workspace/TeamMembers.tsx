@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
-import { Badge, Button, IconButton } from '../../../components/ui';
+import { Button, IconButton } from '../../../components/ui';
 import type { AdapterDescriptor } from '../../../types/native';
 import type { TeamMemberRecord, TeamRecord } from '../../../types/team';
 import { TeamMemberStats } from '../TeamCoordination';
@@ -48,7 +48,7 @@ export function TeamMembers({ team, members, tools, starts, readOnly, busy, onSt
         <div className={styles.memberHead}>
           <ToolIcon toolId={member.toolId} size={18} />
           <strong title={member.name}>{member.name}</strong>
-          {member.isLead && <Badge>{t('sessions.teamLeadBadge')}</Badge>}
+          {member.isLead && <span className={styles.memberLead}>{t('sessions.teamLeadBadge')}</span>}
           <span className={styles.taskState} data-tone={memberTone(member)} data-team-member-status={sessionId ? member.status : 'not_started'}>
             {t(starting ? 'sessions.teamMemberStarting' : sessionId ? `sessions.teamMemberStatus_${member.status}` : 'sessions.teamMemberNotStarted')}
           </span>

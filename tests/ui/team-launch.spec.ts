@@ -65,21 +65,21 @@ test('a goal is all it takes: the suggestion says what starts, and the team open
   await expect(form(page).locator('[data-team-workspace-input]')).not.toHaveValue('');
   await expect(submit(page)).toBeDisabled();
   await expect(form(page).locator('[data-team-create-blocked]')).toHaveText('填写团队目标，或添加预设任务。');
-  // Each member is one line: name, role, CLI and model.
+  // Each member starts as a single borderless summary row (no 12-box bordered grid).
   await expect(form(page).locator('[data-team-member-draft]')).toHaveCount(3);
+  await expect(form(page).locator('[data-team-member-draft] input')).toHaveCount(0);
   const line = member(page, 1);
-  await expect(line.getByRole('textbox', { name: '成员名称' })).toHaveValue('实现');
-  await expect(line.getByRole('button', { name: '职责' })).toContainText('实现');
-  await expect(line.getByRole('button', { name: 'CLI' })).toContainText('Beta');
-  await expect(line.getByRole('textbox', { name: '模型（可选）' })).toBeVisible();
-  const boxes = await line.locator('> div').first().locator('> *').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).filter((box) => box.width).map((box) => box.top + box.height / 2));
-  expect(Math.max(...boxes) - Math.min(...boxes)).toBeLessThan(4);
+  await expect(line).toContainText('实现');
+  await expect(line).toContainText('Beta');
+  await expect(line).toContainText('独立工作树');
   await expect(line.locator('[data-team-member-role-prompt]')).toHaveCount(0);
-  await expect(plan(page)).toContainText('将启动 3 个会话。');
-  await expect(plan(page).locator('[data-team-plan-worktree]')).toHaveText('独立工作树：实现');
-  await expect(plan(page).locator('[data-team-plan-shared]')).toHaveText('共享目录：规划和复核');
-  await expect(plan(page).locator('[data-team-plan-permission]')).toHaveText(['权限「工作区安全」：规划、实现和复核']);
-  await expect(plan(page).locator('[data-team-plan-duty]')).toHaveText('规划和复核按职责不修改文件。这只是对成员的要求，系统不会阻止写入。');
+  // Clicking a member row expands its full settings in place.
+  await member(page, 0).locator('[data-team-member-more]').click();
+  await expect(member(page, 0).locator('[data-team-member-duty]')).toContainText('按职责不修改文件');
+  await member(page, 0).locator('[data-team-member-more]').click();
+  // One-line launch summary replaces the 5-line grey disclaimer box.
+  await expect(plan(page).locator('[data-team-plan-sessions="3"]')).toHaveText('将启动 3 个会话 · 1 独立工作树');
+  await expect(plan(page)).not.toContainText('按职责不修改文件');
   await expect(plan(page)).toBeInViewport({ ratio: 1 });
 
   await hold(page, 'team_launch_member');
@@ -164,17 +164,17 @@ test('starting the older draft keeps the goal that came from the home page', asy
 test('a CLI that is not installed gets no member by itself, and says so when it is chosen', async ({ page }) => {
   await page.addInitScript(() => { (window as any).__absent = ['one']; });
   await open(page, { clis: [['one', 'Alpha'], ['two', 'Beta'], ['three', 'Gamma']] });
-  const cli = (index: number) => member(page, index).getByRole('button', { name: 'CLI', exact: true });
-  await expect(cli(0)).toContainText('Beta');
-  await expect(cli(1)).toContainText('Gamma');
-  await expect(cli(2)).toContainText('Beta');
-  await cli(0).click();
+  await expect(member(page, 0)).toContainText('Beta');
+  await expect(member(page, 1)).toContainText('Gamma');
+  await expect(member(page, 2)).toContainText('Beta');
+  await member(page, 0).locator('[data-team-member-more]').click();
+  await member(page, 0).getByRole('button', { name: 'CLI', exact: true }).click();
   await page.getByRole('option', { name: /Alpha/ }).click();
   await expect(form(page).locator('[data-team-member-missing="0"]')).toContainText('没有找到 Alpha');
   // A late answer changes the suggestion only after another look.
   await form(page).locator('[data-team-draft-clear]').click();
   await confirm(page).getByRole('button', { name: /清空|放弃|清除/ }).click();
-  await expect(cli(0)).toContainText('Beta');
+  await expect(member(page, 0)).toContainText('Beta');
 });
 
 test('switched off, neither the home page nor the launcher offers a team or reads one', async ({ page }) => {
@@ -203,12 +203,12 @@ test('an empty workbench offers a team with the words already typed', async ({ p
 
 test('one CLI fills every combination, and a folder without Git is shared', async ({ page }) => {
   await open(page, { git: false });
+  await expect(plan(page)).toContainText('将启动 3 个会话 · 共享目录');
   await expect(plan(page)).toContainText('只有 Codex 可用，所有成员都使用它。');
   await expect(plan(page).locator('[data-team-plan-no-worktree]')).toHaveText('这个目录不能新建工作树，成员会在同一目录中工作。');
-  await expect(plan(page).locator('[data-team-plan-worktree]')).toHaveCount(0);
   for (const [combo, names] of [['并行调研', ['规划', '调研 1', '调研 2']], ['前后端分工', ['规划', '前端', '后端']], ['实现并复核', ['规划', '实现', '复核']]] as const) {
     await form(page).getByRole('radio', { name: combo }).click();
-    for (const [index, name] of names.entries()) await expect(member(page, index).getByRole('textbox', { name: '成员名称' })).toHaveValue(name);
+    for (const [index, name] of names.entries()) await expect(member(page, index)).toContainText(name);
   }
   await goal(page).fill('修正首页的错别字');
   await expect(form(page).locator('[data-team-small-goal]')).toContainText('单个会话通常更省用量');
@@ -225,15 +225,16 @@ test('one CLI fills every combination, and a folder without Git is shared', asyn
 test('changed members are only replaced after a question, and tasks let go of a member that is gone', async ({ page }) => {
   await open(page, { clis: [['one', 'Alpha'], ['two', 'Beta', false]] });
   await expect(plan(page)).toContainText('只有 Alpha 能自动接收任务');
+  await member(page, 2).locator('[data-team-member-more]').click();
   await member(page, 2).getByRole('button', { name: 'CLI' }).click();
   await page.getByRole('option', { name: 'Beta' }).click();
   await expect(member(page, 2).getByRole('textbox', { name: '模型（可选）' })).toBeDisabled();
-  await expect(plan(page).locator('[data-team-plan-permission]')).toHaveText(['权限「工作区安全」：规划和实现', '权限「手动审批」：复核']);
+  await expect(member(page, 2).getByRole('button', { name: '权限档位' })).toContainText('手动审批');
   await expect(plan(page)).toContainText('团队不会自动向终端输入命令');
   await member(page, 2).getByRole('button', { name: 'CLI' }).click();
   await page.getByRole('option', { name: 'Alpha' }).click();
   // Back at the other CLI it still asks for everything.
-  await expect(plan(page).locator('[data-team-plan-permission="manual"]')).toHaveText('权限「手动审批」：复核');
+  await expect(member(page, 2).getByRole('button', { name: '权限档位' })).toContainText('手动审批');
 
   await openOptional(form(page));
   await form(page).locator('[data-team-add-task]').click();
@@ -243,8 +244,7 @@ test('changed members are only replaced after a question, and tasks let go of a 
   await page.getByRole('option', { name: '复核' }).click();
   await form(page).getByRole('radio', { name: '并行调研' }).click();
   await confirm(page).getByRole('button', { name: '取消' }).click();
-  await expect(member(page, 1).getByRole('textbox', { name: '成员名称' })).toHaveValue('实现');
-  await member(page, 2).locator('[data-team-member-more]').click();
+  await expect(member(page, 1)).toContainText('实现');
   await member(page, 2).locator('[data-team-remove-member]').click();
   await expect(form(page).locator('[data-team-member-draft]')).toHaveCount(2);
   await expect(task.getByRole('button', { name: '指派成员' })).toContainText('未指派');

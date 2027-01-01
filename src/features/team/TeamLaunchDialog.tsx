@@ -193,15 +193,10 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
     return t('sessions.teamIssueAt', { place: member ? members[issue.index].name.trim() || t('sessions.teamMemberNumber', { number: issue.index + 1 }) : taskName(draft.tasks[issue.index].clientKey), text });
   }
   const blocked = issues[0] ? issueText(issues[0]) : !launchable.length || unavailable ? t('sessions.teamNoTools') : '';
-  const goalMissing = issues.some((issue) => issue.kind === 'missing_goal');
 
   return <StagePage
     frame={frame} view="team-new" narrow hidden={!shown} title={t('sessions.teamCreateTitle')} onBack={onBack}
     footer={<>
-      <label className={styles.inlineCheck}>
-        <input type="checkbox" checked={draft.autoLaunch} disabled={busy} onChange={(event) => change({ autoLaunch: event.currentTarget.checked })} />
-        <span>{t('sessions.teamAutoLaunchMembers')}</span>
-      </label>
       <p className={styles.blocked} role="status" data-team-create-blocked="">{busy ? t('sessions.teamCreating') : blocked}</p>
       {draft.touched && <Button variant="ghost" disabled={busy} data-team-draft-clear="" onClick={() => void clear()}>{t('sessions.teamDraftClear')}</Button>}
       <Button variant="primary" loading={busy} disabled={busy || !ready} data-dialog-save="" data-team-create-submit="" onClick={() => void submit()}>
@@ -238,9 +233,9 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
       {looksSmall(draft.goal) && <p className={styles.mutedHint} data-team-small-goal="">{t('sessions.teamSmallGoal')}</p>}
       {error && <p className={styles.error} role="alert" data-team-create-error="">{error}</p>}
 
-      <section className={styles.section} aria-label={t('sessions.teamPanel_members')}>
+      <section className={styles.section} aria-label={t('sessions.teamView_members')}>
         <div className={styles.comboHead}>
-          <strong>{t('sessions.teamPanel_members')}</strong>
+          <strong>{t('sessions.teamView_members')}</strong>
           <Segmented<TeamComboId> size="sm" label={t('sessions.teamComboLabel')} value={draft.combo} onChange={(combo) => void chooseCombo(combo)}
             options={TEAM_COMBOS.map(({ id }) => ({ value: id, label: t(`sessions.teamCombo_${id}`) }))} />
         </div>
@@ -302,12 +297,15 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
           </label>
           <TeamLimitFields value={draft.limits} onChange={(limits) => change({ limits })} />
           <label className={styles.inlineCheck}>
+            <input type="checkbox" checked={draft.autoLaunch} disabled={busy} onChange={(event) => change({ autoLaunch: event.currentTarget.checked })} />
+            <span>{t('sessions.teamAutoLaunchMembers')}</span>
+          </label>
+          <label className={styles.inlineCheck}>
             <input type="checkbox" data-team-lead-only="" checked={draft.leadOnlyPlanning} onChange={(event) => change({ leadOnlyPlanning: event.currentTarget.checked })} />
             <span>{t('sessions.teamLeadOnlyPlanning')}</span>
           </label>
         </div>
       </details>
-      <p className={styles.mutedHint}>{goalMissing && !draft.touched ? `${t('sessions.teamGoalIsEnough')} ` : ''}{t('sessions.teamZeroResidueNote')}</p>
     </div>
   </StagePage>;
 }

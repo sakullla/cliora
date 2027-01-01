@@ -582,10 +582,10 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(dialog).toBeVisible();
     await openOptional(dialog);
     await dialog.locator('[data-team-name-input]').fill('Review Gate Squad');
-    await dialog.locator('[data-team-member-model="0"]').fill('gpt-5.4');
     await dialog.locator('[data-team-member-more="0"]').click();
-    await dialog.locator('[data-team-member-more="1"]').click();
+    await dialog.locator('[data-team-member-model="0"]').fill('gpt-5.4');
     await dialog.locator('[data-team-member-role-prompt="0"]').fill('Lead architect');
+    await dialog.locator('[data-team-member-more="1"]').click();
 
     // Switch member #2 to Terminal mode so we also verify Inspect Diff is gated for terminal members.
     await dialog.locator('[data-team-member-draft="1"]').getByRole('radio', { name: '终端' }).click();
@@ -604,7 +604,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(mc).toBeVisible();
     await mc.locator('[data-team-group="next"] [data-team-task]').click();
     await expect(mc.locator('[data-team-task-detail]')).toContainText(/由 .+ 复核/);
-    await mc.locator('[data-team-side-back]').click();
+    await page.keyboard.press('Escape');
 
     // Members: one that is not started says so in quiet words and offers the start.
     await mc.getByRole('radio', { name: '成员' }).click();

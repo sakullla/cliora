@@ -207,4 +207,8 @@ test('what was sent is cleared, what was typed meanwhile stays, and every page o
   memory.listeners.add(() => { heard++; });
   changeTeamView(memory, { search: 'x' }, { busy: 'send' });
   assert.deepEqual([heard, memory.state.search, memory.action.busy], [1, 'x', 'send']);
+  assert.equal(memory.state.tab, null);
+  assert.equal(memory.state.drawer, null);
+  changeTeamView(memory, { tab: 'graph', drawer: 'goal' });
+  assert.deepEqual([memory.state.tab, memory.state.drawer], ['graph', 'goal']);
 });

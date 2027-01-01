@@ -45,8 +45,11 @@ const message = (n: number, kind: MailboxKind, subject: string, body: string, fr
 const talk = (id: string, title: string) => snapshot({ id, info: { title, updatedAt: null, usage: null }, timeline: [agentMessage('m-' + id, 'Hello from ' + id)] });
 const group = (page: Page, name: string) => page.locator(`[data-team-group="${name}"]`);
 const side = (page: Page) => page.locator('[data-team-side]');
+const activity = (page: Page) => page.locator('[data-team-activity-panel]');
+const membersView = (page: Page) => page.locator('[data-team-members-view]');
 const teamPage = (page: Page) => page.locator('[data-stage-page="team"]');
 const rail = (page: Page) => page.locator('[data-group="team:T"]');
+const switchTab = (page: Page, name: '任务' | '关系图' | '动态' | '成员') => teamPage(page).getByRole('radio', { name }).click();
 
 async function open(page: Page, detail: TeamDetail, conversations = [talk('solo', '单独的会话')], size = { width: 1360, height: 900 }) {
   await installAcpMock(page, { conversations });
@@ -72,9 +75,15 @@ test('what needs the user is on top and is settled in place, releases only after
   await rail(page).locator('[data-rail-team]').click();
   const needs = group(page, 'attention');
   await expect(needs.locator('h3')).toHaveText('需要你处理4');
+  // Compact strip shows top 3 items by default and folds overflow behind an inline toggle.
+  await expect(needs.locator('li')).toHaveCount(3);
+  await expect(needs.locator('[data-team-attention-toggle]')).toHaveText('展开其余 1 项');
+  await needs.locator('[data-team-attention-toggle]').click();
+  await expect(needs.locator('li')).toHaveCount(4);
   const order = await page.locator('[data-team-group]').evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.teamGroup));
   expect(order).toEqual(['attention', 'running', 'next']);
   await expect(needs.locator('[data-team-task="failed"]')).toContainText('后端 · 失败 · 1 项测试未通过');
+  await expect(needs.locator('[data-team-approval="plain"] [data-request-content]')).toHaveAttribute('data-compact', 'true');
 
   // A request for a secret can only be opened.
   const secret = needs.locator('[data-team-approval="secret"]');
@@ -98,8 +107,8 @@ test('what needs the user is on top and is settled in place, releases only after
   await expect(page.locator('[data-team-finished="completed"]')).toHaveText('已完成1');
 });
 
-test('the feed names its events itself, keeps instructions and long messages closed, and filters by member', async ({ page }) => {
-  const detail = team([task('a', 'verifying', { claimedByMemberId: 'm1', startedAt: 1782000000000 })]);
+test('the feed names its events itself, keeps instructions and long messages closed, filters invalid timestamps and filters by member', async ({ page }) => {
+  const detail = team([task('a', 'verifying', { claimedByMemberId: 'm1', startedAt: 5 })]);
   const long = 'Findings: ' + 'word '.repeat(1500) + 'the end';
   detail.mailbox = [
     message(1, 'handoff', 'Lead 任务拆解启动：检索与索引', 'Decompose the DAG', null, 'm0'),
@@ -109,9 +118,14 @@ test('the feed names its events itself, keeps instructions and long messages clo
   ];
   await open(page, detail);
   await rail(page).locator('[data-rail-team]').click();
-  const feed = side(page).locator('[data-team-feed]');
+  await switchTab(page, '动态');
+  const feed = activity(page).locator('[data-team-feed]');
   await expect(feed.locator('[data-team-activity]')).toHaveCount(5);
   await expect(teamPage(page)).not.toContainText(/门禁|DAG|ownedPaths|拆解启动|Lead/);
+  // Invalid timestamps (e.g. startedAt: 5) never render absurd relative ages like 20,819天前.
+  await expect(feed.locator('[data-team-activity="task_started"] time')).toHaveCount(0);
+  await expect(feed).not.toContainText(/20,\d+天前|1970/);
+  await expect(feed.locator('[data-team-mail-item="msg-1"] time')).toHaveCount(1);
   await expect(feed.locator('[data-team-mail-item="msg-1"]')).toContainText('请团队负责人拆分目标');
   await expect(feed.locator('[data-team-mail-item="msg-3"]')).toContainText('验证未通过，已退回修改 Task a');
   await expect(feed.locator('[data-team-activity="task_started"]')).toContainText('后端');
@@ -121,7 +135,7 @@ test('the feed names its events itself, keeps instructions and long messages clo
   await expect(item).toContainText('the end');
   await item.getByRole('button', { name: '收起' }).click();
   await expect(item).not.toContainText('the end');
-  await side(page).getByRole('button', { name: '按成员筛选' }).click();
+  await activity(page).getByRole('button', { name: '按成员筛选' }).click();
   await page.getByRole('option', { name: '规划' }).click();
   await expect(feed.locator('[data-team-activity]')).toHaveCount(2);
 });
@@ -150,11 +164,11 @@ test('members stand under their team only, start from the list, and a failure st
   await expect(rail(page).locator('[data-rail-member="m1"]')).toContainText('启动失败');
   await expect(rail(page).locator('[data-rail-member="m2"]')).toContainText('未启动');
   await rail(page).locator('[data-rail-member="m1"]').getByRole('button').first().click();
-  await expect(side(page).locator('[data-team-launch-error="m1"]')).toContainText('工作树已被占用');
+  await expect(membersView(page).locator('[data-team-launch-error="m1"]')).toContainText('工作树已被占用');
   await expect(group(page, 'attention').locator('[data-team-failed-start="m1"]')).toContainText('工作树已被占用');
   await rail(page).locator('[data-rail-start-member="m1"]').click();
   await expect(page.locator('[data-rail-member="m1"], [data-team-launch-error], [data-team-failed-start]')).toHaveCount(0);
-  await expect(side(page).locator('[data-team-stop-member="m1"]')).toBeVisible();
+  await expect(membersView(page).locator('[data-team-stop-member="m1"]')).toBeVisible();
   // Folding hides what is quiet.
   await rail(page).locator('[data-team-toggle]').click();
   await expect(rail(page).locator('[data-rail-member], [data-session-id]')).toHaveCount(0);
@@ -177,47 +191,56 @@ test('a look at a session and back keeps the open task, filters, scroll position
   await open(page, detail, [talk('solo', '单独的会话'), talk('s-lead', '规划会话')], { width: 1360, height: 700 });
   await rail(page).locator('[data-rail-team]').click();
   const list = page.locator('[data-team-tasks-panel]');
-  const body = page.locator('[data-team-side-body]');
+  const activityBody = page.locator('[data-team-activity-body]');
+  const drawerBody = page.locator('[data-team-side-body]');
   const top = (part: typeof list) => part.evaluate((node) => node.scrollTop);
   const back = async () => {
+    if (await side(page).isVisible()) await page.keyboard.press('Escape');
     await rail(page).locator('[data-session-id="s-lead"]').click();
     await expect(page.locator('[data-pane-session="s-lead"]')).toBeVisible();
     await expect(teamPage(page)).toHaveCount(0);
     await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
     await expect(teamPage(page)).toBeVisible();
   };
-  // The second page of the feed, both columns scrolled, and an unsent message.
-  await expect(side(page).locator('[data-team-activity]')).toHaveCount(40);
-  await side(page).locator('[data-team-feed-more]').click();
-  await expect(side(page).locator('[data-team-activity]')).toHaveCount(80);
-  await side(page).locator('[data-team-mailbox-input]').fill('Unsent words');
-  await list.evaluate((node) => { node.scrollTop = 600; });
-  await body.evaluate((node) => { node.scrollTop = 2600; });
-  await expect.poll(() => top(body)).toBe(2600);
+  // The second page of the activity feed, scrolled, and an unsent message.
+  await switchTab(page, '动态');
+  await expect(activity(page).locator('[data-team-activity]')).toHaveCount(40);
+  await activity(page).locator('[data-team-feed-more]').click();
+  await expect(activity(page).locator('[data-team-activity]')).toHaveCount(80);
+  await activity(page).locator('[data-team-mailbox-input]').fill('Unsent words');
+  await activityBody.evaluate((node) => { node.scrollTop = 2600; });
+  await expect.poll(() => top(activityBody)).toBe(2600);
   await back();
-  await expect(side(page).locator('[data-team-mailbox-input]')).toHaveValue('Unsent words');
-  await expect.poll(() => top(list)).toBe(600);
-  await expect.poll(() => top(body)).toBe(2600);
+  await expect(activity(page).locator('[data-team-mailbox-input]')).toHaveValue('Unsent words');
+  await expect.poll(() => top(activityBody)).toBe(2600);
 
-  // An open task with its own place, under a filter.
+  // Task list scroll, filter, and open task drawer.
+  await switchTab(page, '任务');
+  await list.evaluate((node) => { node.scrollTop = 600; });
+  await expect.poll(() => top(list)).toBe(600);
+  await back();
+  await expect.poll(() => top(list)).toBe(600);
+
   await page.locator('[data-team-search]').fill('t1');
   const matches = group(page, 'matches').locator('[data-team-task]');
   await expect(matches).toHaveCount(10);
   await matches.nth(3).click();
   await expect(side(page).locator('[data-team-task-detail="t13"]')).toBeVisible();
-  await body.evaluate((node) => { node.scrollTop = 120; });
-  await expect.poll(() => top(body)).toBe(120);
+  await drawerBody.evaluate((node) => { node.scrollTop = 120; });
+  await expect.poll(() => top(drawerBody)).toBe(120);
   await back();
   await expect(page.locator('[data-team-search]')).toHaveValue('t1');
   await expect(matches).toHaveCount(10);
-  await expect(page.locator('[data-team-task="t13"]')).toHaveAttribute('aria-current', 'true');
-  await expect.poll(() => top(body)).toBe(120);
+  await expect(page.locator('[data-team-task="t13"]')).toBeVisible();
 
-  // A half-written change of that task.
+  // A half-written change of that task survives switching to a session and back.
+  await matches.nth(3).click();
   await side(page).locator('[data-team-edit-task]').click();
   const title = side(page).getByRole('textbox', { name: '任务标题' });
   await title.fill('Renamed');
   await back();
+  await matches.nth(3).click();
+  await side(page).locator('[data-team-edit-task]').click();
   await expect(title).toHaveValue('Renamed');
   // Someone else changed the task meanwhile: the save is refused and the words stay.
   await page.evaluate(() => { (window as unknown as StubWindow).__featureStubState.teams.get('T')!.tasks.find((item) => item.id === 't13')!.updatedAt = 99; });
@@ -286,9 +309,9 @@ async function holdWrites(page: Page, command: string) {
     writes: () => page.evaluate(() => (window as unknown as { __writes: Array<Record<string, unknown>> }).__writes),
   };
 }
-const words = (page: Page) => side(page).locator('[data-team-mailbox-input]');
-const sendButton = (page: Page) => side(page).locator('[data-team-mailbox-send]');
-const recipientOf = (page: Page) => side(page).getByRole('button', { name: '收件人' });
+const words = (page: Page) => activity(page).locator('[data-team-mailbox-input]');
+const sendButton = (page: Page) => activity(page).locator('[data-team-mailbox-send]');
+const recipientOf = (page: Page) => activity(page).getByRole('button', { name: '收件人' });
 
 test('@ offers the members to the keyboard, and the chosen one is the recipient', async ({ page }) => {
   const detail = team([], [null, null, null]);
@@ -296,8 +319,9 @@ test('@ offers the members to the keyboard, and the chosen one is the recipient'
   detail.members[2].role = '夜间值守';
   await open(page, detail);
   await rail(page).locator('[data-rail-team]').click();
+  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
-  const list = side(page).locator('[data-team-mentions]');
+  const list = activity(page).locator('[data-team-mentions]');
   const options = list.getByRole('option');
   await expect(recipientOf(page)).toHaveText('全队');
   await words(page).pressSequentially('see a@');
@@ -334,7 +358,8 @@ test('@ offers the members to the keyboard, and the chosen one is the recipient'
 test('an input method that composes neither opens the list nor chooses from it', async ({ page }) => {
   await open(page, team([]));
   await rail(page).locator('[data-rail-team]').click();
-  const list = side(page).locator('[data-team-mentions]');
+  await switchTab(page, '动态');
+  const list = activity(page).locator('[data-team-mentions]');
   await words(page).focus();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { text: '@后', selectionStart: 2, selectionEnd: 2 });
@@ -352,9 +377,10 @@ test('an input method that composes neither opens the list nor chooses from it',
 test('a typed name decides the recipient, and an unclear one is asked about before anything is sent', async ({ page }) => {
   await open(page, team([], [null, null, null]));
   await rail(page).locator('[data-rail-team]').click();
+  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
   const targets = async () => (await wire.writes() as Sent[]).map((item) => item.toMemberId);
-  const who = side(page).locator('[data-team-mail-who]');
+  const who = activity(page).locator('[data-team-mail-who]');
   await words(page).fill('@后端 please check');
   await expect(recipientOf(page)).toHaveText('后端');
   await sendButton(page).click();
@@ -387,18 +413,17 @@ test('a typed name decides the recipient, and an unclear one is asked about befo
   await expect.poll(targets).toEqual(['m1', null, 'm2', 'm2']);
 });
 
-test('at 720px Escape closes the list of members and not the panel around it', async ({ page }) => {
+test('at 720px Escape closes the list of members and stays on the team page', async ({ page }) => {
   await open(page, team([]), undefined, { width: 720, height: 760 });
   await openPaneMenuItem(page, '团队工作区');
-  await page.locator('[data-team-open-panel]').click();
+  await switchTab(page, '动态');
   await words(page).pressSequentially('@');
-  const list = side(page).locator('[data-team-mentions]');
+  const list = activity(page).locator('[data-team-mentions]');
   await expect(list).toBeVisible();
-  // Once the panel has slid in.
   await expect.poll(() => list.evaluate((node) => { const { left, right } = node.getBoundingClientRect(); return left >= 0 && right <= window.innerWidth; })).toBe(true);
   await page.keyboard.press('Escape');
   await expect(list).toHaveCount(0);
-  await expect(page.locator('[data-side-panel]')).toBeVisible();
+  await expect(teamPage(page)).toBeVisible();
   await expect(words(page)).toHaveValue('@');
 });
 
@@ -435,6 +460,7 @@ test('a limit that is near is said once, with what is left and the way to change
 test('a message under way is still under way after a look at a session, and is never sent twice', async ({ page }) => {
   await open(page, team([], ['s-lead', null]), [talk('solo', '单独的会话'), talk('s-lead', '规划会话')]);
   await rail(page).locator('[data-rail-team]').click();
+  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
   const away = async () => {
     await rail(page).locator('[data-session-id="s-lead"]').click();
@@ -444,7 +470,7 @@ test('a message under way is still under way after a look at a session, and is n
     await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
     await expect(words(page)).toBeVisible();
   };
-  const sending = side(page).locator('[data-team-mail-sending]');
+  const sending = activity(page).locator('[data-team-mail-sending]');
   await wire.hold(true);
   await words(page).fill('Once only');
   await sendButton(page).click();
@@ -456,7 +482,7 @@ test('a message under way is still under way after a look at a session, and is n
   await wire.answer();
   await expect(words(page)).toHaveValue('');
   await expect(sending).toHaveCount(0);
-  await expect(side(page).locator('[data-team-mail-item]')).toHaveCount(1);
+  await expect(activity(page).locator('[data-team-mail-item]')).toHaveCount(1);
 
   // It ends while the page is away: refused, then sent.
   await words(page).fill('Try again');
@@ -465,14 +491,14 @@ test('a message under way is still under way after a look at a session, and is n
   await wire.answer('网络已断开');
   await back();
   await expect(words(page)).toHaveValue('Try again');
-  await expect(side(page).locator('[data-team-error]')).toContainText('未能发送，内容已保留。');
-  await expect(side(page).locator('[data-team-error]')).toContainText('网络已断开');
+  await expect(activity(page).locator('[data-team-error]')).toContainText('未能发送，内容已保留。');
+  await expect(activity(page).locator('[data-team-error]')).toContainText('网络已断开');
   await sendButton(page).click();
   await away();
   await wire.answer();
   await back();
   await expect(words(page)).toHaveValue('');
-  await expect(side(page).locator('[data-team-error]')).toHaveCount(0);
+  await expect(activity(page).locator('[data-team-error]')).toHaveCount(0);
 
   // What is typed meanwhile is the next message.
   await words(page).fill('First');
@@ -492,6 +518,7 @@ for (const kind of ['new', 'existing'] as const) test(`the save of ${kind === 'n
   const title = side(page).getByRole('textbox', { name: '任务标题' });
   const save = side(page).locator('[data-team-submit-task]');
   const away = async () => {
+    if (await side(page).isVisible()) await page.keyboard.press('Escape');
     await rail(page).locator('[data-session-id="s-lead"]').click();
     await expect(teamPage(page)).toHaveCount(0);
   };
@@ -499,22 +526,27 @@ for (const kind of ['new', 'existing'] as const) test(`the save of ${kind === 'n
     await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
     await expect(teamPage(page)).toBeVisible();
   };
+  const openEditor = async (expectInFlight = false) => {
+    if (kind === 'new') await page.locator('[data-team-toggle-add-task]').click();
+    else {
+      await page.locator('[data-team-task="a"]').click();
+      if (!expectInFlight) await side(page).locator('[data-team-edit-task]').click();
+    }
+  };
   await wire.hold(true);
-  if (kind === 'new') await page.locator('[data-team-toggle-add-task]').click();
-  else {
-    await page.locator('[data-team-task="a"]').click();
-    await side(page).locator('[data-team-edit-task]').click();
-  }
+  await openEditor();
   await title.fill('Saved once');
   await save.click();
   await away();
   await wire.answer('磁盘已满');
   await back();
+  await openEditor();
   await expect(title).toHaveValue('Saved once');
   await expect(page.locator('[data-team-error]')).toContainText('磁盘已满');
   await save.click();
   await away();
   await back();
+  await openEditor(true);
   await expect(title).toHaveValue('Saved once');
   await expect(save).toBeDisabled();
   await wire.answer();
@@ -526,8 +558,9 @@ for (const kind of ['new', 'existing'] as const) test(`the save of ${kind === 'n
 test('the list of members opens while typing only, and a name before a dot is asked about', async ({ page }) => {
   await open(page, team([], [null, null, null]));
   await rail(page).locator('[data-rail-team]').click();
+  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
-  const list = side(page).locator('[data-team-mentions]');
+  const list = activity(page).locator('[data-team-mentions]');
   await words(page).pressSequentially('第一行');
   await words(page).press('Shift+Enter');
   await words(page).pressSequentially('@后');
@@ -552,9 +585,9 @@ test('the list of members opens while typing only, and a name before a dot is as
 
   await words(page).fill('@后端.Please check');
   await sendButton(page).click();
-  await expect(side(page).locator('[data-team-mail-who="unsure"]')).toContainText('「@后端」可能是成员，也可能是文件或包名');
+  await expect(activity(page).locator('[data-team-mail-who="unsure"]')).toContainText('「@后端」可能是成员，也可能是文件或包名');
   expect(await wire.writes()).toEqual([]);
-  await side(page).getByRole('button', { name: '发给「后端」' }).click();
+  await activity(page).getByRole('button', { name: '发给「后端」' }).click();
   await expect(words(page)).toHaveValue('');
   await words(page).fill('@后端.请看一下');
   await sendButton(page).click();
@@ -573,39 +606,39 @@ test('the graph is read only while it is shown, opens the same details, and is r
   await rail(page).locator('[data-rail-team]').click();
   await expect(group(page, 'running')).toBeVisible();
   expect(await reads(page, 'team_get_graph')).toBe(0);
-  await page.getByRole('radio', { name: '关系图' }).click();
+  await switchTab(page, '关系图');
   await expect(page.locator('[data-graph-node]')).toHaveCount(4);
   // What needs the user stays above it.
   await expect(group(page, 'attention').locator('[data-team-task="c"]')).toBeVisible();
   await expect(page.locator('[data-team-search], [data-team-group="running"]')).toHaveCount(0);
   await graphNode(page, 'b').click();
-  await expect(side(page).locator('[data-team-task-detail="b"]')).toContainText('Goal of b');
+  const panel = page.locator('[data-side-panel]');
+  await expect(panel.locator('[data-team-task-detail="b"]')).toContainText('Goal of b');
   await expect(graphNode(page, 'd')).toHaveAttribute('data-relation', 'after');
 
-  // With the keyboard: into the details, along a link in them, and back to the task that is open.
-  await graphNode(page, 'b').focus();
+  // With the keyboard: Escape closes the drawer back to the node, arrow moves, Enter opens detail, link follows, Escape restores to the linked node.
   await page.keyboard.press('Escape');
-  await expect(side(page).locator('[data-team-task-detail]')).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  await expect(graphNode(page, 'b')).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(graphNode(page, 'd')).toBeFocused();
   await page.keyboard.press('Enter');
-  const back = side(page).locator('[data-team-side-back]');
-  await expect(back).toBeFocused();
-  await expect(side(page).locator('[data-team-task-detail="d"]')).toBeVisible();
-  await back.press('Enter');
+  await expect(panel.locator('[data-team-task-detail="d"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
   await expect(graphNode(page, 'd')).toBeFocused();
   await page.keyboard.press('Enter');
-  await side(page).locator('[data-team-dep="c"]').press('Enter');
-  await expect(side(page).locator('[data-team-task-detail="c"]')).toBeVisible();
-  await expect(back).toBeFocused();
-  await back.press('Enter');
+  await panel.locator('[data-team-dep="c"]').press('Enter');
+  await expect(panel.locator('[data-team-task-detail="c"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
   await expect(graphNode(page, 'c')).toBeFocused();
 
   // Kept over a look at a session; the list does not read the graph.
   await rail(page).locator('[data-session-id="s-lead"]').click();
   await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
   await expect(graphNode(page, 'b')).toBeVisible();
-  await page.getByRole('radio', { name: '列表' }).click();
+  await switchTab(page, '任务');
   await expect(group(page, 'running')).toBeVisible();
   const before = await reads(page, 'team_get_graph');
   await page.evaluate(() => (window as unknown as StubWindow).__emitFeatureEvent('cliora:team-updated', { teamId: 'T' }));
@@ -621,9 +654,9 @@ const many = (count: number) => Array.from({ length: count }, (_, n) => task('t'
 test('an update redraws the graph in place, and it opens again where it was left', async ({ page }) => {
   await open(page, team(many(80), ['s-lead', null]), [talk('solo', '单独的会话'), talk('s-lead', '规划会话')]);
   await rail(page).locator('[data-rail-team]').click();
-  await page.getByRole('radio', { name: '关系图' }).click();
+  await switchTab(page, '关系图');
   const view = page.locator('[data-team-graph] > div').last();
-  await page.getByRole('button', { name: '放大' }).click();
+  await page.getByRole('button', { name: /恢复原始大小/ }).click();
   await view.evaluate((node) => node.scrollTo(500, 260));
   const middle = () => view.evaluate((node) => {
     const box = node.getBoundingClientRect();
@@ -658,7 +691,7 @@ test('an update redraws the graph in place, and it opens again where it was left
 test('at 720px the details lie over the graph and give the focus back to the task', async ({ page }) => {
   await open(page, team(chain()), undefined, { width: 720, height: 760 });
   await openPaneMenuItem(page, '团队工作区');
-  await page.getByRole('radio', { name: '关系图' }).click();
+  await switchTab(page, '关系图');
   await graphNode(page, 'd').focus();
   await page.keyboard.press('Enter');
   const panel = page.locator('[data-side-panel]');
@@ -678,7 +711,7 @@ test('200 tasks are read and drawn within 300 ms of the choice', async ({ page }
   await rail(page).locator('[data-rail-team]').click();
   await expect(group(page, 'next')).toBeVisible();
   const times = await page.evaluate(async () => {
-    const radio = (name: string) => [...document.querySelectorAll<HTMLElement>('[data-team-tasks-panel] [role="radio"]')].find((item) => item.textContent === name)!;
+    const radio = (name: string) => [...document.querySelectorAll<HTMLElement>('[data-stage-page="team"] [role="radio"]')].find((item) => item.textContent === name)!;
     const painted = () => new Promise<void>((resolve) => { requestAnimationFrame(() => { setTimeout(resolve); }); });
     const list: number[] = [];
     for (let round = 0; round < 5; round++) {
@@ -687,7 +720,7 @@ test('200 tasks are read and drawn within 300 ms of the choice', async ({ page }
       while (document.querySelectorAll('[data-graph-node]').length < 200) await painted();
       await painted();
       list.push(Math.round(performance.now() - start));
-      radio('列表').click();
+      radio('任务').click();
       await painted();
     }
     return list;

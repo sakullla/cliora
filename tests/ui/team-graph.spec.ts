@@ -102,6 +102,9 @@ test('twelve tasks with branches and joins: lines stay off the tasks and a selec
   await page.setViewportSize({ width: 1360, height: 900 });
   await open(page, TWELVE);
   await expect(page.locator('[data-graph-node]')).toHaveCount(12);
+  // Default fit shows the full graph with no right-edge clipping.
+  await expect.poll(() => viewport(page).evaluate((element) => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
+  await expect(node(page, 'k')).toBeInViewport({ ratio: 0.99 });
   await expect(node(page, 'b')).toContainText('实现检索查询');
   await expect(node(page, 'b')).toContainText('后端');
   await expect(node(page, 'b')).toContainText('执行中');
@@ -234,7 +237,12 @@ function large(count: number): TeamGraph {
 test('zoom, pan and fit', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 460 });
   await open(page, large(200));
-  await expect(percent(page)).toHaveText('75%');
+  // Opens fitted to the viewport by default with no right-edge clipping.
+  await expect.poll(() => viewport(page).evaluate((element) => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
+  for (const id of ['t000', 't100', 't199']) await expect(node(page, id)).toBeInViewport({ ratio: 1 });
+  // Zoom to 100% to test panning and pointer-anchored Ctrl+wheel zoom.
+  await percent(page).click();
+  await expect(percent(page)).toHaveText('100%');
   const scrolled = () => viewport(page).evaluate((element) => [element.scrollLeft, element.scrollTop]);
   const box = (await viewport(page).boundingBox())!;
 
@@ -245,13 +253,14 @@ test('zoom, pan and fit', async ({ page }) => {
     }
     return null;
   }, { left: box.x, top: box.y });
+  const [startLeft, startTop] = await scrolled();
   await page.mouse.move(free!.x, free!.y);
   await page.mouse.down();
   await page.mouse.move(free!.x - 120, free!.y - 80, { steps: 4 });
   await page.mouse.up();
-  expect(await scrolled()).toEqual([120, 80]);
+  expect(await scrolled()).toEqual([startLeft + 120, startTop + 80]);
   await page.mouse.wheel(0, 40);
-  await expect.poll(scrolled).toEqual([120, 120]);
+  await expect.poll(scrolled).toEqual([startLeft + 120, startTop + 120]);
 
   // Ctrl and the wheel keep the point under the pointer.
   const under = () => page.evaluate(({ x, y }) => {
@@ -264,7 +273,7 @@ test('zoom, pan and fit', async ({ page }) => {
   await page.keyboard.down('Control');
   await page.mouse.wheel(0, -30);
   await page.keyboard.up('Control');
-  await expect(percent(page)).not.toHaveText('75%');
+  await expect(percent(page)).not.toHaveText('100%');
   const [x2, y2] = await under();
   expect(Math.abs(x2 - x) + Math.abs(y2 - y)).toBeLessThan(4);
 
@@ -286,6 +295,8 @@ test('moving to a task glides, and jumps when motion is reduced', async ({ page 
     await page.emulateMedia({ reducedMotion });
     await page.setViewportSize({ width: 800, height: 500 });
     await open(page, large(60));
+    await percent(page).click();
+    await expect(percent(page)).toHaveText('100%');
     const used = await page.evaluate(() => {
       const behaviors: unknown[] = [];
       const original = Element.prototype.scrollTo;
