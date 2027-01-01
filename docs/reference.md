@@ -99,7 +99,7 @@ The desktop shell now mounts the tool workspace, project launcher, records, migr
 
 ## Desktop Agent Teams
 
-Agent teams are off by default. Turn them on under **Settings → Agent teams**; the switch applies at once. While it is off, the workbench, the home page and the command palette offer no team, and the native commands refuse to read or change one. Turning it off pauses every running team, starts no further task and keeps the teams and their sessions. Turning it on again resumes nothing: continue each paused team by hand.
+Agent teams are off by default. Turn them on under **Settings → Terminal & launch → Agent teams**; the switch applies at once. While it is off, the workbench, the home page and the command palette offer no team, and the native commands refuse to create a team, start a member or hand out work. Reading a stored team and the commands that stop or dissolve one still answer. Turning it off pauses every running team, starts no further task and keeps the teams and their sessions. Turning it on again resumes nothing: continue each paused team by hand.
 
 Upgrading from a version without the switch hides the teams that exist, because the switch starts off for them as well. Nothing is deleted and the database version does not change. Release notes must tell people who already use teams to turn the switch on, and to continue each paused team.
 
