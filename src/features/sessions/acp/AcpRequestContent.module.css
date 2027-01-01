@@ -52,8 +52,6 @@
 .content[data-compact] .field dt {
   flex: none;
   max-width: none;
-  color: var(--text-3);
-  font-size: var(--fs-micro);
   line-height: 1.4;
 }
 .content[data-compact] .field dt::after { content: ':'; }
@@ -98,6 +96,5 @@
   font-size: var(--fs-micro);
   line-height: 1.4;
 }
-.content[data-compact]:not([data-open]) .value { max-height: 76px; }
 .content[data-compact] .notes { gap: var(--space-0_5); line-height: 1.4; }
 .content[data-compact] .rest { line-height: 1.4; }

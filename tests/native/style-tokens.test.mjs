@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { transformWithOxc } from 'vite';
+import { clipText, requestPreview } from '../../src/features/sessions/requestPreview.ts';
 
 // Literal rules for colors, corner radii and spacing (02 ADR-1), applied to every stylesheet under src/.
 const root = new URL('../../', import.meta.url);
@@ -408,6 +412,13 @@ test('borderless desktop primitives enforce quiet hairlines, nested card flatten
     assert.ok(reqTsx.includes(marker), `AcpRequestContent preserves ${marker}`);
   }
   assert.match(reqCss, /\.content\[data-compact\]/);
+  // Compact mode must not hide unclipped or clipped tail content behind a low max-height clamp,
+  // nor override elevated field label warning color via higher-specificity color declaration.
+  assert.doesNotMatch(reqCss, /\.content\[data-compact\]:not\(\[data-open\]\)\s+\.value\s*\{[^}]*max-height:/);
+  const compactDtBlock = reqCss.match(/\.content\[data-compact\]\s+\.field\s+dt\s*\{([^}]*)\}/);
+  assert.ok(compactDtBlock, '.content[data-compact] .field dt rule exists');
+  assert.doesNotMatch(compactDtBlock[1], /\bcolor\s*:/, 'compact dt must not override .field[data-request-field="elevated"] dt color');
+  assert.match(reqCss, /\.field\[data-request-field='elevated'\]\s+dt,\s*\.field\[data-request-field='elevated'\]\s+\.value\s*\{\s*color:\s*var\(--warning\);/);
 
   const { isValidTimestamp, relativeTime, MIN_VALID_TIMESTAMP_MS } = await import('../../src/features/home/relativeTime.ts');
   assert.equal(MIN_VALID_TIMESTAMP_MS, 946_684_800_000);
@@ -419,4 +430,116 @@ test('borderless desktop primitives enforce quiet hairlines, nested card flatten
   assert.equal(isValidTimestamp(Date.now()), true);
   assert.ok(relativeTime(Date.now() - 120_000, 'zh-CN', 'short').length > 0);
   assert.ok(relativeTime(Date.now() - 120_000, 'en-US', 'short').length > 0);
+});
+
+test('AcpRequestContent compact mode clips 5-line, 280-char and >360-char commands with visible tail, toggle and keyboard-scrollable expansion', async () => {
+  const source = readFileSync(new URL('src/features/sessions/acp/AcpRequestContent.tsx', root), 'utf8')
+    .replace("import { useId, useState } from 'react';", 'const { useId, useState } = globalThis.__testReqDeps;')
+    .replace("import { useTranslation } from 'react-i18next';", 'const useTranslation = () => ({ t: (key, opts) => opts?.count != null ? `${key}:${opts.count}` : key });')
+    .replace("import { Icon } from '../../../components/Icon';", 'const Icon = () => null;')
+    .replace("import { clipText, type PreviewField } from '../requestPreview';", 'const { clipText } = globalThis.__testReqDeps;')
+    .replace("import styles from './AcpRequestContent.module.css';", 'const styles = new Proxy({}, { get: (_, name) => String(name) });');
+  const compiled = (await transformWithOxc(source, 'AcpRequestContent.tsx', { jsx: { runtime: 'classic', pragma: 'globalThis.__testReqDeps.h', pragmaFrag: 'globalThis.__testReqDeps.Fragment' } })).code;
+
+  let forceOpen = false;
+  globalThis.__testReqDeps = {
+    h: React.createElement,
+    Fragment: React.Fragment,
+    clipText,
+    useId: () => 'req-body',
+    useState: (initial) => [forceOpen ? true : initial, () => {}],
+  };
+
+  try {
+    const { AcpRequestContent, clipRequestText } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+    const mkRequest = (rawInput, extra = {}) => ({
+      kind: 'approval',
+      preview: requestPreview({ kind: 'permission', title: 'Run it', toolKind: 'execute', rawInput: typeof rawInput === 'string' ? rawInput : JSON.stringify(rawInput), ...extra }),
+    });
+    const render = (request, { compact = true, open = false } = {}) => {
+      forceOpen = open;
+      return renderToStaticMarkup(React.createElement(AcpRequestContent, { request, compact }));
+    };
+
+    // Short 1-2 line commands stay unclipped in compact mode.
+    const shortCmd = 'cd /srv/app\nnpm run test:unit';
+    assert.deepEqual(clipRequestText(shortCmd, true), { head: shortCmd, hidden: 0, tail: '' });
+    const shortHtml = render(mkRequest({ command: shortCmd }), { compact: true });
+    assert.match(shortHtml, /data-compact="true"/);
+    assert.doesNotMatch(shortHtml, /data-request-clipped=/);
+    assert.doesNotMatch(shortHtml, /data-request-toggle=/);
+
+    // Counterexample A1: 5-line command (<=6 lines & <=360 chars, unclipped by default clipText)
+    // must clip in compact mode, expose data-request-clipped, preserve tail, and render toggle.
+    const fiveLines = 'set -euo pipefail\ncd /srv/app\nnpm ci\nnpm run build\nrm -rf out';
+    assert.equal(clipText(fiveLines).hidden, 0);
+    const fiveClip = clipRequestText(fiveLines, true);
+    assert.ok(fiveClip.hidden > 0);
+    assert.equal(fiveClip.head, 'set -euo pipefail');
+    assert.equal(fiveClip.tail, 'rm -rf out');
+    assert.equal(fiveClip.head.length + fiveClip.hidden + fiveClip.tail.length, fiveLines.length);
+    const fiveHtml = render(mkRequest({ command: fiveLines }), { compact: true });
+    assert.match(fiveHtml, new RegExp(`data-request-clipped="${fiveClip.hidden}"`));
+    assert.ok(fiveHtml.includes('rm -rf out'), '5-line compact command keeps tail visible');
+    assert.match(fiveHtml, /data-request-toggle=""/);
+
+    // Counterexample A2: 280-char single-line command (<=360 chars, unclipped by default clipText)
+    // must clip in compact mode so tail is never hidden below a CSS fold.
+    const midCmd = 'node scripts/build.mjs ' + '--flag value '.repeat(18) + '&& rm -rf out';
+    assert.ok(midCmd.length > 200 && midCmd.length <= 360);
+    assert.equal(clipText(midCmd).hidden, 0);
+    const midClip = clipRequestText(midCmd, true);
+    assert.ok(midClip.hidden > 0 && midClip.head.length <= 64 && midClip.tail.length <= 48);
+    assert.ok(midClip.tail.endsWith('&& rm -rf out'));
+    assert.equal(midClip.head.length + midClip.hidden + midClip.tail.length, midCmd.length);
+    const midHtml = render(mkRequest({ command: midCmd }), { compact: true });
+    assert.match(midHtml, new RegExp(`data-request-clipped="${midClip.hidden}"`));
+    assert.ok(midHtml.includes('&amp;&amp; rm -rf out'), '280-char compact command keeps tail visible');
+    assert.match(midHtml, /data-request-toggle=""/);
+
+    // Counterexample B: >360-char LONG command uses compact head+tail bounds so marker and tail stay on screen.
+    const longCmd = 'node scripts/build.mjs ' + '--flag value '.repeat(60) + '&& rm -rf out';
+    assert.ok(longCmd.length > 360);
+    const longClip = clipRequestText(longCmd, true);
+    assert.ok(longClip.hidden > 0 && longClip.head.length <= 64 && longClip.tail.length <= 48);
+    assert.ok(longClip.tail.endsWith('&& rm -rf out'));
+    const longReq = mkRequest({ command: longCmd, cwd: '/srv/app', with_escalated_permissions: true, extra: { nested: [1, 2] } });
+    const longCompactHtml = render(longReq, { compact: true, open: false });
+    assert.match(longCompactHtml, new RegExp(`data-request-clipped="${longClip.hidden}"`));
+    assert.ok(longCompactHtml.includes('&amp;&amp; rm -rf out'));
+    assert.match(longCompactHtml, /data-request-field="elevated"/);
+    assert.match(longCompactHtml, /data-request-rest="1"/);
+    assert.match(longCompactHtml, /data-request-toggle=""/);
+
+    // Expanding compact view renders full text and adds tabIndex=0 on clipped values for keyboard scroll.
+    const longExpandedHtml = render(longReq, { compact: true, open: true });
+    assert.match(longExpandedHtml, /data-open="true"/);
+    assert.match(longExpandedHtml, /tabindex="0"/);
+    assert.ok(longExpandedHtml.includes(longCmd.replaceAll('&', '&amp;')));
+    assert.match(longExpandedHtml, /data-request-key="extra"/);
+
+    // Surrogate-pair safety at head/tail boundaries.
+    const emojiCmd = 'a'.repeat(63) + '🔥'.repeat(40) + 'b'.repeat(47);
+    const emojiClip = clipRequestText(emojiCmd, true);
+    assert.ok(emojiClip.hidden > 0);
+    assert.doesNotMatch(emojiClip.head, /[\ud800-\udbff]$/);
+    assert.doesNotMatch(emojiClip.tail, /^[\udc00-\udfff]/);
+    assert.equal(emojiClip.head.length + emojiClip.hidden + emojiClip.tail.length, emojiCmd.length);
+
+    // Trailing newline does not drop the final command line from compact tail.
+    const trailingClip = clipRequestText('echo start\nmiddle step\nrm -rf out\n', true);
+    assert.equal(trailingClip.tail, 'rm -rf out');
+
+    // Non-compact mode keeps original clipText behavior unchanged.
+    assert.deepEqual(clipRequestText(fiveLines, false), clipText(fiveLines));
+    assert.deepEqual(clipRequestText(longCmd, false), clipText(longCmd));
+
+    // Elevated field whose rendered "key: text" crosses compact threshold still sets foldable=true.
+    const elevatedOnly = mkRequest({ command: 'ok', sandbox_options: 'x'.repeat(110) });
+    const elevatedHtml = render(elevatedOnly, { compact: true });
+    assert.match(elevatedHtml, /data-request-clipped=/);
+    assert.match(elevatedHtml, /data-request-toggle=""/);
+  } finally {
+    delete globalThis.__testReqDeps;
+  }
 });
