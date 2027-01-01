@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { native, nativeAvailable } from '../../lib/native';
@@ -144,7 +144,12 @@ export function commonRoot(paths: string[]): string | null {
   return shared.join(separator);
 }
 
-export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPreferences, onChooseTarget, taskPlace, hidden = false, onAddDirectory, onWorkspaces, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: {
+export type WorkspaceBrowserActions = {
+  openCreate: () => void;
+  openManifest: () => void;
+};
+
+export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPreferences, onChooseTarget, taskPlace, hidden = false, onAddDirectory, onWorkspaces, onWorkspaceAdded, actionsRef, enablePageSearch = false, spotlightProject = null, onSession, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: {
   tools?: AdapterDescriptor[];
   /** Launch records of the repositories: where a last-used time comes from. */
   projects?: Project[];
@@ -158,6 +163,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   onAddDirectory?: () => void;
   /** The projects as last read, and whether that read has ended. */
   onWorkspaces?: (workspaces: BusinessWorkspace[], settled: boolean) => void;
+  onWorkspaceAdded?: () => void;
+  actionsRef?: MutableRefObject<WorkspaceBrowserActions | null>;
   enablePageSearch?: boolean;
   spotlightProject?: { id: string; reveal: Reveal } | null;
   incomingManifest?: WorkspaceManifestPreview | null;
@@ -243,7 +250,6 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   const launchTool = enabledTools.find(tool => tool.id === toolId)?.id ?? enabledTools[0]?.id ?? '';
   const launchDescriptor = enabledTools.find(tool => tool.id === launchTool);
   const { settings: launchSettings } = launchPreferences;
-  const yolo = preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(launchDescriptor, launchSettings)) === 'yolo';
   const resumeMode = preferredLaunchMode(launchSettings, 'project', preferredYoloAvailable(launchDescriptor, launchSettings, { resume: true }));
   const resumeLabel = t(resumeMode === 'yolo' ? 'home.launcher.resumeLatestYolo' : 'workspaces.resumeLatest');
   const reload = useCallback(async (refreshSource = false) => {
@@ -399,6 +405,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
       const value = target ? await native.renameBusinessWorkspace(target.id, name, target.revision) : await native.createBusinessWorkspace(name);
       setWorkspaces(previous => previous.some(item => item.id === value.id) ? previous.map(item => item.id === value.id ? value : item) : [...previous, value]);
       setSelectedId(value.id);
+      if (!target) onWorkspaceAdded?.();
       setEditName(null);
       saved = true;
       return value;
@@ -583,6 +590,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
   const kindTone = { repository: 'success', directory: 'neutral', duplicate: 'neutral', unavailable: 'danger' } as const;
   const kindLabel = { repository: 'workspaces.kindRepository', directory: 'workspaces.kindDirectory', duplicate: 'workspaces.kindDuplicate', unavailable: 'workspaces.kindUnavailable' } as const;
   const startCreate = () => { setRenaming(false); setEditName(''); };
+  if (actionsRef) actionsRef.current = { openCreate: startCreate, openManifest: () => void chooseManifest() };
   function moveFocus(event: KeyboardEvent<HTMLElement>, fromSearch = false) {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
     // Search narrowed to one ready repository: Enter starts it, so "type, Enter" is the whole trip.
@@ -665,7 +673,6 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
         {heading ? heading(allRepositories.length) : <h2 className={rowStyles.source} data-current>{t('workspaces.title')}</h2>}
         <FilterSelect variant="quiet" className={rowStyles.quiet} disabled={busy || scanBusy || candidates !== null} label={t('workspaces.select')} triggerDetail={false} title={[`${current.name} · ${t(current.manifestPath ? 'workspaces.linked' : 'workspaces.local')}`, root && t('workspaces.rootHint', { path: displayPath(root) })].filter(Boolean).join('\n')} value={selectedId} options={workspaces.map(item => ({ value: item.id, label: item.name, detail: t('workspaces.repositories', { count: item.repositories.length }) }))} onChange={id => { setSelectedId(id); setQuery(''); setFilter('all'); setPrefixGroup(''); }} />
         {current.manifestPath && <span className={styles.linked} title={`${current.manifestPath} · ${t('workspaces.version', { revision: current.manifestRevision })}`}><Icon name="link" size={13} /><span className="sr-only">{t('workspaces.linked')}</span></span>}
-        {yolo && <span className={rowStyles.mode} data-launch-default="yolo" title={t('home.tools.launchYolo')}>{t('home.launcher.yoloDefault')}</span>}
         <div className={rowStyles.headActions}>
           {allRepositories.length > 0 && <>
             <div className={rowStyles.search} onKeyDown={event => moveFocus(event, true)}><SearchField size="sm" inputRef={searchField} label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('home.repos.search')} /></div>
@@ -805,17 +812,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
         <div className={rowStyles.head}>{heading?.(0)}</div>
         <SkeletonList count={6} />
       </>
-      : <div className={styles.introBar} data-empty-workspace>
-      <span className={styles.introIcon} aria-hidden="true"><Icon name="package" size={15} /></span>
-      <div className={styles.introCopy}>
-        <strong>{loading ? t('workspaces.loading') : t('workspaces.title')}</strong>
-        <span>{t('workspaces.empty')}</span>
-      </div>
-      {!loading && <div className={styles.headerActions}>
-        <Button size="sm" variant="ghost" data-project-add disabled={busy} icon={<Icon name="plus" size={14} />} onClick={startCreate}>{t('workspaces.create')}</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void chooseManifest()}>{t('workspaces.openManifest')}</Button>
-      </div>}
-    </div>}
+      : null}
     </div>
     <GuideDialog open={editName !== null} title={t(renaming ? 'workspaces.rename' : 'workspaces.create')} hint={t(renaming ? 'workspaces.renameHint' : 'workspaces.createHint')} closeDisabled={busy} onClose={() => setEditName(null)}>
       <form className={styles.form} onSubmit={event => { event.preventDefault(); void saveProject(); }}>
@@ -860,6 +857,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], heading, launchPre
           const source = preview.sourceRepositoryId;
           const result = await native.attachWorkspaceManifest(preview.path, preview.digest, preview.conflict);
           setSelectedId(result.id);
+          onWorkspaceAdded?.();
           setPreview(null);
           if (source) { clearSearch(); setSourceIntent({ workspaceId: result.id, repositoryId: source, reveal: startReveal() }); }
         })}>{t(preview.conflict ? 'workspaces.adopt' : 'workspaces.attach')}</Button></div>

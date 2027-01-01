@@ -4,11 +4,31 @@
 /* The page's header holds this view's actions; the range and the filters share one line where they fit. */
 .overviewMeta { min-width: 0; margin-right: auto; overflow: hidden; padding-left: var(--space-2); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.headerFilters { display: flex; flex: 1 1 462px; flex-wrap: wrap; gap: var(--space-1_5); min-width: 0; }
+.headerFilters { display: flex; flex: 1 1 380px; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1_5); min-width: 0; }
 .headerFilters > * { flex: 0 1 auto; width: auto; max-width: 132px; }
-.headerFilters > .usageSearch.usageSearch { flex: 1 1 110px; width: auto; min-width: 110px; max-width: none; border-color: transparent; background: var(--surface-2); box-shadow: none; }
+.headerFilters > .usageSearch.usageSearch { flex: 1 1 110px; width: auto; min-width: 110px; max-width: 220px; border-color: transparent; background: var(--surface-2); box-shadow: none; }
 .headerFilters > .usageSearch.usageSearch:hover:not(:focus-within) { border-color: var(--control-line-hover); }
 .headerFilters > .usageSearch.usageSearch:focus-within { border-color: var(--acp-composer-border-focus); outline: none; box-shadow: none; }
+.moreTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-2_5);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.moreTrigger:hover:not(:disabled),
+.moreTrigger[aria-expanded="true"] { background: var(--row-hover); color: var(--text); }
+.moreTrigger:focus-visible { outline: var(--focus-ring); outline-offset: -1px; }
 .activeChips { display: inline-flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; overflow: visible; }
 /* The way out of the filters never hides behind a clipped row. */
 .activeChips > button { flex: none; }
@@ -65,14 +85,20 @@
 .dashboard [data-key="output"] { background: var(--chart-output); }
 .dashboard [data-key="cost"] { background: var(--accent); }
 
-/* Data boundaries: unknown, partial and unpriced figures stay clear as one quiet inline strip. */
-.boundary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); color: var(--text-2); font-size: var(--fs-caption); }
+/* Data boundaries: unknown, partial and unpriced figures stay clear as one quiet expandable inline strip. */
+.boundary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-height: 22px; color: var(--text-3); font-size: var(--fs-caption); }
 .boundaryLead { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); color: var(--text-3); font-weight: var(--fw-medium); }
 .boundaryChip { display: inline-flex; align-items: center; max-width: 100%; min-height: 0; padding: 0; overflow: hidden; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-size: var(--fs-caption); box-shadow: none; text-overflow: ellipsis; white-space: nowrap; }
 .boundaryChip + .boundaryChip::before { content: '·'; margin-right: var(--space-2); color: var(--text-3); text-decoration: none; }
 .boundaryChip[data-tone="warning"] { background: transparent; color: var(--warning); font-weight: var(--fw-medium); }
 button.boundaryChip { padding: 0 var(--space-1); color: var(--warning); text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
 button.boundaryChip:hover:not(:disabled) { background: var(--warning-soft); color: var(--warning); text-decoration-style: solid; }
+.boundaryToggle, .boundaryToggle:hover:not(:disabled) {
+  display: inline-flex; align-items: center; min-height: 20px; padding: 0 var(--space-1_5);
+  border: 0; border-radius: var(--radius-xs); background: transparent; box-shadow: none;
+  color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); cursor: pointer;
+}
+.boundaryToggle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 
 /* A refresh that failed keeps the last successful report, so the stale note lives
    in the same place as the figures instead of replacing them. */
@@ -81,9 +107,9 @@ button.boundaryChip:hover:not(:disabled) { background: var(--warning-soft); colo
 .staleReadHint { min-width: 0; flex: 1 1 220px; }
 .staleRead > button { flex: none; margin-left: auto; }
 
-/* Cards */
-.card { display: grid; align-content: start; gap: var(--space-3); min-width: 0; padding: var(--space-4) var(--space-5); border: 1px solid var(--line-subtle); border-radius: var(--radius-lg); background: var(--surface); box-shadow: none; }
-.analysisGrid { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: var(--space-3_5); }
+/* Sections: borderless bands separated by space and a single quiet hairline. */
+.card { display: grid; align-content: start; gap: var(--space-3); min-width: 0; padding: var(--space-1) 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.analysisGrid { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: var(--space-6); padding-top: var(--space-4); border-top: 1px solid var(--line-subtle); }
 .cardHint { margin: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
 .cardHead + .cardHint { margin-top: 0; }
 .cardHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-3); }
@@ -157,7 +183,7 @@ button.column, button.column:hover:not(:disabled), button.column:active:not(:dis
 }
 
 /* Breakdown and sessions */
-.split { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-3_5); align-items: start; }
+.split { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-6); align-items: start; padding-top: var(--space-4); border-top: 1px solid var(--line-subtle); }
 .rank, .sessions { display: grid; gap: var(--space-0_5); margin: 0 calc(var(--space-2) * -1); padding: 0; list-style: none; }
 .rank li { display: flex; align-items: center; gap: var(--space-1_5); border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
 .rank li[data-active] { background: var(--selected); }
@@ -226,8 +252,8 @@ button.rankMain:hover:not(:disabled), .sessions button:hover:not(:disabled) { ba
 /* The chosen range is named by the pressed button below; the header keeps the age of the data. */
 @container page (max-width: 760px) {
   .overviewMeta { display: none; }
-  .headerAction[data-size="sm"] { width: var(--control-h-sm); padding: 0; }
-  .headerAction > span:last-child { display: none; }
+  .moreTrigger > span { display: none; }
+  .moreTrigger { padding-inline: var(--space-2); }
 }
 @container page (max-width: 580px) {
   .fullTime { display: none; }

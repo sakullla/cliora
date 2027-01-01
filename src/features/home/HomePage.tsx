@@ -4,7 +4,6 @@ import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, StatePanel } from '../../components/ui';
 import { nativeAvailable } from '../../lib/native';
-import { altLabel } from '../../lib/shortcut';
 import type { HistorySession } from '../../types/history';
 import type { AdapterDescriptor } from '../../types/native';
 import { HomeComposer, type HomeComposerHandle } from './HomeComposer';
@@ -105,9 +104,6 @@ export function HomePage({
         {/* The heading keeps the page's name for assistive technology and the shell; the eye gets a greeting. */}
         <header className="page-head home-head" data-compact>
           <h1 tabIndex={-1} aria-label={title}>{t(`home.hero.${greetingPart()}`)}</h1>
-          <div className="page-head-actions">
-            {onNewSession && <Button variant="ghost" size="sm" icon={<Icon name="plus" size={14} />} title={`${t('home.hero.newSessionTitle')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession}>{t('home.hero.newSession')}<kbd aria-hidden="true">{altLabel} N</kbd></Button>}
-          </div>
         </header>
         {onboarding && <OnboardingCard {...onboarding} onGoLaunch={revealLaunchArea} onEnabled={() => setEnabledHere(true)} />}
         {canStart && <HomeComposer key={remoteIdentity} ref={composer} onPlaceChange={setTaskPlace} tools={tools} targets={targets} settings={launchPreferences.settings}

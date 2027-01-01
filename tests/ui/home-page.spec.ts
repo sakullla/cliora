@@ -33,8 +33,20 @@ test('the first screen of a 1280x780 window has the task field and the repositor
   });
   expect(shown.length).toBeGreaterThanOrEqual(6);
   expect([...new Set(shown)]).toEqual([44]);
-  // One primary action on the page.
+  // One primary action on the page, and no duplicate "+ New session" button in the greeting header.
   await expect(page.locator('main.content [data-variant="primary"]').filter({ visible: true })).toHaveCount(1);
+  await expect(page.locator('.home-head').getByRole('button', { name: /新建会话/ })).toHaveCount(0);
+});
+
+test('home removes floating YOLO headings and empty workspace promo bars while keeping workspace actions in the menu', async ({ page }) => {
+  await open(page, { yolo: true, data: homeData({ business: false, directories: 2 }) });
+  await expect(page.locator('[data-launch-default="yolo"]')).toHaveCount(0);
+  await expect(page.locator('[data-empty-workspace]')).toHaveCount(0);
+  await page.getByRole('button', { name: '项目操作', exact: true }).click();
+  const menu = page.getByRole('menu', { name: '项目操作' });
+  await expect(menu.getByRole('menuitem', { name: '新建项目', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: '打开项目清单', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
 });
 
 test('nothing on the page overlaps or leaves it, from narrow to wide and at every density', async ({ page }) => {

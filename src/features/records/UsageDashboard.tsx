@@ -8,6 +8,7 @@ import type { AdapterDescriptor } from '../../types/native';
 import type { Project } from '../../types/launch';
 import type { HistoryFilter, HistoryPrice, UsageBucket, UsageGroup, UsageReport, UsageTotals } from '../../types/history';
 import { FilterSelect } from '../../components/FilterSelect';
+import { RowMenu } from '../../components/RowMenu';
 import { SearchField } from '../../components/SearchField';
 import { HistoryPriceDialog, type PriceTarget } from './HistoryPriceDialog';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
@@ -211,6 +212,7 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   const [now, setNow] = useState(() => Date.now());
   const [priceTarget, setPriceTarget] = useState<PriceTarget | null>(null);
   const [exporting, setExporting] = useState<'' | 'csv' | 'json'>('');
+  const [boundaryExpanded, setBoundaryExpanded] = useState(false);
   const request = useRef(0);
   const loaded = useRef(false);
   // Filter key and value of the last report that was read successfully.
@@ -298,11 +300,22 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
   function metricAction(value: UsageMetric) {
     return metrics.length > 1 && metrics.some(option => option.value === value) ? () => selectMetric(value) : undefined;
   }
-  // Unknown, partial and unpriced figures stay visible as their own badges instead of
-  // being folded into the totals or silently zeroed.
-  const showBoundary = !!report && ((totals?.unpricedTokens ?? 0) > 0 || (empty && (totals?.unknownTokenRecords ?? 0) > 0)
-    || (totals?.unknownRequestRecords ?? 0) > 0 || report.partialSessions > 0 || report.staleSessions > 0
-    || report.untimedRequests > 0 || report.duplicateRequests > 0 || report.mixedCurrency);
+  // Unknown, partial and unpriced figures stay visible as one quiet expandable inline strip
+  // instead of being folded into the totals or silently zeroed.
+  const boundaryItems: Array<{ key: string; label: string; tone?: 'warning'; title?: string; onClick?: () => void }> = [];
+  if (report && totals) {
+    if (totals.unpricedTokens > 0) boundaryItems.push({ key: 'unpriced', label: t('records.usage.boundaryUnpriced', { percent: formatPercent(1 - pricedShare) }), tone: 'warning', onClick: () => openPrice() });
+    if ((totals.unknownTokenRecords ?? 0) > 0 && empty) boundaryItems.push({ key: 'unknownTokens', label: t('records.usage.boundaryUnknownTokens', { count: totals.unknownTokenRecords }) });
+    if (totals.unknownRequestRecords > 0) boundaryItems.push({ key: 'unknownCalls', label: t('records.usage.boundaryUnknownCalls', { count: totals.unknownRequestRecords }) });
+    if (report.partialSessions > 0) boundaryItems.push({ key: 'partial', label: t('records.usage.boundaryPartial', { count: report.partialSessions }), tone: 'warning', title: `${t('records.usage.notePartial', { count: report.partialSessions })}${t('records.usage.notePartialSuffix')}` });
+    if (report.staleSessions > 0) boundaryItems.push({ key: 'stale', label: t('records.usage.boundaryStale', { count: report.staleSessions }), tone: 'warning', title: `${t('records.usage.noteStale', { count: report.staleSessions })}${t('records.usage.notePartialSuffix')}` });
+    if (report.untimedRequests > 0) boundaryItems.push({ key: 'untimed', label: t('records.usage.boundaryUntimed', { count: report.untimedRequests }), title: t('records.usage.noteUntimed', { count: report.untimedRequests.toLocaleString() }) });
+    if (report.duplicateRequests > 0) boundaryItems.push({ key: 'merged', label: t('records.usage.boundaryMerged', { count: report.duplicateRequests }), title: t('records.usage.noteMerged', { count: report.duplicateRequests.toLocaleString() }) });
+    if (report.mixedCurrency) boundaryItems.push({ key: 'mixed', label: t('records.usage.noteMixed', { currency: report.currency }), tone: 'warning' });
+  }
+  const showBoundary = boundaryItems.length > 0;
+  const visibleBoundary = boundaryExpanded ? boundaryItems : boundaryItems.slice(0, 1);
+  const hiddenBoundaryCount = Math.max(0, boundaryItems.length - visibleBoundary.length);
   function choosePeriod(next: UsageRange) {
     setPeriods([]);
     setRange(next);
@@ -414,30 +427,25 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
             ? <><span className={styles.fullTime}>{updatedAt}</span><time className={styles.shortTime} aria-label={updatedAt ?? undefined}>{clockTime(scanned)}</time></>
             : t('records.usage.notScanned')}
         </span>
-        <Button variant="ghost" size="sm" className={styles.headerAction}
-          data-usage-export="csv"
-          disabled={!report || loading || !!exporting}
-          aria-label={t('records.usage.exportCsv')} title={t('records.usage.exportCsvTitle')}
-          icon={<Icon name="download" size={14} />} onClick={() => void exportUsageReport('csv')}>
-          <span>{t('records.usage.exportCsv')}</span>
-        </Button>
-        <Button variant="ghost" size="sm" className={styles.headerAction}
-          data-usage-export="json"
-          disabled={!report || loading || !!exporting}
-          aria-label={t('records.usage.exportJson')} title={t('records.usage.exportJsonTitle')}
-          icon={<Icon name="file" size={14} />} onClick={() => void exportUsageReport('json')}>
-          <span>{t('records.usage.exportJson')}</span>
-        </Button>
-        {onOpenQuota && <Button variant="ghost" size="sm" className={styles.headerAction}
-          aria-label={t('records.usage.liveQuotas')} title={t('records.usage.liveQuotas')}
-          icon={<Icon name="connections" size={14} />} onClick={onOpenQuota}>
-          <span>{t('records.usage.liveQuotas')}</span>
-        </Button>}
-        <Button variant="ghost" size="sm" className={styles.headerAction}
-          aria-label={t('records.usage.priceSettings')} title={t('records.usage.priceSettings')}
-          icon={<Icon name="settings" size={14} />} onClick={() => openPrice()}>
-          <span>{t('records.usage.priceSettings')}</span>
-        </Button>
+        <RowMenu
+          label={t('records.usage.moreActions')}
+          title={t('records.usage.moreActions')}
+          className={styles.moreTrigger}
+          icon={<><Icon name="download" size={14} /><span>{t('records.usage.moreActions')}</span><Icon name="chevronDown" size={13} /></>}
+        >
+          <button type="button" role="menuitem" data-usage-export="csv" disabled={!report || loading || !!exporting} title={t('records.usage.exportCsvTitle')} onClick={() => void exportUsageReport('csv')}>
+            <Icon name="download" size={14} /><span>{t('records.usage.exportCsv')}</span>
+          </button>
+          <button type="button" role="menuitem" data-usage-export="json" disabled={!report || loading || !!exporting} title={t('records.usage.exportJsonTitle')} onClick={() => void exportUsageReport('json')}>
+            <Icon name="file" size={14} /><span>{t('records.usage.exportJson')}</span>
+          </button>
+          {onOpenQuota && <button type="button" role="menuitem" onClick={onOpenQuota}>
+            <Icon name="connections" size={14} /><span>{t('records.usage.liveQuotas')}</span>
+          </button>}
+          <button type="button" role="menuitem" onClick={() => openPrice()}>
+            <Icon name="settings" size={14} /><span>{t('records.usage.priceSettings')}</span>
+          </button>
+        </RowMenu>
     </>, actions)}
     <div ref={header} className={styles.header} role="group" aria-label={t('records.usage.filterBarAria')}>
       <DateRangeFilter variant="toolbar" value={range} customFrom={customFrom} customTo={customTo} presets={ranges()} onChange={choosePeriod}
@@ -446,9 +454,9 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
         icon={<Icon name="arrowLeft" size={14} />}>{t('records.usage.backPeriod', { range: parentLabel })}</Button>}
       <div className={styles.headerFilters}>
         <SearchField className={styles.usageSearch} label={t('records.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={onSearchChange} placeholder={t('records.page.searchPlaceholder')} />
-        <FilterSelect label={t('records.usage.toolFilter')} value={toolId} options={[{ value: '', label: t('records.page.allTools') }, ...toolOptions(tools)]} onChange={setToolId} />
-        <FilterSelect label={t('records.usage.modelFilter')} value={model} options={modelOptions} onChange={setModel} />
-        <FilterSelect label={t('records.usage.projectFilter')} value={projectId} options={[{ value: '', label: t('records.page.allProjects') }, { value: '__unknown__', label: t('records.page.noProject') }, ...projects.map((item) => ({ value: item.id, label: item.name }))]} onChange={setProjectId} />
+        <FilterSelect variant="quiet" label={t('records.usage.toolFilter')} value={toolId} options={[{ value: '', label: t('records.page.allTools') }, ...toolOptions(tools)]} onChange={setToolId} />
+        <FilterSelect variant="quiet" label={t('records.usage.modelFilter')} value={model} options={modelOptions} onChange={setModel} />
+        <FilterSelect variant="quiet" label={t('records.usage.projectFilter')} value={projectId} options={[{ value: '', label: t('records.page.allProjects') }, { value: '__unknown__', label: t('records.page.noProject') }, ...projects.map((item) => ({ value: item.id, label: item.name }))]} onChange={setProjectId} />
       </div>
       {(toolId || model || projectId || search.trim() || favoriteOnly) && <span className={styles.activeChips} data-usage-active-filters="" aria-label={t('records.page.activeAria')}>
         {search.trim() && <FilterChip size="sm" active className={styles.chip} data-filter-chip="search" title={t('records.page.chipTitle')} onClick={onClearSearch}><span>{t('records.page.chipSearch', { query: search.trim() })}</span><Icon name="close" size={12} /></FilterChip>}
@@ -462,17 +470,14 @@ export function UsageDashboard({ actions, search, onSearchChange, favoriteOnly, 
 
     <QuotaNotice queries={quota.queries} cache={quota.cache} here="usage" onOpen={onOpenQuota && (() => onOpenQuota())} />
 
-    {report && totals && showBoundary && <div className={styles.boundary} role="group" aria-label={t('records.usage.boundaryAria')}>
-      <span className={styles.boundaryLead}><Icon name="info" size={14} />{t('records.usage.boundaryLead')}</span>
-      {totals.unpricedTokens > 0 && <button type="button" className={styles.boundaryChip} data-tone="warning" onClick={() => openPrice()}>{t('records.usage.boundaryUnpriced', { percent: formatPercent(1 - pricedShare) })}</button>}
-      {/* Records without tokens are counted once, in the CLI-units line below that explains them; an empty dashboard has no such line. */}
-      {(totals.unknownTokenRecords ?? 0) > 0 && empty && <span className={styles.boundaryChip}>{t('records.usage.boundaryUnknownTokens', { count: totals.unknownTokenRecords })}</span>}
-      {totals.unknownRequestRecords > 0 && <span className={styles.boundaryChip}>{t('records.usage.boundaryUnknownCalls', { count: totals.unknownRequestRecords })}</span>}
-      {report.partialSessions > 0 && <span className={styles.boundaryChip} data-tone="warning" title={`${t('records.usage.notePartial', { count: report.partialSessions })}${t('records.usage.notePartialSuffix')}`}>{t('records.usage.boundaryPartial', { count: report.partialSessions })}</span>}
-      {report.staleSessions > 0 && <span className={styles.boundaryChip} data-tone="warning" title={`${t('records.usage.noteStale', { count: report.staleSessions })}${t('records.usage.notePartialSuffix')}`}>{t('records.usage.boundaryStale', { count: report.staleSessions })}</span>}
-      {report.untimedRequests > 0 && <span className={styles.boundaryChip} title={t('records.usage.noteUntimed', { count: report.untimedRequests.toLocaleString() })}>{t('records.usage.boundaryUntimed', { count: report.untimedRequests })}</span>}
-      {report.duplicateRequests > 0 && <span className={styles.boundaryChip} title={t('records.usage.noteMerged', { count: report.duplicateRequests.toLocaleString() })}>{t('records.usage.boundaryMerged', { count: report.duplicateRequests })}</span>}
-      {report.mixedCurrency && <span className={styles.boundaryChip} data-tone="warning">{t('records.usage.noteMixed', { currency: report.currency })}</span>}
+    {showBoundary && <div className={styles.boundary} role="group" aria-label={t('records.usage.boundaryAria')} data-expanded={boundaryExpanded || undefined}>
+      <span className={styles.boundaryLead}><Icon name="info" size={13} />{t('records.usage.boundaryLead')}</span>
+      {visibleBoundary.map((item) => item.onClick
+        ? <button key={item.key} type="button" className={styles.boundaryChip} data-tone={item.tone} title={item.title} onClick={item.onClick}>{item.label}</button>
+        : <span key={item.key} className={styles.boundaryChip} data-tone={item.tone} title={item.title}>{item.label}</span>)}
+      {boundaryItems.length > 1 && <button type="button" className={styles.boundaryToggle} aria-expanded={boundaryExpanded} onClick={() => setBoundaryExpanded((open) => !open)}>
+        {boundaryExpanded ? t('records.usage.collapse') : t('records.usage.boundaryMore', { count: hiddenBoundaryCount })}
+      </button>}
     </div>}
     {staleRead && report && <div className={styles.staleRead} role="alert">
       <span className={styles.staleReadLead}><Icon name="alert" size={14} />{t('records.usage.staleRead')}</span>

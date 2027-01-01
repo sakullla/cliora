@@ -181,7 +181,9 @@ export function AcpCustomAgents() {
   const add = <Button variant="primary" size="sm" disabled={!ready} icon={<Icon name="plus" size={14} />} onClick={() => setEditing('new')}>
     {t('settings.acpCustomAgents.add')}
   </Button>;
+  const inSubView = Boolean(editing || review);
   return <section ref={root} className={styles.panel} id="acp-custom-agents-settings" aria-labelledby="acp-custom-agents-title">
+    <div className={styles.panel} hidden={inSubView}>
     <header className={styles.head}>
       <div>
         <h2 id="acp-custom-agents-title">{t('settings.acpCustomAgents.title')}</h2>
@@ -270,6 +272,7 @@ export function AcpCustomAgents() {
     {registryOpened && <div {...tabPanelProps('custom-agents', 'registry')} hidden={tab !== 'registry'}>
       <AgentRegistry agents={agents} disabled={!ready} onEntries={setEntries} onInstall={install} />
     </div>}
+    </div>
     {editing && <CustomAgentEditor agent={editing === 'new' ? null : editing} onSaved={saved} onCancel={() => setEditing(null)} />}
     {review && <CustomAgentReview target={review} onClose={() => setReview(null)} />}
   </section>;

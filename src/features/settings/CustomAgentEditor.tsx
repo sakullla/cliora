@@ -1,6 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
 import { confirmAction } from '../../lib/confirm';
@@ -10,6 +9,7 @@ import { modLabel } from '../../lib/shortcut';
 import { useImeGuard } from '../../lib/useImeGuard';
 import type { AcpCustomAgent, AcpCustomAgentEnvVar } from '../../types/acp';
 import { commandPreview, CustomAgentReview, type AgentReview } from './CustomAgentReview';
+import { SettingsSubView } from './SettingsLayout';
 import fields from './RemoteHosts.module.css';
 import styles from './AcpCustomAgents.module.css';
 
@@ -174,18 +174,8 @@ export function CustomAgentEditor({ agent, onCancel, onSaved }: {
   }
 
   return <>
-    <GuideDialog open title={t(agent ? 'settings.acpCustomAgents.edit' : 'settings.acpCustomAgents.add')}
-      closeDisabled={busy || !!review} onClose={() => void cancel()}
-      footer={<>
-        {error ? <p role="alert" className={styles.failure}>{error}</p>
-          : <span className={styles.confirmNote}>{t('common.document.saveHint', { mod: modLabel })}</span>}
-        {!error && <span className="dialog-footer-gap" />}
-        <Button disabled={busy} onClick={() => void cancel()}>{t('settings.acpCustomAgents.cancel')}</Button>
-        <Button variant="primary" type="submit" form={id} loading={busy} disabled={!!review} data-dialog-save="">
-          {t(draft.enabled && !(agent?.confirmed && sameLaunch(initial, draft)) ? 'settings.acpCustomAgents.review' : 'settings.acpCustomAgents.save')}
-        </Button>
-      </>}
-    >
+    <SettingsSubView title={t(agent ? 'settings.acpCustomAgents.edit' : 'settings.acpCustomAgents.add')}
+      backDisabled={busy || !!review} hidden={!!review} onBack={() => void cancel()}>
       <form id={id} ref={form} data-agent-editor="" noValidate onSubmit={event => void submit(event)} autoComplete="off"
         onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onBlur={ime.reset}
         onKeyDown={event => {
@@ -294,8 +284,17 @@ export function CustomAgentEditor({ agent, onCancel, onSaved }: {
             </div>
           </details>
         </fieldset>
+        <div className={styles.stickyFooter}>
+          {error ? <p role="alert" className={styles.failure}>{error}</p>
+            : <span className={styles.confirmNote}>{t('common.document.saveHint', { mod: modLabel })}</span>}
+          {!error && <span className="dialog-footer-gap" />}
+          <Button disabled={busy} onClick={() => void cancel()}>{t('settings.acpCustomAgents.cancel')}</Button>
+          <Button variant="primary" type="submit" loading={busy} disabled={!!review} data-dialog-save="">
+            {t(draft.enabled && !(agent?.confirmed && sameLaunch(initial, draft)) ? 'settings.acpCustomAgents.review' : 'settings.acpCustomAgents.save')}
+          </Button>
+        </div>
       </form>
-    </GuideDialog>
+    </SettingsSubView>
     {review && <CustomAgentReview target={review} onClose={() => setReview(null)} />}
   </>;
 }

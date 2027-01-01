@@ -5,6 +5,7 @@
 }
 
 .panel { grid-template-columns: minmax(0, 1fr); }
+.panel[hidden] { display: none; }
 .head h2 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-semibold); }
 .head p { margin: var(--space-1) 0 0; color: var(--text-2); font-size: var(--fs-control); }
 .head { gap: var(--space-2); }
@@ -139,6 +140,19 @@
 .confirmBody { overflow-wrap: anywhere; }
 .confirmBody > :global(.dialog-footer) { margin-top: 0; }
 .confirmBody > strong { font-size: var(--fs-title); }
+.stickyFooter {
+  position: sticky;
+  bottom: calc(var(--settings-scroll-pad-bottom, 0px) * -1);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
 .confirmCode { white-space: pre-wrap; }
 .failure, .invalid {
   color: var(--danger);

@@ -20,9 +20,6 @@
     margin-bottom: var(--space-4);
   }
 }
-@container page (max-width: 570px) {
-  .home .home-head kbd { display: none; }
-}
 /* The words of the last quiet button align cleanly with the right edge of the rows below. */
 .home .section-heading > button:last-child { margin-right: calc(var(--space-2) * -1); color: var(--text-2); }
 .home .section-heading > button:last-child:hover:not(:disabled) { color: var(--accent-ink); background: var(--selected); }
@@ -40,7 +37,7 @@
 .subtle-panel p { margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-body); line-height: 1.55; }
 
 /* The first-run guide, and the one line that follows it. */
-.onboarding-card { display: grid; gap: var(--space-3); padding: var(--space-4) var(--card-pad) var(--space-4); border-radius: var(--radius-lg); background: var(--surface-2); }
+.onboarding-card { display: grid; gap: var(--space-3); padding: var(--space-4) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface-2); }
 .onboarding-card > p { margin: calc(var(--space-2) * -1) 0 0; color: var(--text-2); font-size: var(--fs-control); line-height: 1.55; }
 .onboarding-head { display: flex; align-items: center; gap: var(--space-2); }
 .onboarding-head h2 { margin: 0 auto 0 0; font-size: var(--fs-heading); font-weight: var(--fw-semibold); color: var(--text); }

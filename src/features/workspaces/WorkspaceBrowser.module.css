@@ -12,23 +12,6 @@
 .empty { padding: var(--space-4) 0; text-align: center; }
 div.empty { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
 
-/* A single row for creating or linking a project. */
-.introBar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1_5) var(--space-2_5);
-  min-width: 0;
-  min-height: var(--row-h);
-  margin-top: var(--space-2);
-  padding-block: var(--space-1_5);
-}
-.introIcon { display: grid; flex: none; place-items: center; width: var(--control-icon-lg); color: var(--text-3); }
-.headerActions { display: flex; flex: none; align-items: center; gap: var(--space-1_5); }
-.introCopy { display: flex; flex-wrap: wrap; align-items: baseline; flex: 1 1 220px; gap: var(--space-0_5) var(--space-2); min-width: 0; }
-.introCopy strong { font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--text); }
-.introCopy span { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; }
-
 .error, .warning, .notice {
   display: flex;
   align-items: center;

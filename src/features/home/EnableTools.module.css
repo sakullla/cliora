@@ -1,10 +1,14 @@
 .setup { display: grid; gap: var(--space-3); width: 100%; min-width: 0; text-align: left; }
 .muted { margin: 0; color: var(--text-2); font-size: var(--fs-control); line-height: 1.55; }
-.list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.item { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding-right: var(--space-2_5); border-radius: var(--radius); background: var(--surface); }
-.item > label { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--row-h); padding-left: var(--space-2_5); cursor: pointer; }
+.list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: var(--space-0_5) var(--space-2); margin: 0 calc(var(--space-2) * -1); padding: 0; list-style: none; }
+.item { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding-right: var(--space-2); border-radius: var(--radius); background: transparent; transition: background-color var(--fast) var(--ease); }
+.item:hover { background: var(--row-hover); }
+.item > label { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--row-h); padding-left: var(--space-2); cursor: pointer; }
 .item input, .item > button { flex: none; }
-.item strong { overflow: hidden; font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
-.version { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
-.foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.more { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-left: auto; }
+.item strong { overflow: hidden; font-size: var(--fs-control); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.version { flex: none; margin-left: auto; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.enabledNote { flex: none; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+.foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-1); }
+.more { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); margin-left: auto; }
+.link { color: var(--text-3); font-weight: var(--fw-regular); }
+.link:hover:not(:disabled) { color: var(--text); }

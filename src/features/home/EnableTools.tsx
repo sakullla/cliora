@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { StatusBanner } from '../../components/StatusBanner';
 import { ToolIcon } from '../../components/ToolIcon';
-import { Badge, Button } from '../../components/ui';
+import { Button } from '../../components/ui';
 import { errorMessage } from '../../lib/feedback';
 import type { InstalledToolScanItem } from '../../types/native';
 import { useInstalledTools } from '../tools/useInstalledTools';
@@ -83,8 +83,8 @@ export function EnableTools({ setup: { managed, busy, onEnable, onInstall }, pri
             <strong>{item.name}</strong>
             <span className={styles.version}>{!item.installed ? t('home.onboardingScan.notInstalled') : item.version ? `v${item.version.replace(/^v/i, '')}` : t('settings.managedScan.installed')}</span>
           </label>
-          {here ? <Badge>{t('home.onboardingScan.alreadyEnabled')}</Badge>
-            : !item.installed && <Button size="sm" loading={working === item.toolId} disabled={waits} aria-label={t('home.onboardingScan.installNamed', { name: item.name })} onClick={() => void act(item.toolId, () => onInstall(item.toolId))}>{t('home.onboardingScan.install')}</Button>}
+          {here ? <span className={styles.enabledNote}>{t('home.onboardingScan.alreadyEnabled')}</span>
+            : !item.installed && <Button size="sm" variant="ghost" loading={working === item.toolId} disabled={waits} aria-label={t('home.onboardingScan.installNamed', { name: item.name })} onClick={() => void act(item.toolId, () => onInstall(item.toolId))}>{t('home.onboardingScan.install')}</Button>}
         </li>;
       })}
     </ul>}
@@ -94,11 +94,11 @@ export function EnableTools({ setup: { managed, busy, onEnable, onInstall }, pri
       </Button>}
       {children}
       <span className={styles.more}>
-        {!none && items.length > installed.length && <Button size="sm" variant="ghost" disabled={!!working} onClick={() => setShowAll(value => !value)}>
+        {!none && items.length > installed.length && <Button size="sm" variant="ghost" className={styles.link} disabled={!!working} onClick={() => setShowAll(value => !value)}>
           {showAll ? t('home.onboardingScan.showDetected') : t('home.onboardingScan.showAll', { count: items.length })}
         </Button>}
-        <Button size="sm" variant="ghost" loading={scanning} disabled={waits} icon={<Icon name="refresh" size={13} />} onClick={() => { setError(''); void rescan(); }}>{t('home.onboardingScan.rescan')}</Button>
-        <Button size="sm" variant="ghost" onClick={onChooseInSettings}>{t('home.onboarding.goTools')}</Button>
+        <Button size="sm" variant="ghost" className={styles.link} loading={scanning} disabled={waits} icon={<Icon name="refresh" size={13} />} onClick={() => { setError(''); void rescan(); }}>{t('home.onboardingScan.rescan')}</Button>
+        <Button size="sm" variant="ghost" className={styles.link} onClick={onChooseInSettings}>{t('home.onboarding.goTools')}</Button>
       </span>
     </div>
   </div>;

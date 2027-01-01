@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFile } from '@tauri-apps/plugin-dialog';
-import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { confirmAction } from '../../lib/confirm';
 import { errorMessage, formatFailure, withNextStep } from '../../lib/feedback';
@@ -14,6 +13,7 @@ import { RemoteWriteRecovery } from '../remote/RemoteWriteRecovery';
 import { keepHosts } from '../../lib/hostList';
 import { RemoteHostList, type HostTest as TestState } from './RemoteHostList';
 import { RemoteHostEditor } from './RemoteHostEditor';
+import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteHosts.module.css';
 
 export type PasswordStatus = boolean | 'failed';
@@ -479,7 +479,9 @@ export function RemoteHosts() {
   const add = <Button variant="primary" size="sm" icon={<Icon name="plus" size={14} />} disabled={!!removing} onClick={() => setEditing('new')}>
     {t('settings.remoteSsh.addHost')}
   </Button>;
+  const inSubView = Boolean(editing || sshImportOpen);
   return <section className={styles.panel} id="remote-ssh-settings" aria-labelledby="remote-hosts-title">
+    <div className={styles.panel} hidden={inSubView}>
     <header className={styles.head}>
       <div className={styles.headLine}>
         <h2 id="remote-hosts-title">{t('settings.remoteSsh.hostsTitle')}</h2>
@@ -496,22 +498,7 @@ export function RemoteHosts() {
     {!loaded && !loadError && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
     {loaded && !loadError && !targets.length && <StatePanel layout="inline" state="empty"
       icon="server" title={t('settings.remoteSsh.emptyTitle')} detail={t('settings.remoteSsh.emptyDetail')} action={<div className={styles.emptyActions}>{add}{importSshBtn}</div>} />}
-    {editing && <RemoteHostEditor target={editing === 'new' ? null : editing}
-      passwordSaved={editing !== 'new' && editing.authMethod === 'password' ? passwords.get(editing.id) : false}
-      onRetry={() => { if (editing !== 'new') void retryPassword(editing); }}
-      onCancel={refresh => {
-        setEditing(null);
-        if (!refresh) return;
-        // A password-store failure may follow a successful host write.
-        if (editing !== 'new') {
-          passwordReads.current.delete(editing.id);
-          setPasswords(old => { const next = new Map(old); next.delete(editing.id); return next; });
-        }
-        void reload();
-        notifyTargetsChanged();
-      }}
-      onSaved={(target, passwordSaved) => { onSaved(target, passwordSaved); setNotice(t('settings.remoteSsh.saved')); }} />}
-    {targets.length > 0 && <RemoteHostList targets={targets} tests={tests} passwords={passwords} focusHost={lastEdited} removing={removing} onVisible={onVisible}
+    {!inSubView && targets.length > 0 && <RemoteHostList targets={targets} tests={tests} passwords={passwords} focusHost={lastEdited} removing={removing} onVisible={onVisible}
       onTest={(target) => void test(target)} onCancelTest={cancelTest} onRecovery={(target) => setRecoveryState({ target, token: Date.now() })}
       onEdit={edit} onRemove={remove} onAgentImported={() => void reloadAgents()} />}
     <section className={styles.agentSection} aria-labelledby="remote-agents-title">
@@ -577,20 +564,36 @@ export function RemoteHosts() {
         </ul>
       )}
     </section>
+    </div>
+    {editing && <RemoteHostEditor target={editing === 'new' ? null : editing}
+      passwordSaved={editing !== 'new' && editing.authMethod === 'password' ? passwords.get(editing.id) : false}
+      onRetry={() => { if (editing !== 'new') void retryPassword(editing); }}
+      onCancel={refresh => {
+        if (editing !== 'new') setLastEdited({ ...editing });
+        setEditing(null);
+        if (!refresh) return;
+        // A password-store failure may follow a successful host write.
+        if (editing !== 'new') {
+          passwordReads.current.delete(editing.id);
+          setPasswords(old => { const next = new Map(old); next.delete(editing.id); return next; });
+        }
+        void reload();
+        notifyTargetsChanged();
+      }}
+      onSaved={(target, passwordSaved) => { onSaved(target, passwordSaved); setNotice(t('settings.remoteSsh.saved')); }} />}
     <RemoteWriteRecovery
       target={recoveryState?.target ?? null}
       openRequest={recoveryState ? { token: recoveryState.token } : null}
       listenGlobalEvents={false}
       onCloseRequest={() => setRecoveryState(null)}
     />
-    <GuideDialog
-      wide
-      open={sshImportOpen}
+    {sshImportOpen && <SettingsSubView
       title={t('settings.sshImport.dialogTitle')}
       hint={t('settings.sshImport.dialogHint')}
-      onClose={closeSshImport}
+      backDisabled={sshImporting}
+      onBack={closeSshImport}
     >
-      <div className={styles.sshDialog}>
+      <div className={styles.sshDialog} data-ssh-import-view="">
         <div className={styles.sshToolbar}>
           <span className={styles.sshPath}>
             {sshPreview?.sourcePath
@@ -717,7 +720,7 @@ export function RemoteHosts() {
           </>
         )}
 
-        <div className="dialog-footer">
+        <div className={styles.footer}>
           <Button disabled={sshImporting} onClick={closeSshImport}>{t('common.dialog.cancel')}</Button>
           <span className="dialog-footer-gap" />
           <Button
@@ -730,6 +733,6 @@ export function RemoteHosts() {
           </Button>
         </div>
       </div>
-    </GuideDialog>
+    </SettingsSubView>}
   </section>;
 }

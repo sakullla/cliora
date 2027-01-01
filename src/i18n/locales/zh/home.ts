@@ -28,7 +28,6 @@ export default {
     evening: '晚上好',
     night: '夜深了',
     newSession: '新建会话',
-    newSessionTitle: '在工作台中新建会话',
     palette: '快速前往',
   },
   composer: {
@@ -265,8 +264,6 @@ export default {
     settingsUnreadMode: '无法读取启动设置，已按普通模式启动。',
     settingsUnreadYolo: '无法读取启动设置：已按你选择的 YOLO 模式启动，工作树按已保存的偏好处理。',
     settingsUnreadModeYolo: '无法读取启动设置，已按你选择的 YOLO 模式启动。',
-    yoloDefault: 'YOLO',
-    yoloDefaultHint: '项目默认以 YOLO 模式启动；不支持 YOLO 的 CLI 会单独标出并按普通模式启动。',
     normalFallback: '普通',
     attention: '需处理 {{count}}',
     attentionHint: '目录失效、未选工具或有待应用的配置',

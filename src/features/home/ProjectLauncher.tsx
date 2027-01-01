@@ -1,5 +1,5 @@
 import type { BusinessWorkspace, WorkspaceManifestPreview } from '../../types/workspaces';
-import { storedWorkspace, WorkspaceBrowser } from '../workspaces/WorkspaceBrowser';
+import { storedWorkspace, WorkspaceBrowser, type WorkspaceBrowserActions } from '../workspaces/WorkspaceBrowser';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -235,6 +235,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
   const bothSources = remoteTargetId === 'local' && (workspaces.length > 0 || expected);
   const source: RepoSource = bothSources ? sourceChoice : 'directories';
   const root = useRef<HTMLElement>(null);
+  const workspaceActions = useRef<WorkspaceBrowserActions | null>(null);
   function chooseSource(next: RepoSource) {
     setSourceChoice(next);
     try { localStorage.setItem(sourceKey, next); } catch { /* The choice still holds for this visit. */ }
@@ -780,10 +781,9 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
     const on = pinned.includes(id);
     return <IconButton size="sm" className={rowStyles.favorite} aria-pressed={on} aria-label={t(on ? 'home.launcher.unpin' : 'home.launcher.pin', { name })} title={t(on ? 'home.repos.unpin' : 'home.repos.pin')} icon={<Icon name="pin" size={15} />} onClick={() => togglePin(id)} />;
   };
-  // The project default launch mode is stated once beside the heading; a row only carries a mode badge when it
-  // launches differently (its CLI has no confirmed YOLO flag), so YOLO is not repeated on every row.
+  // A row only carries a mode badge when it launches differently from the default YOLO setting (its CLI has no
+  // confirmed YOLO flag), instead of floating YOLO text beside the section heading.
   const defaultYolo = launchSettings?.projectMode === 'yolo';
-  const yoloBadge = defaultYolo && <span className={rowStyles.mode} data-launch-default="yolo" title={t('home.launcher.yoloDefaultHint')}>{t('home.launcher.yoloDefault')}</span>;
   const fallbackBadge = (toolId: string, mode: 'normal' | 'yolo') => defaultYolo && toolId && mode !== 'yolo'
     ? <Badge className={styles.modeBadge} data-launch-mode="normal" title={t('home.tools.launchYoloFallback')}>{t('home.launcher.normalFallback')}</Badge> : null;
   const businessCount = (workspaces.find((item) => item.id === storedWorkspace()) ?? workspaces[0])?.repositories.length ?? 0;
@@ -810,7 +810,6 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
     <div className={rowStyles.head}>
       <RepoSources source="directories" counts={{ business: businessCount, directories: totalProjects }} onChange={bothSources ? chooseSource : undefined} />
       {remoteScope && scopeTarget && <span className={styles.host} title={remoteAddress(scopeTarget)}><Icon name="globe" size={13} />{scopeTarget.name}</span>}
-      {yoloBadge}
       <div className={rowStyles.headActions}>
         {listTools && <span className={styles.listTools} role="group" aria-label={t('home.launcher.listToolsAria')}>
           <SearchField size="sm" className={rowStyles.search} pageSearch={source === 'directories'} label={t('home.launcher.searchLabel')} value={projectQuery} placeholder={t('home.launcher.searchPlaceholder')} onChange={setProjectQuery} />
@@ -819,6 +818,11 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
         </span>}
         {totalProjects > 0 && <SessionEnvPicker variant="quiet" className={rowStyles.env} value={launchEnv} onChange={(next) => { setLaunchEnv(next); setSkippedEnvKeys([]); }} skippedProtectedKeys={skippedEnvKeys} disabled={!!busy} />}
         {totalProjects > 0 && <Button size="sm" variant="ghost" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.add' : 'workspaces.directoryAdd')}</Button>}
+        {!remoteScope && !bothSources && <RowMenu label={t('workspaces.projectActions')}>
+          {totalProjects === 0 && <button type="button" role="menuitem" disabled={!!busy} onClick={() => void chooseDirectory()}><Icon name="plus" size={14} /><span>{t('workspaces.directoryAdd')}</span></button>}
+          <button type="button" role="menuitem" disabled={!!busy} onClick={() => workspaceActions.current?.openCreate()}><Icon name="package" size={14} /><span>{t('workspaces.create')}</span></button>
+          <button type="button" role="menuitem" disabled={!!busy} onClick={() => workspaceActions.current?.openManifest()}><Icon name="link" size={14} /><span>{t('workspaces.openManifest')}</span></button>
+        </RowMenu>}
       </div>
     </div>
     <div className={styles.directorySurface} data-directory-surface>
@@ -995,7 +999,7 @@ export function ProjectLauncher({ tools, launchPreferences, repair, spotlight, p
     : <div className={styles.emptyProjects}><span className={styles.emptyIcon} aria-hidden="true"><Icon name="folder" size={18} /></span><span className={styles.emptyCopy}><strong>{t(remoteScope ? 'home.launcher.emptyTitle' : 'workspaces.directoryEmpty')}</strong><span>{t(remoteScope ? 'home.launcher.emptyDetail' : 'workspaces.directoryEmptyDetail')}</span></span><Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!busy} onClick={() => void chooseDirectory()}>{t(remoteScope ? 'home.launcher.addProject' : 'workspaces.directoryAdd')}</Button></div>}
     </div>
     </div>
-    {remoteTargetId === 'local' && <WorkspaceBrowser hidden={workspaces.length > 0 && source !== 'business'} heading={(count) => <RepoSources source="business" counts={{ business: count, directories: scopedProjects.length }} onChange={chooseSource} />} launchPreferences={launchPreferences} onChooseTarget={onChooseTarget} taskPlace={taskPlace} onAddDirectory={() => { chooseSource('directories'); void chooseDirectory(); }} onWorkspaces={adoptWorkspaces} tools={tools} projects={projects} enablePageSearch={source === 'business'} spotlightProject={located && spotlight?.token === located.token && inBrowser(located.id) ? located : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
+    {remoteTargetId === 'local' && <WorkspaceBrowser hidden={workspaces.length > 0 && source !== 'business'} heading={(count) => <RepoSources source="business" counts={{ business: count, directories: scopedProjects.length }} onChange={chooseSource} />} launchPreferences={launchPreferences} onChooseTarget={onChooseTarget} taskPlace={taskPlace} onAddDirectory={() => { chooseSource('directories'); void chooseDirectory(); }} onWorkspaces={adoptWorkspaces} onWorkspaceAdded={() => chooseSource('business')} actionsRef={workspaceActions} tools={tools} projects={projects} enablePageSearch={source === 'business'} spotlightProject={located && spotlight?.token === located.token && inBrowser(located.id) ? located : null} onSession={onWorkbenchSession} onOpenLauncherPrefill={onOpenLauncherPrefill} incomingManifest={incomingManifest} onManifestConsumed={onManifestConsumed} />}
     {remotePicker.element}
   </section>;
 }

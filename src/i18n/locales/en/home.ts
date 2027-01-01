@@ -28,7 +28,6 @@ export default {
     evening: 'Good evening',
     night: 'Working late',
     newSession: 'New session',
-    newSessionTitle: 'Start a new session in the workbench',
     palette: 'Go to',
   },
   composer: {
@@ -265,8 +264,6 @@ export default {
     settingsUnreadMode: 'Launch settings could not be read; started in normal mode.',
     settingsUnreadYolo: 'Launch settings could not be read: started in YOLO mode as you chose, with the saved worktree preference.',
     settingsUnreadModeYolo: 'Launch settings could not be read; started in YOLO mode as you chose.',
-    yoloDefault: 'YOLO',
-    yoloDefaultHint: 'Projects launch in YOLO mode by default; a CLI without YOLO support is marked and launches in normal mode.',
     normalFallback: 'Normal',
     attention: 'Needs attention {{count}}',
     attentionHint: 'Missing directory, no tool chosen, or a profile waiting to be applied',

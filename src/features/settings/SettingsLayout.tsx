@@ -27,35 +27,68 @@ const SubViewEscapeContext = createContext<((handler: () => boolean) => () => vo
  * A second-level view inside one settings category: back button + title, rendered
  * in place of the category's main view instead of stacking another dialog.
  */
-export function SettingsSubView({ title, hint, onBack, backDisabled = false, children }: {
+export function SettingsSubView({ title, hint, onBack, onEscape, backDisabled = false, hidden = false, fallbackFocus, children }: {
   title: string;
   hint?: string;
   onBack: () => void;
+  onEscape?: () => void;
   backDisabled?: boolean;
+  hidden?: boolean;
+  fallbackFocus?: () => HTMLElement | null;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
   const titleId = useId();
   const register = useContext(SubViewEscapeContext);
   const view = useRef<HTMLDivElement>(null);
+  // Capture the opener during initial render, before any child useLayoutEffect focuses a form field.
+  const openerRef = useRef<HTMLElement | null>(typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
   const disabledRef = useRef(backDisabled);
   disabledRef.current = backDisabled;
+  const fallbackRef = useRef(fallbackFocus);
+  fallbackRef.current = fallbackFocus;
   useLayoutEffect(() => {
+    if (hidden) return;
     // A subview replaces its parent page. Do not inherit a scroll offset from a
     // button far down that page or let autofocus hide the back button.
     const stage = view.current?.closest(`.${styles.body}`);
     if (stage && view.current?.getClientRects().length) stage.scrollTop = 0;
+  }, [hidden]);
+  useEffect(() => {
+    if (hidden) return;
+    const node = view.current;
+    if (!node) return;
+    // If no child field took focus (e.g. a review or preview sub-view), park focus inside the
+    // sub-view so keyboard navigation and Escape stay within the active layer.
+    if (!node.contains(document.activeElement)) node.focus({ preventScroll: true });
+  }, [hidden]);
+  useEffect(() => () => {
+    const target = openerRef.current;
+    openerRef.current = null;
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      // Preserve explicit focus moves (such as focusing a newly saved row).
+      if (active && active !== document.body && active.tagName !== 'DIALOG' && !active.classList.contains(styles.subView)) return;
+      if (target?.isConnected && target.getClientRects().length) {
+        target.focus({ preventScroll: true });
+        if (document.activeElement === target) return;
+      }
+      const fallback = fallbackRef.current?.();
+      if (fallback?.isConnected && fallback.getClientRects().length) fallback.focus({ preventScroll: true });
+    });
   }, []);
   useEffect(() => register?.(() => {
     if (!view.current?.getClientRects().length) return false;
     // While a save is in flight Escape neither leaves the view nor closes settings.
     if (disabledRef.current) return true;
-    onBackRef.current();
+    (onEscapeRef.current ?? onBackRef.current)();
     return true;
   }), [register]);
-  return <div ref={view} className={styles.subView} role="region" aria-labelledby={titleId}>
+  return <div ref={view} tabIndex={-1} hidden={hidden || undefined} className={styles.subView} role="region" aria-labelledby={titleId}>
     <header className={styles.subHead}>
       <IconButton
         className={styles.backBtn}
@@ -460,7 +493,8 @@ export function SettingsModal<T extends string>({
     }
     if (withMod(event) && event.key.toLowerCase() === 's') {
       if (isSearching) { event.preventDefault(); return; }
-      const saveButton = dialogRef.current?.querySelector<HTMLButtonElement>('[data-dialog-save]:not(:disabled)');
+      const saveButton = [...(dialogRef.current?.querySelectorAll<HTMLButtonElement>('[data-dialog-save]:not(:disabled)') ?? [])]
+        .find((button) => button.getClientRects().length > 0);
       if (saveButton) {
         event.preventDefault();
         if (!event.repeat) saveButton.click();

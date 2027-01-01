@@ -1346,13 +1346,12 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const detailHead = (tools: ReaderTools | null) => selected && <div className={styles.detailHead}>
     <div className={styles.detailTitle}>
       <h2 title={detailTitle}>{detailTitle}</h2>
-      <div className={styles.detailMeta} data-count={!!tools || undefined}>
+      <div className={styles.detailMeta}>
         <InlineMeta items={[
           { key: 'tool', content: toolName(selected.session.toolId), keep: true },
-          { key: 'model', content: <span className={styles.metaName}>{selected.session.model ?? t('records.page.modelUnknown')}</span>, title: selected.session.model ?? undefined },
-          !openedChild && { key: 'place', content: cwdButton(false) || (folderName(selected.session) ?? t('records.page.cwdUnknown')), title: sessionCwd ? displayPath(sessionCwd) : undefined },
-          !openedChild && { key: 'updated', content: <time>{compactDay(selected.session.updatedAt)}</time>, title: t('records.page.updated', { time: day(selected.session.updatedAt) }), keep: true },
-          tools && { key: 'count', content: tools.count, keep: true },
+          !!selected.session.model && { key: 'model', content: <span className={styles.metaName}>{selected.session.model}</span>, title: selected.session.model },
+          !openedChild && (sessionCwd || folderName(selected.session)) && { key: 'place', content: cwdButton(false) || folderName(selected.session), title: sessionCwd ? displayPath(sessionCwd) : undefined },
+          !openedChild && !!selected.session.updatedAt && !(sessionCwd || folderName(selected.session)) && { key: 'updated', content: <time>{compactDay(selected.session.updatedAt)}</time>, title: t('records.page.updated', { time: day(selected.session.updatedAt) }) },
         ]} />
         {!openedChild && missingTag}
         {!openedChild && partialTag}

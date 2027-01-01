@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../components/ui';
 import { formatFailure } from '../../lib/feedback';
 import type { AcpCustomAgent } from '../../types/acp';
+import { SettingsSubView } from './SettingsLayout';
 import styles from './AcpCustomAgents.module.css';
 
 export type AgentReview = Pick<AcpCustomAgent, 'name' | 'command' | 'args' | 'packageSpec' | 'version' | 'sourceUrl' | 'cwd'> & {
@@ -49,7 +49,7 @@ export function CustomAgentReview({ target, onClose }: { target: AgentReview; on
     }
   }
 
-  return <GuideDialog open title={t('settings.acpCustomAgents.confirmTitle')} closeDisabled={busy} onClose={onClose}>
+  return <SettingsSubView title={t('settings.acpCustomAgents.confirmTitle')} backDisabled={busy} onBack={onClose}>
     <div className={styles.confirmBody} data-acp-custom-agent-confirm="">
       <strong>{target.name}</strong>
       <p className={styles.confirmWarning}>
@@ -88,8 +88,9 @@ export function CustomAgentReview({ target, onClose }: { target: AgentReview; on
         </div>}
       </div>
       {target.download && <p className={styles.confirmNote}>{t('settings.acpCustomAgents.confirmBinaryNote')}</p>}
-      <div className="dialog-footer">
+      <div className={styles.stickyFooter}>
         {error && <p className={styles.failure} role="alert">{error}</p>}
+        <span className="dialog-footer-gap" />
         <Button onClick={onClose} disabled={busy}>{t('settings.acpCustomAgents.cancel')}</Button>
         <Button variant="primary" loading={busy} data-confirm-accept="" onClick={() => void accept()}>
           {busy && target.download ? t('settings.acpCustomAgents.confirmInstalling') : t(isTest
@@ -97,5 +98,5 @@ export function CustomAgentReview({ target, onClose }: { target: AgentReview; on
         </Button>
       </div>
     </div>
-  </GuideDialog>;
+  </SettingsSubView>;
 }

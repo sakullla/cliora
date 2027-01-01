@@ -206,7 +206,11 @@ test('records keep search, show native resume command and only launch on request
   await expect(priceDialog.getByLabel('价格模型')).toHaveValue('glm-5.3');
   await expect(priceDialog.getByRole('button', { name: '保存价格' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: '设置估算价格', exact: true }).click();
+  const moreMenu = page.getByRole('button', { name: '导出与更多', exact: true });
+  await expect(moreMenu).toBeVisible();
+  await expect(page.getByRole('button', { name: '导出 CSV', exact: true })).toHaveCount(0);
+  await moreMenu.click();
+  await page.getByRole('menuitem', { name: '设置估算价格', exact: true }).click();
   await expect(priceDialog.getByLabel('价格工具')).toBeVisible();
   await expect(priceDialog.getByLabel('价格模型')).toHaveValue('');
 });
@@ -686,6 +690,37 @@ test('records detail header stays compact and usage KPI cards with primary chart
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test('usage data boundary collapses multiple caveats into one quiet expandable line', async ({ page }) => {
+  const report = { ...todayReport(), partialSessions: 2, untimedRequests: 3 };
+  await page.addInitScript((data) => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: { invoke: async (command: string) => {
+        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light' }, tools: [{ id: 'codex', name: 'Codex' }] };
+        if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', yoloAvailable: true, history: { state: 'available', reason: '' } }], managedIds: ['codex'], preservedUnknown: [] };
+        if (command === 'get_usage_report') return data;
+        if (command === 'get_history_scan_progress') return { running: false };
+        if (command === 'get_tray_status') return { available: false, error: null };
+        if (command.startsWith('plugin:event|')) return 1;
+        return [];
+      } },
+    });
+  }, report);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
+  await page.getByRole('tab', { name: '用量', exact: true }).click();
+  const boundary = page.getByRole('group', { name: '数据边界' });
+  await expect(boundary).toContainText('22% 的 token 没有价格');
+  const toggle = boundary.getByRole('button', { name: '+2 项说明' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(boundary).not.toContainText('2 个会话记录不完整');
+  await toggle.click();
+  await expect(boundary).toContainText('2 个会话记录不完整');
+  await expect(boundary).toContainText('3 条记录没有时间');
+  await boundary.getByRole('button', { name: '收起' }).click();
+  await expect(boundary).not.toContainText('2 个会话记录不完整');
+});
+
 
 test('usage legend, chart keyboard and peak keep a route back to the exact dates and filters', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
@@ -812,8 +847,11 @@ test('prices follow tool and model, isolate drafts, validate locally and seriali
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   await page.getByRole('tab', { name: '用量' }).click();
   await expect(page.locator('[data-trend-metric]')).toBeVisible();
-  const edit = page.getByRole('button', { name: '设置估算价格', exact: true });
-  await edit.click();
+  const openPrices = async () => {
+    await page.getByRole('button', { name: '导出与更多', exact: true }).click();
+    await page.getByRole('menuitem', { name: '设置估算价格', exact: true }).click();
+  };
+  await openPrices();
   const dialog = page.getByRole('dialog', { name: '设置估算价格' });
   const tool = dialog.getByLabel('价格工具');
   const model = dialog.getByLabel('价格模型');
@@ -857,7 +895,7 @@ test('prices follow tool and model, isolate drafts, validate locally and seriali
   expect(values[1]).toMatchObject({ toolId: 'alpha', model: 'shared', inputPerMillion: 3.25, cacheWritePerMillion: 0 });
   await page.evaluate(() => (window as any).__releaseSave());
   await expect(dialog).toBeHidden();
-  await edit.click();
+  await openPrices();
   await tool.click();
   await page.getByRole('option', { name: 'ALPHA' }).click();
   await model.fill('shared');

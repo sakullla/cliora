@@ -261,6 +261,12 @@
   gap: var(--region-gap);
   min-width: 0;
 }
+.subView[hidden] {
+  display: none;
+}
+.subView:focus {
+  outline: none;
+}
 .subHead {
   display: flex;
   align-items: flex-start;

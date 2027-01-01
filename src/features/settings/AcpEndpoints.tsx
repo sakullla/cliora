@@ -157,6 +157,7 @@ export function AcpEndpoints() {
     onClick={() => setEditing(emptyDraft)}>{t('settings.acpEndpoints.add')}</Button>;
 
   return <section ref={section} tabIndex={-1} className={styles.panel} id="acp-endpoint-settings" aria-labelledby="acp-endpoints-title">
+    <div className={styles.panel} hidden={!!editing}>
     <header className={styles.head}>
       <div className={styles.headLine}>
         <h2 id="acp-endpoints-title">{t('settings.acpEndpoints.title')}</h2>
@@ -215,6 +216,7 @@ export function AcpEndpoints() {
         </li>;
       })}
     </ul>}
+    </div>
     {editing && <EndpointEditor draft={editing} onCancel={() => setEditing(null)} onSaved={saved} />}
   </section>;
 }
