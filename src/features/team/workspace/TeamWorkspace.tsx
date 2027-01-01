@@ -89,9 +89,9 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     const mem = memoryOf(teamId);
     // SessionWorkbench requests opening the Members view when clicking a rail member row.
     if (mem.state.panelOpen) {
-      if (mem.state.panel === 'members') mem.state = { ...mem.state, tab: 'members', panelOpen: false };
-      else if (mem.state.panel === 'activity') mem.state = { ...mem.state, tab: 'activity', panelOpen: false };
-      else if (mem.state.panel === 'usage') mem.state = { ...mem.state, drawer: 'usage', panelOpen: false };
+      if (mem.state.panel === 'members') mem.state = { ...mem.state, tab: 'members', drawer: null, panelOpen: false };
+      else if (mem.state.panel === 'activity') mem.state = { ...mem.state, tab: 'activity', drawer: null, panelOpen: false };
+      else if (mem.state.panel === 'usage') mem.state = { ...mem.state, drawer: 'usage', taskId: null, editing: null, panelOpen: false };
     }
     return mem;
   });
@@ -221,6 +221,15 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     }
     return false;
   }
+  function fallbackDrawerFocus(): HTMLElement | null {
+    const scope = root.current?.closest('[data-stage-page]') ?? root.current;
+    if (!scope) return null;
+    for (const selector of ['[data-team-search]:not(:disabled)', '[role="radio"][aria-checked="true"]:not(:disabled)', '[data-stage-back]:not(:disabled)']) {
+      const target = scope.querySelector<HTMLElement>(selector);
+      if (target) return target;
+    }
+    return null;
+  }
   const restoreFromTaskRef = useRef(false);
   function openDrawer(drawer: TeamDrawerKind) {
     update({ drawer, taskId: null, editing: null });
@@ -238,9 +247,7 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
     if (onTaskCanvas && from) {
       requestAnimationFrame(() => {
         restoreFromTaskRef.current = false;
-        if (!focusTask(from)) {
-          root.current?.querySelector<HTMLElement>('[data-team-search], [role="radio"][aria-checked="true"]')?.focus({ preventScroll: true });
-        }
+        if (!focusTask(from)) fallbackDrawerFocus()?.focus({ preventScroll: true });
       });
     }
   }
@@ -483,7 +490,7 @@ function TeamPage({ frame, teams, listed, tools, inboxItems, starts, memoryOf, o
         restoreFocus={!restoreFromTaskRef.current}
         onBack={drawerKind === 'edit' && view.taskId ? () => update({ editing: null }) : undefined}
         onClose={closeDrawer}
-        fallbackFocus={() => root.current?.querySelector<HTMLElement>('[data-team-search], [role="radio"][aria-checked="true"]') ?? null}
+        fallbackFocus={fallbackDrawerFocus}
       >
         <div className={styles.side} data-team-side={drawerKind ?? undefined}>
           <div ref={drawerScroll.ref} className={styles.sideBody} data-team-side-body="" onScroll={drawerScroll.onScroll}>

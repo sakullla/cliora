@@ -34,7 +34,7 @@
 .canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; user-select: none; -webkit-user-select: none; }
 
 .lines { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
-.lines path { fill: none; stroke: color-mix(in srgb, var(--text-3) 48%, var(--surface)); stroke-width: 1.35; }
+.lines path { fill: none; stroke: color-mix(in srgb, var(--text-3) 72%, var(--surface)); stroke-width: 1.35; }
 .lines .route { stroke: var(--focus); stroke-width: 2.25; }
 
 .node {

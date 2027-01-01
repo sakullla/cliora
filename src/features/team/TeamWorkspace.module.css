@@ -45,21 +45,21 @@
   box-sizing: border-box;
 }
 
-/* Compact top action strip: zero space when empty, no heavy yellow container. */
+/* Compact top action strip: zero space when empty, capped height with scroll across all views. */
 .needs {
   flex: none;
   width: 100%;
   max-width: 960px;
+  max-height: 36%;
   margin: 0 auto;
   padding: var(--space-2_5) var(--space-5) 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
 }
 .needs[data-canvas='full'] {
   max-width: none;
-  max-height: 36%;
   padding: var(--space-2) var(--space-4) 0;
-  overflow: hidden auto;
-  overscroll-behavior: contain;
 }
 .needs:empty { display: none; }
 

@@ -728,3 +728,83 @@ test('200 tasks are read and drawn within 300 ms of the choice', async ({ page }
   console.log(`graph of 200 tasks, from the click over the read to the paint: ${times.join(', ')} ms`);
   expect(Math.min(...times)).toBeLessThan(300);
 });
+
+test('expanded attention strip stays height-capped and scrollable across tasks, activity and members views', async ({ page }) => {
+  const tasks = [
+    ...Array.from({ length: 8 }, (_, n) => task('fail-' + n, 'failed', { assignedMemberId: 'm1', statusReason: '测试未通过 #' + n })),
+    task('run-1', 'in_progress', { claimedByMemberId: 'm1', startedAt: 1782000000000 }),
+    task('next-1', 'ready'),
+  ];
+  await open(page, team(tasks, ['s-lead', 's-back']), [talk('solo', '单独的会话'), talk('s-lead', '规划会话'), talk('s-back', '后端会话')], { width: 720, height: 640 });
+  await openPaneMenuItem(page, '团队工作区');
+  const needs = page.locator('[data-team-needs]');
+  await needs.locator('[data-team-attention-toggle]').click();
+  await expect(needs.locator('li')).toHaveCount(8);
+
+  const checkCapped = async () => needs.evaluate((el) => {
+    const parent = el.parentElement!.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return { ratio: box.height / parent.height, scrollable: el.scrollHeight > el.clientHeight };
+  });
+  const tasksMetrics = await checkCapped();
+  expect(tasksMetrics.ratio).toBeLessThanOrEqual(0.38);
+  expect(tasksMetrics.scrollable).toBe(true);
+  expect((await page.locator('[data-team-tasks-panel]').boundingBox())!.height).toBeGreaterThan(180);
+  // Last attention item can be scrolled into view inside the capped strip.
+  await needs.locator('[data-team-task="fail-7"]').scrollIntoViewIfNeeded();
+  await expect(needs.locator('[data-team-task="fail-7"]')).toBeInViewport();
+
+  await switchTab(page, '动态');
+  const activityMetrics = await checkCapped();
+  expect(activityMetrics.ratio).toBeLessThanOrEqual(0.38);
+  expect(activityMetrics.scrollable).toBe(true);
+  await expect(activity(page).locator('[data-team-mailbox-input]')).toBeInViewport();
+
+  await switchTab(page, '成员');
+  const membersMetrics = await checkCapped();
+  expect(membersMetrics.ratio).toBeLessThanOrEqual(0.38);
+  expect(membersMetrics.scrollable).toBe(true);
+  expect((await membersView(page).boundingBox())!.height).toBeGreaterThan(180);
+});
+
+test('wide-screen drawer fallback focus lands on the active tab when the opener or task disappears, and member jump clears stale drawers', async ({ page }) => {
+  const detail = team(chain(), ['s-lead', null]);
+  Object.assign(detail.team, { autoWakeCount: 19, config: { maxTotalWakes: 20 } });
+  await open(page, detail, [talk('solo', '单独的会话'), talk('s-lead', '规划会话')], { width: 1360, height: 900 });
+  await rail(page).locator('[data-rail-team]').click();
+
+  // On wide screen (inlineTabs === true), removing the opener in activity view falls back to the active tab radio.
+  await switchTab(page, '动态');
+  await teamPage(page).locator('[data-team-limit-near]').getByRole('button', { name: '调整上限' }).click();
+  const limit = side(page).locator('[data-team-limit="maxTotalWakes"]');
+  await expect(limit).toBeFocused();
+  await limit.fill('100');
+  await side(page).locator('[data-team-save-limits]').click();
+  await expect(teamPage(page).locator('[data-team-limit-near]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-side-panel]')).toHaveCount(0);
+  await expect(teamPage(page).getByRole('radio', { name: '动态' })).toBeFocused();
+
+  // In graph view, closing a drawer whose task was deleted falls back to the active tab radio instead of document.body.
+  await switchTab(page, '关系图');
+  await graphNode(page, 'b').click();
+  await expect(side(page).locator('[data-team-task-detail="b"]')).toBeVisible();
+  await page.evaluate(() => {
+    const win = window as unknown as StubWindow;
+    const current = win.__featureStubState.teams.get('T')!;
+    current.tasks = current.tasks.filter((item) => item.id !== 'b');
+    win.__emitFeatureEvent('cliora:team-updated', { teamId: 'T' });
+  });
+  await expect(graphNode(page, 'b')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-side-panel]')).toHaveCount(0);
+  await expect(teamPage(page).getByRole('radio', { name: '关系图' })).toBeFocused();
+
+  // Opening the Members view via a rail member row clears any stale goal/usage drawer.
+  await teamPage(page).getByRole('button', { name: '团队操作' }).click();
+  await page.locator('[data-team-open-goal]').click();
+  await expect(side(page).locator('[data-team-goal-detail]')).toBeVisible();
+  await rail(page).locator('[data-rail-member="m1"] button').first().evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(membersView(page)).toBeVisible();
+  await expect(page.locator('[data-side-panel]')).toHaveCount(0);
+});

@@ -93,10 +93,12 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => kept?.place?.opened ?? new Set());
   const [zoom, setZoom] = useState<GraphPlace['zoom']>(() => kept?.place?.zoom ?? 'fit');
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const [toolbarHeight, setToolbarHeight] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const viewport = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const scroll = useRef({ left: 0, top: 0 });
   const toRestore = useRef(kept?.place ?? null);
@@ -177,10 +179,13 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
   }, [graph, members, view, language, t]);
 
   const { layout, order, places } = view;
-  const fit = layout.width && size.width ? Math.min(1, Math.floor(Math.min(size.width / layout.width, size.height / layout.height) * 1000) / 1000) : 1;
+  // Reserve bottom clearance for the floating corner toolbar so fit and bottom-right scroll never obscure nodes.
+  const bottomInset = toolbarHeight > 0 && size.height > 0 ? Math.min(toolbarHeight + 24, Math.max(0, size.height - 48)) : 0;
+  const fitHeight = Math.max(1, size.height - bottomInset);
+  const fit = layout.width && size.width ? Math.min(1, Math.floor(Math.min(size.width / layout.width, fitHeight / layout.height) * 1000) / 1000) : 1;
   const scale = zoom === 'fit' || zoom === 'start' ? Math.max(0.02, fit) : zoom;
   const offsetX = Math.max(0, (size.width - layout.width * scale) / 2);
-  const offsetY = Math.max(0, (size.height - layout.height * scale) / 2);
+  const offsetY = Math.max(0, (fitHeight - layout.height * scale) / 2);
   const tabId = activeId && places.has(activeId) ? activeId : selectedId && places.has(selectedId) ? selectedId : order[0]?.id;
 
   const scrolled = ({ scrollLeft: left, scrollTop: top }: HTMLElement) => {
@@ -203,7 +208,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
       start - 16 < now || length + 32 > room ? start - 16 : Math.max(now, start + length + 16 - room)
     );
     const left = nearest(node.scrollLeft, node.clientWidth, place.x * scale + offsetX, NODE_WIDTH * scale);
-    const top = nearest(node.scrollTop, node.clientHeight, place.y * scale + offsetY, height * scale);
+    const top = nearest(node.scrollTop, Math.max(0, node.clientHeight - bottomInset), place.y * scale + offsetY, height * scale);
     if (left !== node.scrollLeft || top !== node.scrollTop) scrollTo(left, top, smooth);
   };
 
@@ -221,10 +226,16 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
   useLayoutEffect(() => {
     const node = viewport.current;
     if (!node) return undefined;
-    const measure = () => setSize((now) => (now.width === node.clientWidth && now.height === node.clientHeight ? now : { width: node.clientWidth, height: node.clientHeight }));
+    const bar = toolbar.current;
+    const measure = () => {
+      setSize((now) => (now.width === node.clientWidth && now.height === node.clientHeight ? now : { width: node.clientWidth, height: node.clientHeight }));
+      const nextBar = bar ? Math.ceil(bar.getBoundingClientRect().height) : 0;
+      setToolbarHeight((now) => (now === nextBar ? now : nextBar));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
+    if (bar) observer.observe(bar);
     return () => observer.disconnect();
   }, [empty]);
 
@@ -296,7 +307,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
   const zoomTo = (next: number, at?: { x: number; y: number }) => {
     const value = Math.min(MAX_SCALE, Math.max(Math.min(MIN_SCALE, fit), Math.round(next * 100) / 100));
     if (value === scale) return;
-    zoomAt.current = at ?? { x: size.width / 2, y: size.height / 2 };
+    zoomAt.current = at ?? { x: size.width / 2, y: fitHeight / 2 };
     setZoom(value);
   };
 
@@ -379,7 +390,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
   const canCollapse = [...opened].some((id) => id !== selectedId && places.has(id));
   return (
     <section className={styles.graph} aria-label={t('sessions.teamGraphLabel')} data-team-graph="" onKeyDown={onKeyDown}>
-      <div className={styles.toolbar}>
+      <div ref={toolbar} className={styles.toolbar} data-graph-toolbar="">
         {graph.hiddenTasks > 0 && <span className={styles.note}>{t('sessions.teamGraphTruncated', { shown: graph.nodes.length, count: graph.hiddenTasks })}</span>}
         {canCollapse && <Button size="sm" variant="ghost" onClick={collapse}>{t('sessions.teamGraphCollapse')}</Button>}
         <span className={styles.zoom}>
@@ -404,7 +415,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
         onPointerUp={onPointerEnd}
         onPointerCancel={onPointerEnd}
       >
-        <div className={styles.sizer} style={{ width: layout.width * scale, height: layout.height * scale }}>
+        <div className={styles.sizer} style={{ width: layout.width * scale, height: layout.height * scale + bottomInset }}>
           <div
             ref={canvas}
             className={styles.canvas}

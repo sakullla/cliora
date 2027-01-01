@@ -341,3 +341,32 @@ test('an empty team says what will appear here', async ({ page }) => {
   await show(page, graphOf([], ''));
   await expect(page.getByText('还没有任务。')).toBeVisible();
 });
+
+test('floating zoom toolbar never overlaps nodes in fit mode or at bottom-right 100% scroll', async ({ page }) => {
+  const overlapCount = () => page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[data-graph-toolbar]')?.getBoundingClientRect();
+    if (!bar) return -1;
+    let hits = 0;
+    for (const el of document.querySelectorAll<HTMLElement>('[data-graph-node]')) {
+      const r = el.getBoundingClientRect();
+      if (r.left < bar.right && bar.left < r.right && r.top < bar.bottom && bar.top < r.bottom) hits += 1;
+    }
+    return hits;
+  });
+
+  await page.setViewportSize({ width: 720, height: 640 });
+  await open(page, large(200));
+  await expect.poll(() => viewport(page).evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+  expect(await overlapCount()).toBe(0);
+
+  // At 100% zoom scrolled to the bottom-right corner, the lowest node clears the floating toolbar.
+  await percent(page).click();
+  await expect(percent(page)).toHaveText('100%');
+  await viewport(page).evaluate((el) => { el.scrollLeft = el.scrollWidth; el.scrollTop = el.scrollHeight; });
+  const clearance = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[data-graph-toolbar]')!.getBoundingClientRect();
+    const maxBottom = Math.max(...[...document.querySelectorAll<HTMLElement>('[data-graph-node]')].map((el) => el.getBoundingClientRect().bottom));
+    return { barTop: bar.top, maxBottom };
+  });
+  expect(clearance.maxBottom).toBeLessThanOrEqual(clearance.barTop);
+});

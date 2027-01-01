@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { translationResources } from '../../src/i18n/catalog.ts';
 import { groupRailSessions } from '../../src/features/sessions/railGroups.ts';
@@ -211,4 +212,39 @@ test('what was sent is cleared, what was typed meanwhile stays, and every page o
   assert.equal(memory.state.drawer, null);
   changeTeamView(memory, { tab: 'graph', drawer: 'goal' });
   assert.deepEqual([memory.state.tab, memory.state.drawer], ['graph', 'goal']);
+});
+
+test('task graph connector lines meet WCAG 3:1 non-text contrast in light and dark themes', () => {
+  const root = new URL('../../', import.meta.url);
+  const tokens = readFileSync(new URL('src/styles/tokens.css', root), 'utf8');
+  const graphCss = readFileSync(new URL('src/features/team/graph/TeamTaskGraph.module.css', root), 'utf8');
+  const mixMatch = graphCss.match(/\.lines\s+path\s*\{[^}]*stroke:\s*color-mix\(in srgb,\s*var\(--text-3\)\s*([\d.]+)%,\s*var\(--surface\)\)/);
+  assert.ok(mixMatch, 'expected .lines path stroke to mix --text-3 with --surface');
+  const alpha = Number(mixMatch[1]) / 100;
+  const readHex = (blockHeader, name) => {
+    const start = tokens.indexOf(blockHeader);
+    assert.notEqual(start, -1, blockHeader);
+    const open = tokens.indexOf('{', start);
+    const close = tokens.indexOf('}', open);
+    const match = tokens.slice(open, close).match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, 'i'));
+    assert.ok(match, `${blockHeader} --${name}`);
+    const hex = match[1].slice(1);
+    return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  };
+  const lum = (rgb) => rgb.reduce((acc, c, i) => {
+    const s = c / 255;
+    const lin = s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    return acc + [0.2126, 0.7152, 0.0722][i] * lin;
+  }, 0);
+  const contrast = (a, b) => {
+    const [la, lb] = [lum(a), lum(b)];
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  for (const [theme, header] of [['light', ':root {'], ['dark', ':root[data-theme="dark"] {']]) {
+    const ink = readHex(header, 'text-3');
+    const surface = readHex(header, 'surface');
+    const mixed = ink.map((c, i) => Math.round(c * alpha + surface[i] * (1 - alpha)));
+    const ratio = contrast(mixed, surface);
+    assert.ok(ratio >= 3, `${theme} graph connector contrast ${ratio.toFixed(2)} is below 3:1`);
+  }
 });
