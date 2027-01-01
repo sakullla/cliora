@@ -32,7 +32,9 @@ export function clipRequestText(text: string, compact: boolean): { head: string;
       if (lines[i].length > 0) { tailLine = lines[i]; break; }
     }
   }
-  let tail = tailLine.slice(-COMPACT_TAIL_CHARS);
+  let tail = tailLine
+    ? tailLine.slice(-COMPACT_TAIL_CHARS)
+    : lines[0].length > head.length ? lines[0].slice(head.length).slice(-COMPACT_TAIL_CHARS) : '';
   if (/[\ud800-\udbff]$/.test(head)) head = head.slice(0, -1);
   if (/^[\udc00-\udfff]/.test(tail)) tail = tail.slice(1);
   const hidden = text.length - head.length - tail.length;

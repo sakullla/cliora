@@ -526,9 +526,14 @@ test('AcpRequestContent compact mode clips 5-line, 280-char and >360-char comman
     assert.doesNotMatch(emojiClip.tail, /^[\udc00-\udfff]/);
     assert.equal(emojiClip.head.length + emojiClip.hidden + emojiClip.tail.length, emojiCmd.length);
 
-    // Trailing newline does not drop the final command line from compact tail.
+    // Trailing newline does not drop the final command line from compact tail (multi-line or single-line).
     const trailingClip = clipRequestText('echo start\nmiddle step\nrm -rf out\n', true);
     assert.equal(trailingClip.tail, 'rm -rf out');
+    const singleLineTrailing = midCmd + '\n';
+    const singleLineTrailingClip = clipRequestText(singleLineTrailing, true);
+    assert.ok(singleLineTrailingClip.hidden > 0);
+    assert.ok(singleLineTrailingClip.tail.endsWith('&& rm -rf out'));
+    assert.equal(singleLineTrailingClip.head.length + singleLineTrailingClip.hidden + singleLineTrailingClip.tail.length, singleLineTrailing.length);
 
     // Non-compact mode keeps original clipText behavior unchanged.
     assert.deepEqual(clipRequestText(fiveLines, false), clipText(fiveLines));
