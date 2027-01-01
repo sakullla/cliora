@@ -62,7 +62,7 @@ test.beforeEach(async ({ page }) => {
     });
   });
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByLabel('会话正文')).toBeVisible();
 });
 

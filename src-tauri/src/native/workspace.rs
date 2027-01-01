@@ -2356,6 +2356,132 @@ where
 #[path = "workspace_tests.rs"]
 mod tests;
 
+/// Pure public deltas are applied with the existing native formatter. This is
+/// not an external merge: the private baseline has already passed exact CAS.
+fn patch_public_native(
+    kind: format::FileKind,
+    before: &str,
+    edited: &str,
+    private: &str,
+    protected: &[(Vec<String>, Value)],
+) -> Result<String, String> {
+    let before = format::parse(kind, before)?;
+    let edited = format::parse(kind, edited)?;
+    fn changes(
+        before: Option<&Value>,
+        after: Option<&Value>,
+        path: &mut Vec<String>,
+        result: &mut Vec<(Vec<String>, Option<Value>)>,
+    ) {
+        if before == after {
+            return;
+        }
+        if let (Some(Value::Object(before)), Some(Value::Object(after))) = (before, after) {
+            for key in before
+                .keys()
+                .chain(after.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                path.push(key.clone());
+                changes(before.get(key), after.get(key), path, result);
+                path.pop();
+            }
+        } else {
+            result.push((path.clone(), after.cloned()));
+        }
+    }
+    let mut edits = vec![];
+    changes(Some(&before), Some(&edited), &mut vec![], &mut edits);
+    let mut text = private.to_owned();
+    for (path, value) in edits {
+        if path.is_empty() {
+            return Err("当前文件不能覆盖整个受保护文档".into());
+        }
+        if protected
+            .iter()
+            .any(|(credential, _)| credential.starts_with(&path))
+        {
+            return Err(
+                "该实体含受保护的原生凭据，不能通过普通字段删除或覆盖；请明确处理凭据后重读".into(),
+            );
+        }
+        text = format::set_path(kind, &text, &path, value.as_ref())?;
+    }
+    Ok(text)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceCapability {
+    pub source: String,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+fn source_capabilities(registry: &Registry, draft: &ConfigurationDraft) -> Vec<SourceCapability> {
+    let Some(adapter) = registry.get(&draft.profile.tool) else {
+        return Vec::new();
+    };
+    let common = draft.subject == Some(ConfigurationSubject::Common);
+    let account = adapter.accounts().map(|port| port.capability());
+    let managed = account
+        .as_ref()
+        .is_some_and(|capability| capability.managed_login)
+        && draft.subject != Some(ConfigurationSubject::Current)
+        && !common;
+    let policy = adapter.connection_policy(draft.scope);
+    let api = !common
+        && policy.api_key.state == "writable"
+        && !(draft.subject == Some(ConfigurationSubject::Current) && draft.context_id.is_some());
+    vec![
+        SourceCapability {
+            source: "native".into(),
+            available: !common,
+            reason: Some(
+                if common {
+                    "通用配置不选择认证来源"
+                } else {
+                    "只沿用此CLI原生上下文；不自动复制或纳入登录凭据"
+                }
+                .into(),
+            ),
+        },
+        SourceCapability {
+            source: "account".into(),
+            available: managed,
+            reason: if managed {
+                None
+            } else {
+                Some(if common {
+                    "通用配置不选择账号".into()
+                } else if draft.subject == Some(ConfigurationSubject::Current) {
+                    "当前文件不能通过草稿绑定账号，请使用命名配置".into()
+                } else {
+                    account
+                        .map(|capability| capability.reason.to_owned())
+                        .unwrap_or_else(|| "此CLI未声明受管账号来源".into())
+                })
+            },
+        },
+        SourceCapability {
+            source: "api_key".into(),
+            available: api,
+            reason: if api {
+                None
+            } else {
+                Some(if common {
+                    "通用配置不能传播密钥".into()
+                } else if draft.subject == Some(ConfigurationSubject::Current)
+                    && draft.context_id.is_some()
+                {
+                    "受管账号上下文不能植入API密钥，请使用独立命名配置".into()
+                } else {
+                    policy.api_key.reason.to_owned()
+                })
+            },
+        },
+    ]
+}
+
 #[cfg(test)]
 mod batch_check_tests {
     use super::*;
@@ -2587,130 +2713,4 @@ mod batch_check_tests {
         assert_eq!(resolved.base_url, "https://api.example.test/v1");
         assert_eq!(resolved.secret_ref.as_deref(), Some("cred-fallback-1"));
     }
-}
-
-/// Pure public deltas are applied with the existing native formatter. This is
-/// not an external merge: the private baseline has already passed exact CAS.
-fn patch_public_native(
-    kind: format::FileKind,
-    before: &str,
-    edited: &str,
-    private: &str,
-    protected: &[(Vec<String>, Value)],
-) -> Result<String, String> {
-    let before = format::parse(kind, before)?;
-    let edited = format::parse(kind, edited)?;
-    fn changes(
-        before: Option<&Value>,
-        after: Option<&Value>,
-        path: &mut Vec<String>,
-        result: &mut Vec<(Vec<String>, Option<Value>)>,
-    ) {
-        if before == after {
-            return;
-        }
-        if let (Some(Value::Object(before)), Some(Value::Object(after))) = (before, after) {
-            for key in before
-                .keys()
-                .chain(after.keys())
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                path.push(key.clone());
-                changes(before.get(key), after.get(key), path, result);
-                path.pop();
-            }
-        } else {
-            result.push((path.clone(), after.cloned()));
-        }
-    }
-    let mut edits = vec![];
-    changes(Some(&before), Some(&edited), &mut vec![], &mut edits);
-    let mut text = private.to_owned();
-    for (path, value) in edits {
-        if path.is_empty() {
-            return Err("当前文件不能覆盖整个受保护文档".into());
-        }
-        if protected
-            .iter()
-            .any(|(credential, _)| credential.starts_with(&path))
-        {
-            return Err(
-                "该实体含受保护的原生凭据，不能通过普通字段删除或覆盖；请明确处理凭据后重读".into(),
-            );
-        }
-        text = format::set_path(kind, &text, &path, value.as_ref())?;
-    }
-    Ok(text)
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SourceCapability {
-    pub source: String,
-    pub available: bool,
-    pub reason: Option<String>,
-}
-fn source_capabilities(registry: &Registry, draft: &ConfigurationDraft) -> Vec<SourceCapability> {
-    let Some(adapter) = registry.get(&draft.profile.tool) else {
-        return Vec::new();
-    };
-    let common = draft.subject == Some(ConfigurationSubject::Common);
-    let account = adapter.accounts().map(|port| port.capability());
-    let managed = account
-        .as_ref()
-        .is_some_and(|capability| capability.managed_login)
-        && draft.subject != Some(ConfigurationSubject::Current)
-        && !common;
-    let policy = adapter.connection_policy(draft.scope);
-    let api = !common
-        && policy.api_key.state == "writable"
-        && !(draft.subject == Some(ConfigurationSubject::Current) && draft.context_id.is_some());
-    vec![
-        SourceCapability {
-            source: "native".into(),
-            available: !common,
-            reason: Some(
-                if common {
-                    "通用配置不选择认证来源"
-                } else {
-                    "只沿用此CLI原生上下文；不自动复制或纳入登录凭据"
-                }
-                .into(),
-            ),
-        },
-        SourceCapability {
-            source: "account".into(),
-            available: managed,
-            reason: if managed {
-                None
-            } else {
-                Some(if common {
-                    "通用配置不选择账号".into()
-                } else if draft.subject == Some(ConfigurationSubject::Current) {
-                    "当前文件不能通过草稿绑定账号，请使用命名配置".into()
-                } else {
-                    account
-                        .map(|capability| capability.reason.to_owned())
-                        .unwrap_or_else(|| "此CLI未声明受管账号来源".into())
-                })
-            },
-        },
-        SourceCapability {
-            source: "api_key".into(),
-            available: api,
-            reason: if api {
-                None
-            } else {
-                Some(if common {
-                    "通用配置不能传播密钥".into()
-                } else if draft.subject == Some(ConfigurationSubject::Current)
-                    && draft.context_id.is_some()
-                {
-                    "受管账号上下文不能植入API密钥，请使用独立命名配置".into()
-                } else {
-                    policy.api_key.reason.to_owned()
-                })
-            },
-        },
-    ]
 }

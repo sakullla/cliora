@@ -61,7 +61,7 @@ pub(super) fn validate_config(config: &serde_json::Value) -> Result<(), String> 
         return Err("“仅负责人规划”设置必须为开或关".into());
     }
     if let Some(value) = config.get(TOTAL_WAKES).filter(|v| !v.is_null()) {
-        if !matches!(value.as_u64(), Some(n) if n > 0 && n <= u32::MAX.into()) {
+        if !matches!(value.as_u64(), Some(n) if n > 0 && n <= u64::from(u32::MAX)) {
             return Err("团队累计自动唤醒上限必须为正整数".into());
         }
     }

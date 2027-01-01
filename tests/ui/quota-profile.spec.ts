@@ -9,6 +9,8 @@ const mark = (page: Page) => page.locator('[data-quota-mark]');
 const inUse = (page: Page) => hint(page).locator('button[aria-current="true"]');
 const go = (page: Page, name: string) => page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
 const recordsTab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+/** By its button: the terminal takes the focus while the page starts, and outside macOS Ctrl+\ in there belongs to the shell. */
+const foldWorkbench = (page: Page) => page.locator('.sidebar-toggle').click();
 const applied = (page: Page) => quotaCalls(page, 'apply_registered_native_profile');
 /** What another window or the tray does: the record changes, then the backend says so. */
 async function applyElsewhere(page: Page, key: string, id: string) {
@@ -187,7 +189,7 @@ test('the folded sidebar keeps one icon for alerts that are there already, and t
   await installQuotaMock(page, { alerts: ['low', 'backup'] });
   await page.goto('/');
   await expect(notices(page)).toHaveCount(1);
-  await page.keyboard.press('ControlOrMeta+\\');
+  await foldWorkbench(page);
   await expect(mark(page)).toBeVisible();
   await page.reload();
   await expect(mark(page)).toHaveText('2');
@@ -204,7 +206,7 @@ test('the folded icon of a budget opens the costs', async ({ page }) => {
   await installQuotaMock(page, { alerts: ['daily'], dailyBudget: 10 });
   await page.goto('/');
   await expect(notices(page)).toBeVisible();
-  await page.keyboard.press('ControlOrMeta+\\');
+  await foldWorkbench(page);
   await mark(page).click();
   await expect(recordsTab(page, '用量')).toHaveAttribute('aria-selected', 'true');
 });
@@ -213,7 +215,7 @@ test('focus mode hides the folded icon and leaving it brings the icon back', asy
   await installQuotaMock(page, { alerts: ['low'] });
   await page.goto('/');
   await expect(notices(page)).toBeVisible();
-  await page.keyboard.press('ControlOrMeta+\\');
+  await foldWorkbench(page);
   await expect(mark(page)).toBeVisible();
   await stageMenuAction(page, /^专注模式/);
   await expect(mark(page)).toHaveCount(0);

@@ -79,7 +79,7 @@ test('records keep search, show native resume command and only launch on request
   }, todayReport());
   await page.goto('/');
   const navigation = page.getByRole('navigation', { name: '页面' });
-  await navigation.getByRole('button', { name: '记录' }).click();
+  await navigation.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('button', { name: /Review change/ })).toBeVisible();
   await expect(page.getByText('全部会话')).toBeVisible();
   const listLayout = await page.evaluate(() => {
@@ -180,7 +180,7 @@ test('records keep search, show native resume command and only launch on request
   expect(await page.evaluate(() => (window as typeof window & { __recordLaunches: Array<Record<string, unknown>> }).__recordLaunches)).toEqual([{ id: 'record-a', mode: 'yolo' }]);
   await page.getByRole('textbox', { name: '搜索会话' }).fill('Review');
   await navigation.getByRole('button', { name: '首页' }).click();
-  await navigation.getByRole('button', { name: '记录' }).click();
+  await navigation.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveValue('Review');
   await expect(page.getByText('命中 1 / 共 18')).toBeVisible();
   await page.getByRole('tab', { name: '用量' }).click();
@@ -236,7 +236,7 @@ test('usage dashboard splits tokens, follows rows into filters and opens heavy s
     });
   }, todayReport());
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   const first = page.getByRole('button', { name: /First session/ });
   const second = page.getByRole('button', { name: /Second session/ });
   await expect(first).toBeVisible();
@@ -422,7 +422,7 @@ test('session detail shows a child on the chat timeline and opens one level at a
     Object.assign(window, { __associationReads: reads });
   }, emptyReport());
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   const reader = page.getByLabel('会话正文');
   await expect(reader).toContainText('PARENT_ONLY');
   await expect(reader.getByRole('article', { name: '子会话 Reviewer' })).toContainText('CHILD_BODY');
@@ -631,7 +631,7 @@ test('records detail header stays compact and usage KPI cards with primary chart
   }, todayReport());
 
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Compact reading layout check' })).toBeVisible();
   await expect(page.locator('[class*="detailMeta"]').getByTitle('gpt-6-astra', { exact: true })).toBeVisible();
 
@@ -730,7 +730,7 @@ test('usage legend, chart keyboard and peak keep a route back to the exact dates
     });
   }, todayReport());
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   await page.getByRole('tab', { name: '用量' }).click();
   const chart = page.locator('[data-trend-metric]');
   const summary = page.getByRole('region', { name: '用量概览' });
@@ -809,7 +809,7 @@ test('prices follow tool and model, isolate drafts, validate locally and seriali
     });
   }, todayReport());
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   await page.getByRole('tab', { name: '用量' }).click();
   await expect(page.locator('[data-trend-metric]')).toBeVisible();
   const edit = page.getByRole('button', { name: '设置估算价格', exact: true });

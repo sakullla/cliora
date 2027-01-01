@@ -67,7 +67,7 @@ test('missing original directory keeps native session ID copyable, supports pick
   });
 
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
 
   // The native session ID stays readable and copyable, in More, when the original directory is missing.
   await page.locator('[data-reader-more] > summary').click();
@@ -175,7 +175,7 @@ test('linked valid project uses effectiveCwd for ACP conversation resume when or
   });
 
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
 
   const resumeBtn = page.locator('[data-resume-interaction="acp"]');
   await expect(resumeBtn).toBeVisible();

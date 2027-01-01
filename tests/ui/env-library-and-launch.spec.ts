@@ -874,7 +874,7 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
   await expect(page.getByText(/OPENAI_API_KEY/)).toBeVisible();
 
   // 2. Records local history resume
-  await page.getByRole('button', { name: '记录' }).click();
+  await page.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('button', { name: /继续对话/ })).toBeEnabled();
   const readerMore = page.locator('[data-reader-more]');
   await expect(page.locator('main [data-session-env-trigger]')).toHaveCount(0);
@@ -937,7 +937,7 @@ test('SessionEnvPicker wires multi-select groups and inline overrides into Libra
 test('Launch menu overrides never follow another record or CLI, including a direct list action', async ({ page }) => {
   await installEnvHarness(page, { multiple: true });
   await page.goto('/');
-  await page.getByRole('button', { name: '记录' }).click();
+  await page.getByRole('button', { name: '记录', exact: true }).click();
   const more = page.locator('[data-reader-more]');
   const editor = page.locator('[data-session-env-popover]');
   const group = editor.locator('[data-env-pick-group="env-1"]');
@@ -984,7 +984,7 @@ test('Launch menu overrides never follow another record or CLI, including a dire
 test('Clearing default groups for a resume sends an explicit opt-out', async ({ page }) => {
   await installEnvHarness(page);
   await page.goto('/');
-  await page.getByRole('button', { name: '记录' }).click();
+  await page.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('button', { name: /继续对话/ })).toBeEnabled();
   await page.evaluate(async () => {
     const app = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: object) => Promise<unknown> } };

@@ -586,19 +586,16 @@ fn check_tool(
             });
         }
         Some(installed) => {
-            let mut exec_warning: Option<String> = None;
             #[cfg(unix)]
-            {
+            let exec_warning = {
                 use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = std::fs::metadata(&installed.path) {
-                    if meta.is_file() && (meta.permissions().mode() & 0o111) == 0 {
-                        exec_warning = Some(format!(
-                            "二进制文件缺少可执行权限（chmod +x）：{}",
-                            installed.path
-                        ));
-                    }
-                }
-            }
+                std::fs::metadata(&installed.path)
+                    .ok()
+                    .filter(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) == 0)
+                    .map(|_| format!("二进制文件缺少可执行权限（chmod +x）：{}", installed.path))
+            };
+            #[cfg(not(unix))]
+            let exec_warning: Option<String> = None;
             if let Some(reason) = exec_warning {
                 items.push(DoctorCheckItem {
                     id: format!("install:{tool_id}"),

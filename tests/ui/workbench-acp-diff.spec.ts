@@ -634,6 +634,8 @@ test('find searches separate edits to one file and accepts a code selection', as
   const drawer = await openFileDrawer(page, path);
   const lines = drawer.locator('[data-op="insert"]');
   await expect(lines).toHaveCount(3);
+  // The colors come after the text and draw the line anew, which would drop a selection made before.
+  await expect(lines.first().locator('.tok-keyword')).toBeVisible();
   await drawer.focus();
   await lines.first().evaluate(row => {
     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);

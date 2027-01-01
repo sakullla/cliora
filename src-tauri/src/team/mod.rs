@@ -1703,7 +1703,7 @@ mod tests {
 
     #[test]
     fn ipc_roundtrip_enforces_per_member_token_and_cleans_up_socket() {
-        let (dir, db) = open_test_db();
+        let (_dir, db) = open_test_db();
         let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
         let team_id = &detail.team.id;
         let tokens = Arc::new(TokenRegistry::new());
@@ -1717,7 +1717,7 @@ mod tests {
         });
 
         #[cfg(unix)]
-        let sock_addr = dir.path().join("team-ipc-test.sock").to_string_lossy().into_owned();
+        let sock_addr = _dir.path().join("team-ipc-test.sock").to_string_lossy().into_owned();
         #[cfg(windows)]
         let sock_addr = format!(r"\\.\pipe\cliora-team-test-{}", uuid::Uuid::new_v4());
 

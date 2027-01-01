@@ -448,6 +448,7 @@ fn has_windows_spawn_extension(name: &str) -> bool {
         })
 }
 
+#[cfg(any(test, not(windows)))]
 fn resolve_stdio_executable_in_dirs(command: &str, dirs: &[PathBuf], windows: bool) -> PathBuf {
     let trimmed = command.trim();
     let direct = Path::new(trimmed);

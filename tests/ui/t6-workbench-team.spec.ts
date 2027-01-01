@@ -748,9 +748,12 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
 
     const cards = mc.locator('[data-team-member-card]');
     await expect(cards).toHaveCount(3);
-    await cards.nth(0).locator('[data-team-launch-member]').click();
-    await cards.nth(1).locator('[data-team-launch-member]').click();
-    await cards.nth(2).locator('[data-team-launch-member]').click();
+    for (const index of [0, 1, 2]) {
+      const start = cards.nth(index).locator('[data-team-launch-member]');
+      await start.click();
+      // A member that started has a lower row, which moves the buttons below it.
+      await expect(start).toHaveCount(0);
+    }
 
     await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests.length)).toBe(3);
     const reqs = await page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests);
