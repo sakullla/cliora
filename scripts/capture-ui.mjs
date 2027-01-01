@@ -36,6 +36,19 @@ function failBadMcpPreview() {
   };
 }
 
+/** Supply profile ownership for capture-ui-mock quota cards so tool icons and config links paint in the overview. */
+function installQuotaOverviewProfiles() {
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+    if (command === 'list_profile_choices') {
+      return [{ toolId: 'codex', profileId: 'codex-work', profileName: 'GLM 官方套餐', active: true, model: 'glm-5.3' }];
+    }
+    if (command === 'list_quota_alerts') return [];
+    if (command === 'list_usage_samples') return [];
+    return invoke(command, args);
+  };
+}
+
 /** Two quotas on both Codex configurations, read long ago, by a supplier that reports no reset time. */
 function installStaleQuotas() {
   const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -340,7 +353,7 @@ export const uiAreaDefinitions = {
   },
   records: {
     title: '记录与用量捕获',
-    description: '历史会话阅读、近 7 天用量趋势、Grok Token 核对与 Qoder CN 原生 Credits。',
+    description: '历史会话阅读、近 7 天用量趋势、跨 CLI 额度总览、Grok Token 核对与 Qoder CN 原生 Credits。',
     scenes: [
       {
         name: 'records-sessions', daily: true, title: '记录 · 会话列表与 Markdown 阅读', state: 'history session list & reader',
@@ -362,6 +375,18 @@ export const uiAreaDefinitions = {
           await page.locator('#usage-trend-title').getByText(t('按天'), { exact: true }).waitFor();
           await page.getByRole('region', { name: t('消耗最多的会话') }).waitFor();
           await waitUsageSettled(page, t);
+        },
+      },
+      {
+        name: 'records-quota', daily: true, title: '记录 · 跨 CLI 额度总览', state: 'cross-CLI quota overview cards',
+        setup: async (page) => { await page.addInitScript(installQuotaOverviewProfiles); },
+        run: async (page, { t }) => {
+          await openPage(page, t, '记录', { exact: false });
+          await page.getByRole('tab', { name: t('额度'), exact: true }).click();
+          const overview = page.locator('[data-quota-overview]');
+          await overview.waitFor();
+          await overview.locator('[data-quota-card="linked-glm"]').waitFor();
+          await overview.locator('[data-quota-card="custom-usage"]').waitFor();
         },
       },
       {
