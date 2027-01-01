@@ -21,7 +21,8 @@ export function isSecretName(name: string): boolean {
 /** An option of a command whose next word is the secret itself. */
 function isSecretOption(name: string): boolean {
   const option = name.replace(/\p{Cf}/gu, '');
-  return /^--?[\w-]+$/.test(option) && !PLACE.test(option) && isSecretName(option);
+  // `--no-password` only switches something off: what follows is the next argument, which must stay readable.
+  return /^(?!--?no-)--?[\w-]+$/i.test(option) && !PLACE.test(option) && isSecretName(option);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);

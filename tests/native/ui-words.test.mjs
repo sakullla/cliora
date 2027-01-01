@@ -88,6 +88,19 @@ test('the short words beside a configuration exist for each of its states', () =
   }
 });
 
+test('every entry the code names exists in both languages', () => {
+  const groups = Object.keys(translationResources.zh.translation).join('|');
+  const named = new RegExp(`['"\`]((?:${groups})(?:\\.\\w+)+)['"\`]`, 'g');
+  for (const language of ['zh', 'en']) {
+    const keys = entries(language).map(([key]) => key);
+    // A plural is named without its form, and a group of entries without the last part.
+    const known = new Set(keys.flatMap((key) => [key, key.replace(/_(?:zero|one|two|few|many|other)$/, ''), ...key.split('.').map((_, index, parts) => parts.slice(0, index + 1).join('.'))]));
+    const missing = readdirSync(root, { recursive: true }).map((name) => name.replaceAll('\\', '/')).filter((name) => /\.tsx?$/.test(name) && !name.startsWith('i18n/'))
+      .flatMap((name) => [...readFileSync(new URL(name, root), 'utf8').matchAll(named)].map((match) => match[1]).filter((key) => !known.has(key)).map((key) => `${language}: ${name} names ${key}`));
+    assert.deepEqual(missing, []);
+  }
+});
+
 test('every entry is named somewhere in the code', () => {
   assert.deepEqual(unusedEntries(), []);
 });

@@ -4,7 +4,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-/** A class that no longer exists is `undefined` at runtime, and neither TypeScript nor the build says so. */
+/** A class that no longer exists is `undefined` at runtime, and neither TypeScript nor the build says so.
+ *  Found are `styles.name` and `styles['name']`. A class chosen by a variable is not: check those by hand before removing one. */
 const root = fileURLToPath(new URL('../../src/', import.meta.url));
 const files = readdirSync(root, { recursive: true }).map((name) => name.replaceAll('\\', '/'));
 const code = new Map(files.filter((name) => /\.tsx?$/.test(name)).map((name) => [name, readFileSync(path.join(root, name), 'utf8')]));

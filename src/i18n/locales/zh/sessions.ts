@@ -122,6 +122,8 @@ export default {
   launchModeLabel: '启动模式',
   modeNormalDesc: '每次操作前逐项确认权限',
   modeYoloDesc: '跳过常规审批，适合可信任务',
+  launchYoloUnavailableAcp: '{{tool}} 在对话方式下不支持启动时开启 YOLO',
+  launchYoloUnavailableTerminal: '{{tool}} 不支持启动时开启 YOLO',
   resumeLatest: '继续该目录下的最近一次会话',
   initialPromptLabel: '初始提示词（可选）',
   pickLibraryPrompt: '资料库提示词',

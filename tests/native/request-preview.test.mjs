@@ -291,7 +291,7 @@ test('the word behind an option that names a secret is hidden in any list', () =
     assert.ok(shown.preview.masked > 0);
     assert.equal(inlineActions(shown).approve, false);
   }
-  for (const args of [['--max-tokens', '5'], ['--password-file', 'path'], ['--password-stdin', 'demo'], ['password', 'demo'], ['--verbose', 'demo'], ['--password', '{{cliora-secret:11111111-1111-4111-8111-111111111111}}']]) {
+  for (const args of [['--max-tokens', '5'], ['--password-file', 'path'], ['--password-stdin', 'demo'], ['password', 'demo'], ['--verbose', 'demo'], ['--no-password', '--force'], ['--no-password', 'drop table a'], ['--password', '{{cliora-secret:11111111-1111-4111-8111-111111111111}}']]) {
     const shown = preview({ command: { program: 'x', args } });
     assert.equal(shown.masked, 0, args.join(' '));
     assert.ok(everything(shown).includes(args[1]), args.join(' '));

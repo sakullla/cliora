@@ -122,6 +122,8 @@ export default {
   launchModeLabel: 'Launch mode',
   modeNormalDesc: 'Confirm permissions step by step',
   modeYoloDesc: 'Skip standard approvals for trusted work',
+  launchYoloUnavailableAcp: '{{tool}} cannot start with YOLO in a chat',
+  launchYoloUnavailableTerminal: '{{tool}} cannot start with YOLO',
   resumeLatest: 'Resume the latest session in this directory',
   initialPromptLabel: 'Initial prompt (optional)',
   pickLibraryPrompt: 'Library prompts',
