@@ -9,11 +9,18 @@ const PROSE = new Set<PreviewField['role']>(['title', 'reason', 'question', 'opt
 /** Names shown for the parameters that are folded away. */
 const NAMED = 6;
 
+export type AcpRequestContentProps = {
+  request?: AcpInboxRequest;
+  id?: string;
+  /** Tight 1–2 line summary layout for inbox rows and team action strips while preserving all safety markers. */
+  compact?: boolean;
+};
+
 /**
  * What a waiting request asks for, in fields. The global inbox and the team workspace both show
  * this one, so a request reads the same in both. A secret request has no preview and shows nothing.
  */
-export function AcpRequestContent({ request, id }: { request?: AcpInboxRequest; id?: string }) {
+export function AcpRequestContent({ request, id, compact = false }: AcpRequestContentProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const bodyId = useId();
@@ -37,7 +44,7 @@ export function AcpRequestContent({ request, id }: { request?: AcpInboxRequest; 
     </pre>;
   }
 
-  return <div className={styles.content} id={id} data-request-content="">
+  return <div className={styles.content} id={id} data-request-content="" data-compact={compact || undefined} data-open={open || undefined}>
     <dl className={styles.fields} id={bodyId}>
       {[...main, ...(open ? more : [])].map((field, index) => <div key={index} className={styles.field} data-request-field={field.role} data-request-key={field.key}>
         <dt>{label(field)}</dt>

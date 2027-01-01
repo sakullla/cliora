@@ -19,40 +19,40 @@
   --font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 
   /* Frame, elevated stage, and quiet neutral steps between them. */
-  --bg: #f5f5f4;
-  --sidebar: #f1f1ef;
+  --bg: #f6f6f5;
+  --sidebar: #f2f2f0;
   --surface: #ffffff;
-  --surface-2: #f7f7f6;
-  --surface-3: #ececea;
+  --surface-2: #f7f7f5;
+  --surface-3: #eeeeec;
   --surface-raised: #ffffff;
   --surface-glass: rgb(255 255 255 / 92%);
   --frame: var(--sidebar);
-  --overlay: rgb(20 20 18 / 36%);
+  --overlay: rgb(20 20 18 / 34%);
 
-  --sidebar-edge: rgb(20 20 18 / 8%);
-  --sidebar-divider: rgb(20 20 18 / 7%);
-  --sidebar-well: rgb(255 255 255 / 78%);
+  --sidebar-edge: rgb(20 20 18 / 6%);
+  --sidebar-divider: rgb(20 20 18 / 5.5%);
+  --sidebar-well: rgb(255 255 255 / 80%);
   --sidebar-well-hover: #ffffff;
-  --sidebar-kbd: rgb(20 20 18 / 6.5%);
+  --sidebar-kbd: rgb(20 20 18 / 5.5%);
 
   /* Text hierarchy: every ink meets WCAG >= 4.5:1 on every reading surface. */
   --text: #1b1b1a;
   --text-2: #4c4c49;
   --text-3: #5a5a56;
 
-  /* Crisp translucent hairlines and interactive surface states. */
-  --line-subtle: rgb(20 20 18 / 5.5%);
-  --line: rgb(20 20 18 / 10%);
-  --line-strong: rgb(20 20 18 / 14%);
-  --control-line: rgb(20 20 18 / 15%);
-  --control-line-hover: rgb(20 20 18 / 24%);
+  /* Quiet translucent hairlines and interactive surface states. */
+  --line-subtle: rgb(20 20 18 / 4.5%);
+  --line: rgb(20 20 18 / 7.5%);
+  --line-strong: rgb(20 20 18 / 12%);
+  --control-line: rgb(20 20 18 / 12%);
+  --control-line-hover: rgb(20 20 18 / 22%);
 
-  --surface-hover: color-mix(in srgb, var(--text) 3.2%, var(--surface));
-  --surface-pressed: color-mix(in srgb, var(--text) 6%, var(--surface));
-  --row-hover: rgb(20 20 18 / 4.2%);
+  --surface-hover: color-mix(in srgb, var(--text) 3%, var(--surface));
+  --surface-pressed: color-mix(in srgb, var(--text) 5.5%, var(--surface));
+  --row-hover: rgb(20 20 18 / 3.8%);
   /* Neutral selection fill for navigation, lists and pickers. */
-  --selected: #e3e3e0;
-  --selected-hover: #dadad6;
+  --selected: #e4e4e1;
+  --selected-hover: #dcdcd8;
   /* Raised pill inside a Segmented track. */
   --segment-raised: #ffffff;
 
@@ -199,9 +199,9 @@
   --shadow-lg: 0 24px 56px -12px rgb(20 20 18 / 20%), 0 8px 20px -6px rgb(20 20 18 / 8%);
   --shadow-accent: 0 1px 2px rgb(20 20 18 / 24%), inset 0 1px 0 rgb(255 255 255 / 16%);
   --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 16%);
-  --shadow-canvas: 0 1px 3px rgb(20 20 18 / 5%), 0 0 0 1px var(--line);
-  --shadow-card: 0 1px 2px rgb(20 20 18 / 4%);
-  --shadow-card-hover: 0 4px 12px -4px rgb(20 20 18 / 9%), 0 1px 3px rgb(20 20 18 / 5%);
+  --shadow-canvas: 0 1px 3px rgb(20 20 18 / 4%), 0 0 0 1px var(--line);
+  --shadow-card: 0 1px 2px rgb(20 20 18 / 3%);
+  --shadow-card-hover: 0 4px 12px -4px rgb(20 20 18 / 8%), 0 1px 3px rgb(20 20 18 / 4%);
   --shadow-well-soft: inset 0 1px 2px rgb(20 20 18 / 6%);
   --shadow-brandmark: 0 1px 3px rgb(20 20 18 / 15%);
   --shadow-thumb: 0 1px 2px rgb(20 20 18 / 20%);
@@ -373,34 +373,34 @@
   --bg: #121211;
   --sidebar: #121211;
   --surface: #1a1a19;
-  --surface-2: #212120;
-  --surface-3: #2b2b29;
-  --surface-raised: #262625;
+  --surface-2: #20201f;
+  --surface-3: #292927;
+  --surface-raised: #242423;
   --surface-glass: rgb(26 26 25 / 92%);
   --frame: var(--sidebar);
-  --overlay: rgb(0 0 0 / 64%);
+  --overlay: rgb(0 0 0 / 60%);
 
-  --sidebar-edge: rgb(255 255 255 / 7.5%);
-  --sidebar-divider: rgb(255 255 255 / 6.5%);
-  --sidebar-well: rgb(255 255 255 / 7%);
-  --sidebar-well-hover: rgb(255 255 255 / 11%);
-  --sidebar-kbd: rgb(255 255 255 / 8%);
+  --sidebar-edge: rgb(255 255 255 / 6%);
+  --sidebar-divider: rgb(255 255 255 / 5.5%);
+  --sidebar-well: rgb(255 255 255 / 6.5%);
+  --sidebar-well-hover: rgb(255 255 255 / 10.5%);
+  --sidebar-kbd: rgb(255 255 255 / 7%);
 
   --text: #f0f0ed;
   --text-2: #c4c4be;
   --text-3: #a6a69f;
 
-  --line-subtle: rgb(255 255 255 / 5.5%);
-  --line: rgb(255 255 255 / 10%);
-  --line-strong: rgb(255 255 255 / 14%);
-  --control-line: rgb(255 255 255 / 15%);
-  --control-line-hover: rgb(255 255 255 / 22%);
+  --line-subtle: rgb(255 255 255 / 4.5%);
+  --line: rgb(255 255 255 / 8%);
+  --line-strong: rgb(255 255 255 / 12.5%);
+  --control-line: rgb(255 255 255 / 12.5%);
+  --control-line-hover: rgb(255 255 255 / 21%);
 
-  --surface-hover: color-mix(in srgb, var(--text) 4.5%, var(--surface));
-  --surface-pressed: color-mix(in srgb, var(--text) 8%, var(--surface));
-  --row-hover: rgb(255 255 255 / 5%);
-  --selected: #30302e;
-  --selected-hover: #383836;
+  --surface-hover: color-mix(in srgb, var(--text) 4%, var(--surface));
+  --surface-pressed: color-mix(in srgb, var(--text) 7.5%, var(--surface));
+  --row-hover: rgb(255 255 255 / 4.5%);
+  --selected: #2f2f2d;
+  --selected-hover: #373735;
   --segment-raised: #3a3a38;
 
   --accent: #f0f0ed;

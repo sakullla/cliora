@@ -1,12 +1,5 @@
 .content { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 
-.steps { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; padding: 0; list-style: none; color: var(--text-3); font-size: var(--fs-caption); }
-.steps li { display: inline-flex; align-items: center; gap: var(--space-1_5); white-space: nowrap; }
-.steps li[data-done] { color: var(--text-2); }
-.steps li[aria-current] { color: var(--text); font-weight: var(--fw-semibold); }
-.stepMark { display: inline-grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 50%; font-size: var(--fs-caption); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
-.steps li[aria-current] .stepMark { border-color: transparent; background: var(--selected); }
-
 .gap { flex: 1; min-width: var(--space-2); }
 .leave { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
 .leave p { flex: 1 1 240px; margin: 0; color: var(--text-2); font-size: var(--fs-control); line-height: 1.5; }

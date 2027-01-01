@@ -131,13 +131,6 @@ export default {
     confirm: 'Continue',
   },
   flow: {
-    stepsLabel: 'Steps',
-    step: {
-      source: 'Source',
-      preview: 'Preview',
-      confirm: 'Confirm',
-      result: 'Result',
-    },
     leaveTitle: 'Discard unsaved changes?',
     leaveDetail: 'What you entered here is lost when the panel closes.',
     stay: 'Keep editing',

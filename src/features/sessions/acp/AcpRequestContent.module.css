@@ -38,3 +38,66 @@
 
 .toggle { display: inline-flex; align-items: center; gap: var(--space-0_75); min-height: 0; padding: var(--space-0_5) var(--space-1); margin-left: calc(-1 * var(--space-1)); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); font-size: var(--fs-micro); cursor: pointer; }
 .toggle:hover { background: var(--surface-2); color: var(--text); }
+
+/* Compact mode: 1–2 line command/question summary with inline metadata and all safety markers preserved. */
+.content[data-compact] { gap: var(--space-1); }
+.content[data-compact] .fields { gap: var(--space-1); }
+.content[data-compact] .field {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-1_5);
+}
+.content[data-compact] .field dt {
+  flex: none;
+  max-width: none;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+.content[data-compact] .field dt::after { content: ':'; }
+.content[data-compact] .field dd { flex: 1 1 120px; min-width: 0; }
+.content[data-compact] .field[data-request-field='title'] dt,
+.content[data-compact] .field[data-request-field='command'] dt,
+.content[data-compact] .field[data-request-field='question'] dt {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.content[data-compact] .field[data-request-field='title'] dd,
+.content[data-compact] .field[data-request-field='command'] dd,
+.content[data-compact] .field[data-request-field='question'] dd,
+.content[data-compact] .field[data-request-field='change'] dd,
+.content[data-compact] .field[data-request-field='raw'] dd { flex-basis: 100%; }
+.content[data-compact] .field[data-request-field='title'] .value {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+.content[data-compact] .field[data-request-field='question'] .value {
+  color: var(--text);
+  font-size: var(--fs-control);
+  line-height: 1.45;
+}
+.content[data-compact] .field[data-request-field='command'] .value,
+.content[data-compact] .field[data-request-field='change'] .value,
+.content[data-compact] .field[data-request-field='raw'] .value {
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+}
+.content[data-compact] .field:not([data-request-field='command'], [data-request-field='change'], [data-request-field='raw'], [data-request-field='question'], [data-request-field='title']) .value {
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+.content[data-compact]:not([data-open]) .value { max-height: 76px; }
+.content[data-compact] .notes { gap: var(--space-0_5); line-height: 1.4; }
+.content[data-compact] .rest { line-height: 1.4; }

@@ -2,19 +2,20 @@ import { useContext, useEffect, useId, useRef, useState, type ReactNode } from '
 import { useTranslation } from 'react-i18next';
 import { PageVisibility } from '../lib/pageVisibility';
 import { Icon, type IconName } from './Icon';
-import { SidePanel } from './SidePanel';
+import { SidePanel, type SidePanelSize } from './SidePanel';
 import type { FocusFallback } from './useModalSurface';
 import { Button } from './ui';
 import styles from './FlowPanel.module.css';
 
 export type FlowStep = 'source' | 'preview' | 'confirm' | 'result';
-const STEPS: readonly FlowStep[] = ['source', 'preview', 'confirm', 'result'];
 
 type FlowPanelProps = {
   open: boolean;
   step: FlowStep;
   title: string;
   hint?: string;
+  /** Panel width preset: medium for forms/lists, wide for side-by-side diffs. */
+  size?: SidePanelSize;
   /** A write is under way: nothing leaves the panel until it ends. */
   busy?: boolean;
   /** Closing would lose something the reader typed, so it asks first, inside the panel. */
@@ -28,10 +29,10 @@ type FlowPanelProps = {
 };
 
 /**
- * One flow from a source to a result in a side panel: source, preview, confirm, result. Questions are
- * asked inside it, never in a dialog on top. It steps aside while its page is hidden and keeps its state.
+ * A side panel for direct-to-result flows. Questions are asked inside it, never in a dialog on top.
+ * It steps aside while its page is hidden and keeps its state.
  */
-export function FlowPanel({ open, step, title, hint, busy = false, dirty = false, fallbackFocus, onClose, onBack, footer, children }: FlowPanelProps) {
+export function FlowPanel({ open, step, title, hint, size = 'medium', busy = false, dirty = false, fallbackFocus, onClose, onBack, footer, children }: FlowPanelProps) {
   const { t } = useTranslation();
   const visible = useContext(PageVisibility);
   const [leaving, setLeaving] = useState(false);
@@ -67,10 +68,9 @@ export function FlowPanel({ open, step, title, hint, busy = false, dirty = false
     });
   }
 
-  const active = STEPS.indexOf(step);
   return <SidePanel
     open={open}
-    wide
+    size={size}
     suspended={!visible}
     title={title}
     hint={hint}
@@ -88,12 +88,6 @@ export function FlowPanel({ open, step, title, hint, busy = false, dirty = false
       : typeof footer === 'function' ? footer(requestClose) : footer}
   >
     <div ref={content} className={styles.content} data-flow-step={step} inert={leaving}>
-      <ol className={styles.steps} aria-label={t('common.flow.stepsLabel')}>
-        {STEPS.map((name, index) => <li key={name} aria-current={index === active ? 'step' : undefined} data-done={index < active || undefined}>
-          <span className={styles.stepMark} aria-hidden="true">{index < active ? <Icon name="check" size={12} /> : index + 1}</span>
-          {t(`common.flow.step.${name}`)}
-        </li>)}
-      </ol>
       {children}
     </div>
   </SidePanel>;

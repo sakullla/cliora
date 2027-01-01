@@ -407,7 +407,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
   gap: var(--space-0_5);
   max-width: 320px;
   padding: var(--space-1_5) var(--space-2_5);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-raised);
   box-shadow: var(--shadow-md);
@@ -495,7 +495,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
   }
   .shell:not([data-context="workbench"], [data-sidebar-collapsed="true"]) .nav .sidebar-command .nav-hint {
     padding: 0 var(--space-1_5);
-    border: 1px solid var(--line);
+    border: 1px solid var(--line-subtle);
     border-radius: var(--radius-xs);
     color: var(--text-3);
     font-family: var(--font-sans);

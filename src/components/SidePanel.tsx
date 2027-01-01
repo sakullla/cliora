@@ -5,10 +5,14 @@ import { IconButton } from './ui';
 import { useModalSurface, type FocusFallback } from './useModalSurface';
 import styles from './SidePanel.module.css';
 
+export type SidePanelSize = 'narrow' | 'medium' | 'wide';
+
 type SidePanelProps = {
   open: boolean;
   title: string;
   hint?: string;
+  size?: SidePanelSize;
+  /** Legacy shorthand for `size="wide"`; ignored when `size` is explicitly provided. */
   wide?: boolean;
   /** Closes the panel without unmounting it, while the page it belongs to is hidden. */
   suspended?: boolean;
@@ -31,14 +35,15 @@ type SidePanelProps = {
  * A modal panel at the right edge for a flow beside the page it came from. Up to 760px of window
  * width it takes the whole window.
  */
-export function SidePanel({ open, title, hint, wide, suspended, closeDisabled = false, fallbackFocus, restoreFocus, onClose, onBack, onEscape, children, footer }: SidePanelProps) {
+export function SidePanel({ open, title, hint, size, wide, suspended, closeDisabled = false, fallbackFocus, restoreFocus, onClose, onBack, onEscape, children, footer }: SidePanelProps) {
   const { t } = useTranslation();
   const titleId = useId();
   const hintId = useId();
   const surface = useModalSurface({ open, suspended, closeDisabled, fallbackFocus, restoreFocus, onClose, onEscape });
+  const resolvedSize = size ?? (wide ? 'wide' : undefined);
 
   if (!open) return null;
-  return <dialog {...surface} className={styles.panel} data-side-panel="" data-wide={wide || undefined} aria-labelledby={titleId} aria-describedby={hint ? hintId : undefined}>
+  return <dialog {...surface} className={styles.panel} data-side-panel="" data-size={resolvedSize} data-wide={resolvedSize === 'wide' || undefined} aria-labelledby={titleId} aria-describedby={hint ? hintId : undefined}>
     <header className={styles.head}>
       {onBack && <IconButton data-modal-chrome="" aria-label={t('common.dialog.back')} disabled={closeDisabled} onClick={onBack} icon={<Icon name="arrowLeft" size={16} />} />}
       <div className={styles.titles}><h2 id={titleId}>{title}</h2>{hint && <p id={hintId}>{hint}</p>}</div>

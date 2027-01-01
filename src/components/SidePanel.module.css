@@ -14,6 +14,9 @@
   color: var(--text);
   box-shadow: var(--shadow-lg);
 }
+.panel[data-size="narrow"] { width: min(440px, calc(100vw - 40px)); }
+.panel[data-size="medium"] { width: min(540px, calc(100vw - 40px)); }
+.panel[data-size="wide"],
 .panel[data-wide] { width: min(720px, calc(100vw - 40px)); }
 .panel[open] { display: flex; flex-direction: column; animation: panelIn var(--medium) var(--ease); }
 .panel:focus, .panel:focus-visible { outline: none; }
@@ -24,11 +27,11 @@
 .titles h2 { font-size: var(--fs-heading); font-weight: var(--fw-semibold); line-height: 1.35; overflow-wrap: anywhere; }
 .titles p { margin-top: var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
 .body { flex: 1 1 auto; min-height: 0; padding: var(--space-2) var(--space-5) var(--space-5); overflow: auto; overscroll-behavior: contain; }
-.footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--line); }
+.footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--line-subtle); }
 
 /* The width at which the navigation becomes a top bar: there is no page left to show beside the panel. */
 @media (max-width: 760px) {
-  .panel, .panel[data-wide] { width: 100vw; border-left: 0; }
+  .panel, .panel[data-wide], .panel[data-size] { width: 100vw; border-left: 0; }
   .head, .body, .footer { padding-inline: var(--space-4); }
   /* The native window buttons lie over the top left corner. */
   :global(html[data-native='macos']) .head { padding-left: var(--mac-lights-w); }

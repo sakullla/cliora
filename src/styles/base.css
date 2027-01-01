@@ -48,7 +48,7 @@ kbd {
   justify-content: center;
   min-width: 19px;
   padding: 0 var(--space-1);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: var(--radius-xs);
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);

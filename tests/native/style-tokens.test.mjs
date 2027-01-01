@@ -369,3 +369,54 @@ test('focus rings and focused borders use --focus, not --accent', () => {
   assert.equal([...tokens.matchAll(/--focus: #/g)].length, 2, 'both themes define --focus');
   assert.equal([...tokens.matchAll(/--link: #/g)].length, 2, 'both themes define --link');
 });
+
+test('borderless desktop primitives enforce quiet hairlines, nested card flattening, SidePanel sizes, stepper-free FlowPanel, compact request preview, and valid timestamps', async () => {
+  const read = (file) => readFileSync(new URL(file, root), 'utf8');
+  const tokens = read('src/styles/tokens.css');
+  const lineAlphas = [...tokens.matchAll(/--line:\s*rgb\([^/]+\/\s*([\d.]+)%\)/g)].map((m) => Number(m[1]));
+  assert.equal(lineAlphas.length, 2, 'both themes declare translucent --line');
+  for (const alpha of lineAlphas) assert.ok(alpha <= 8, `--line alpha ${alpha}% should stay quiet (<= 8%)`);
+  const subtleAlphas = [...tokens.matchAll(/--line-subtle:\s*rgb\([^/]+\/\s*([\d.]+)%\)/g)].map((m) => Number(m[1]));
+  assert.equal(subtleAlphas.length, 2, 'both themes declare translucent --line-subtle');
+  for (const alpha of subtleAlphas) assert.ok(alpha <= 5, `--line-subtle alpha ${alpha}% should stay quiet (<= 5%)`);
+
+  const cardCss = read('src/components/ui/Card.module.css');
+  assert.match(cardCss, /:global\(\[data-card\]\)\s+\.card\s*\{[^}]*border-color:\s*transparent/);
+
+  const sidePanelTsx = read('src/components/SidePanel.tsx');
+  const sidePanelCss = read('src/components/SidePanel.module.css');
+  assert.match(sidePanelTsx, /export type SidePanelSize = 'narrow' \| 'medium' \| 'wide'/);
+  assert.match(sidePanelTsx, /data-size=\{resolvedSize\}/);
+  assert.match(sidePanelTsx, /data-wide=\{resolvedSize === 'wide' \|\| undefined\}/);
+  for (const [size, px] of [['narrow', '440px'], ['medium', '540px'], ['wide', '720px']]) {
+    assert.match(sidePanelCss, new RegExp(`\\.panel\\[data-size="${size}"\\][^{]*\\{[^}]*min\\(${px}`), `SidePanel ${size} width ${px}`);
+  }
+
+  const flowPanelTsx = read('src/components/FlowPanel.tsx');
+  assert.equal(flowPanelTsx.includes('common.flow.stepsLabel'), false, 'FlowPanel omits removed 4-step bar');
+  assert.equal(flowPanelTsx.includes('common.flow.step.'), false, 'FlowPanel omits step labels');
+  assert.match(flowPanelTsx, /PageVisibility/);
+  assert.match(flowPanelTsx, /closeDisabled=\{busy\}/);
+  assert.match(flowPanelTsx, /data-flow-leave=""/);
+  assert.match(flowPanelTsx, /data-flow-step=\{step\}/);
+
+  const reqTsx = read('src/features/sessions/acp/AcpRequestContent.tsx');
+  const reqCss = read('src/features/sessions/acp/AcpRequestContent.module.css');
+  assert.match(reqTsx, /compact\?: boolean/);
+  assert.match(reqTsx, /data-compact=\{compact \|\| undefined\}/);
+  for (const marker of ['data-request-field=', 'data-request-masked=', 'data-request-incomplete=', 'data-request-unread=', 'data-request-marked=', 'data-request-clipped=']) {
+    assert.ok(reqTsx.includes(marker), `AcpRequestContent preserves ${marker}`);
+  }
+  assert.match(reqCss, /\.content\[data-compact\]/);
+
+  const { isValidTimestamp, relativeTime, MIN_VALID_TIMESTAMP_MS } = await import('../../src/features/home/relativeTime.ts');
+  assert.equal(MIN_VALID_TIMESTAMP_MS, 946_684_800_000);
+  for (const bad of [NaN, Infinity, -Infinity, null, undefined, -1, 0, 5, 946_684_799_999]) {
+    assert.equal(isValidTimestamp(bad), false, `rejects ${String(bad)}`);
+    assert.equal(relativeTime(bad, 'zh-CN', 'short'), '', `empty relativeTime for ${String(bad)}`);
+  }
+  assert.equal(isValidTimestamp(946_684_800_000), true);
+  assert.equal(isValidTimestamp(Date.now()), true);
+  assert.ok(relativeTime(Date.now() - 120_000, 'zh-CN', 'short').length > 0);
+  assert.ok(relativeTime(Date.now() - 120_000, 'en-US', 'short').length > 0);
+});

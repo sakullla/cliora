@@ -131,13 +131,6 @@ export default {
     confirm: '继续',
   },
   flow: {
-    stepsLabel: '步骤',
-    step: {
-      source: '来源',
-      preview: '预览',
-      confirm: '确认',
-      result: '结果',
-    },
     leaveTitle: '放弃未保存的内容？',
     leaveDetail: '关闭后，在这里填写的内容不会保留。',
     stay: '继续编辑',
