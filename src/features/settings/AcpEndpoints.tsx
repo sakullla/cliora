@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { matchesWords, MatchedText, searchWords } from '../../components/MatchedText';
 import { RowMenu } from '../../components/RowMenu';
@@ -58,7 +58,7 @@ function testDetail(t: { (key: string): string; (key: string, options: Record<st
   return parts.filter(Boolean).join(' · ');
 }
 
-export function AcpEndpoints() {
+export function AcpEndpoints({ hidden = false, onSubViewChange }: { hidden?: boolean; onSubViewChange?: (active: boolean) => void } = {}) {
   const { t } = useTranslation();
   const [rows, setRows] = useState<AcpEndpointSummary[]>([]);
   const [loaded, setLoaded] = useState(!nativeAvailable);
@@ -156,8 +156,17 @@ export function AcpEndpoints() {
   const add = <Button size="sm" icon={<Icon name="plus" size={14} />} disabled={!!deleting || !nativeAvailable}
     onClick={() => setEditing(emptyDraft)}>{t('settings.acpEndpoints.add')}</Button>;
 
-  return <section ref={section} tabIndex={-1} className={styles.panel} id="acp-endpoint-settings" aria-labelledby="acp-endpoints-title">
-    <div className={styles.panel} hidden={!!editing}>
+  const inSubView = Boolean(editing);
+  const onSubViewChangeRef = useRef(onSubViewChange);
+  onSubViewChangeRef.current = onSubViewChange;
+  useLayoutEffect(() => {
+    onSubViewChangeRef.current?.(inSubView);
+  }, [inSubView]);
+  useLayoutEffect(() => () => {
+    onSubViewChangeRef.current?.(false);
+  }, []);
+  return <section ref={section} tabIndex={-1} className={styles.panel} id="acp-endpoint-settings" aria-labelledby="acp-endpoints-title" hidden={hidden || undefined}>
+    <div className={styles.panel} hidden={inSubView}>
     <header className={styles.head}>
       <div className={styles.headLine}>
         <h2 id="acp-endpoints-title">{t('settings.acpEndpoints.title')}</h2>

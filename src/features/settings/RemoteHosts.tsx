@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFile } from '@tauri-apps/plugin-dialog';
 import { Icon } from '../../components/Icon';
@@ -39,7 +39,7 @@ function errorText(error: unknown, fallback: string) {
 const notifyTargetsChanged = () => window.dispatchEvent(new Event('cliora:remote-targets-changed'));
 
 /** Add, edit, test and remove SSH hosts. One form, three required fields; the rest is optional. */
-export function RemoteHosts() {
+export function RemoteHosts({ hidden = false, onSubViewChange }: { hidden?: boolean; onSubViewChange?: (active: boolean) => void } = {}) {
   const { t } = useTranslation();
   const [targets, setTargets] = useState<RemoteTarget[]>([]);
   const targetsRef = useRef(targets);
@@ -480,7 +480,15 @@ export function RemoteHosts() {
     {t('settings.remoteSsh.addHost')}
   </Button>;
   const inSubView = Boolean(editing || sshImportOpen);
-  return <section className={styles.panel} id="remote-ssh-settings" aria-labelledby="remote-hosts-title">
+  const onSubViewChangeRef = useRef(onSubViewChange);
+  onSubViewChangeRef.current = onSubViewChange;
+  useLayoutEffect(() => {
+    onSubViewChangeRef.current?.(inSubView);
+  }, [inSubView]);
+  useLayoutEffect(() => () => {
+    onSubViewChangeRef.current?.(false);
+  }, []);
+  return <section className={styles.panel} id="remote-ssh-settings" aria-labelledby="remote-hosts-title" hidden={hidden || undefined}>
     <div className={styles.panel} hidden={inSubView}>
     <header className={styles.head}>
       <div className={styles.headLine}>

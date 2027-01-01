@@ -75,10 +75,14 @@ export function SettingsSubView({ title, hint, onBack, onEscape, backDisabled = 
       if (active && active !== document.body && active.tagName !== 'DIALOG' && !active.classList.contains(styles.subView)) return;
       if (target?.isConnected && target.getClientRects().length) {
         target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'nearest' });
         if (document.activeElement === target) return;
       }
       const fallback = fallbackRef.current?.();
-      if (fallback?.isConnected && fallback.getClientRects().length) fallback.focus({ preventScroll: true });
+      if (fallback?.isConnected && fallback.getClientRects().length) {
+        fallback.focus({ preventScroll: true });
+        fallback.scrollIntoView({ block: 'nearest' });
+      }
     });
   }, []);
   useEffect(() => register?.(() => {
@@ -121,6 +125,10 @@ function syncStickyGroupHeaders(scroller: HTMLElement) {
   const edge = scroller.getBoundingClientRect().top + scroller.clientTop;
   let stuck = false;
   scroller.querySelectorAll<HTMLElement>('.setting-intro').forEach((intro) => {
+    if (!intro.getClientRects().length) {
+      if (intro.hasAttribute('data-pushed')) intro.removeAttribute('data-pushed');
+      return;
+    }
     const { top, bottom } = intro.getBoundingClientRect();
     const pushed = !intro.hasAttribute('data-solid-sticky') && top < edge - 0.5 && bottom > edge + 0.5;
     if (pushed !== intro.hasAttribute('data-pushed')) intro.toggleAttribute('data-pushed', pushed);

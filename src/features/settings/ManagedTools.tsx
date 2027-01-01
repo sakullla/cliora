@@ -21,6 +21,7 @@ export type ManagedToolsProps = {
   preservedUnknown: { id: string; profileCount: number }[];
   icons: Record<string, string>;
   busy: boolean;
+  hidden?: boolean;
   externalToolQuery?: { query: string; token: number } | null;
   onManagedChange: (id: string, checked: boolean) => Promise<boolean>;
   onIconChange: (toolId: string, dataUrl: string | null) => Promise<void>;
@@ -34,7 +35,7 @@ function focusAgents() {
   target.scrollIntoView({ block: 'start' });
 }
 
-export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, externalToolQuery, onManagedChange, onIconChange }: ManagedToolsProps) {
+export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, hidden, externalToolQuery, onManagedChange, onIconChange }: ManagedToolsProps) {
   const { t } = useTranslation();
   const toast = useToastContext();
   const id = useId();
@@ -142,7 +143,7 @@ export function ManagedTools({ tools, managed, icons, preservedUnknown, busy, ex
     if (error) root.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: 'nearest' });
   }, [error]);
 
-  return <section ref={root} id="settings-managed" className={'settings-group ' + styles.managed} aria-labelledby={id}>
+  return <section ref={root} id="settings-managed" className={'settings-group ' + styles.managed} aria-labelledby={id} hidden={hidden || undefined}>
     <div className="setting-intro managed-head" data-solid-sticky="">
       <h2 id={id}>
         {t('settings.managed.title')}

@@ -387,3 +387,158 @@ test('adding and editing a remote host uses an in-panel SettingsSubView with Esc
   await expect(page.locator('dialog[open]')).toHaveCount(1);
   await expect(editButton).toBeFocused();
 });
+
+test('SettingsSubView hides sibling sections and stays at the top of the viewport with many CLIs and many hosts', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.addInitScript(() => {
+    const tools = Array.from({ length: 10 }, (_, i) => ({
+      id: `cli-${i}`, name: `CLI Tool ${i + 1}`, interfaceFormats: [], yoloAvailable: false,
+      resumeLatestAvailable: false, projectModelOverride: false, launchForm: 'terminal',
+      launch: { state: 'available', reason: '' },
+    }));
+    const remoteTargets = Array.from({ length: 5 }, (_, i) => ({
+      id: `host-${i}`, name: `Server ${i + 1}`, host: `server-${i}.invalid`, port: 22,
+      user: 'ops', authMethod: 'key', defaultPath: `/srv/${i}`, enabled: true, createdAt: 1, updatedAt: 1,
+    }));
+    const endpoints = [{
+      id: 'ep-1', name: 'Office ACP', kind: 'http', url: 'https://acp.invalid/acp',
+      host: 'acp.invalid', secure: true, auth: 'none', credentialReference: null, http2PriorKnowledge: false,
+    }];
+    const customAgents = [{
+      id: 'agent-1', name: 'Local Helper', command: 'helper-cli', args: ['--acp'], cwd: null,
+      env: [], enabled: true, confirmed: true, probeCapabilities: true,
+      sourceUrl: null, packageSpec: null, version: '1.0.0', description: 'Helper',
+    }];
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: tools.map(t => t.id), theme: 'light', remote_ssh_enabled: true }, tools: [] };
+          if (command === 'list_cli_adapters') return { registered: tools, managedIds: tools.map(t => t.id), preservedUnknown: [] };
+          if (command === 'list_remote_targets') return remoteTargets.map(item => ({ ...item }));
+          if (command === 'list_remote_saved_passwords') return [];
+          if (command === 'list_local_remote_agents') return [];
+          if (command === 'acp_endpoints') return endpoints.map(item => ({ ...item }));
+          if (command === 'acp_custom_agents_list') return customAgents.map(item => ({ ...item }));
+          if (command === 'preview_ssh_config_import') return { sourcePath: '/fixtures/config', revision: 'rev-1', skippedPatterns: [], warnings: [], candidates: [] };
+          if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' };
+          if (command === 'get_tray_status') return { available: false, error: null };
+          if (command === 'query_prompts') return { items: [], total: 0, tags: [], nextOffset: null };
+          if (command === 'plugin:event|listen') return 0;
+          return [];
+        },
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  const body = page.locator('[data-settings-scroll]');
+  const topOffset = (region: Locator) => region.evaluate((el) => {
+    const scroller = el.closest('[data-settings-scroll]')!;
+    return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  });
+
+  // 1) tools category with 10 CLIs: opening add/edit custom agent hides ManagedTools and places subview at top.
+  await page.locator('[data-category=tools]').click();
+  const managed = page.locator('#settings-managed');
+  const agents = page.locator('#acp-custom-agents-settings');
+  await expect(managed.locator('[data-managed-id]')).toHaveCount(10);
+  await expect(agents.locator('[data-custom-agent-id="agent-1"]')).toBeVisible();
+
+  const addAgent = agents.getByRole('button', { name: '添加自定义 Agent' });
+  await addAgent.scrollIntoViewIfNeeded();
+  await addAgent.click();
+  const addAgentView = page.getByRole('region', { name: '添加自定义 Agent' });
+  await expect(addAgentView).toBeVisible();
+  await expect(managed).toBeHidden();
+  expect(await topOffset(addAgentView)).toBeLessThan(40);
+  await expect(addAgentView.getByLabel('显示名称')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(addAgentView).toHaveCount(0);
+  await expect(managed).toBeVisible();
+  await expect(addAgent).toBeFocused();
+  await expect(addAgent).toBeInViewport();
+
+  const editAgent = agents.getByRole('button', { name: /编辑 Agent/ }).first();
+  await editAgent.scrollIntoViewIfNeeded();
+  await editAgent.click();
+  const editAgentView = page.getByRole('region', { name: '编辑 Agent' });
+  await expect(editAgentView).toBeVisible();
+  await expect(managed).toBeHidden();
+  expect(await topOffset(editAgentView)).toBeLessThan(40);
+  await expect(editAgentView.getByLabel('显示名称')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(editAgentView).toHaveCount(0);
+  await expect(managed).toBeVisible();
+
+  // 2) hosts category with 5 hosts: opening ACP endpoint editor hides #settings-remote and #remote-ssh-settings.
+  await page.locator('[data-category=hosts]').click();
+  const remoteToggle = page.locator('#settings-remote');
+  const hostsPanel = page.locator('#remote-ssh-settings');
+  const endpointsPanel = page.locator('#acp-endpoint-settings');
+  await expect(hostsPanel.locator('li[data-index]')).toHaveCount(5);
+  await expect(endpointsPanel.locator('[data-endpoint-id="ep-1"]')).toBeVisible();
+
+  const addEndpoint = endpointsPanel.getByRole('button', { name: '添加端点' });
+  await addEndpoint.scrollIntoViewIfNeeded();
+  await addEndpoint.click();
+  const addEndpointView = page.getByRole('region', { name: '添加端点' });
+  await expect(addEndpointView).toBeVisible();
+  await expect(remoteToggle).toBeHidden();
+  await expect(hostsPanel).toBeHidden();
+  expect(await topOffset(addEndpointView)).toBeLessThan(40);
+  await expect(addEndpointView.getByLabel('显示名称')).toBeInViewport();
+  await expect(body.getByRole('region', { name: '添加端点' })).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(addEndpointView).toHaveCount(0);
+  await expect(remoteToggle).toBeVisible();
+  await expect(hostsPanel).toBeVisible();
+  await expect(addEndpoint).toBeFocused();
+  await expect(addEndpoint).toBeInViewport();
+
+  const editEndpoint = endpointsPanel.getByRole('button', { name: '编辑端点 Office ACP' });
+  await editEndpoint.scrollIntoViewIfNeeded();
+  await editEndpoint.click();
+  const editEndpointView = page.getByRole('region', { name: '编辑端点' });
+  await expect(editEndpointView).toBeVisible();
+  await expect(remoteToggle).toBeHidden();
+  await expect(hostsPanel).toBeHidden();
+  expect(await topOffset(editEndpointView)).toBeLessThan(40);
+  await page.keyboard.press('Escape');
+  await expect(editEndpointView).toHaveCount(0);
+  await expect(remoteToggle).toBeVisible();
+  await expect(hostsPanel).toBeVisible();
+
+  // 3) hosts category opening add host or SSH import hides #settings-remote and #acp-endpoint-settings.
+  const addHost = hostsPanel.getByRole('button', { name: '添加主机', exact: true });
+  await addHost.scrollIntoViewIfNeeded();
+  await addHost.click();
+  const addHostView = page.getByRole('region', { name: '添加远程主机' });
+  await expect(addHostView).toBeVisible();
+  await expect(remoteToggle).toBeHidden();
+  await expect(endpointsPanel).toBeHidden();
+  expect(await topOffset(addHostView)).toBeLessThan(40);
+  await addHostView.getByLabel('主机地址').fill('unsaved.invalid');
+  // Unsaved-changes guard cannot be bypassed via the hidden switch; Escape prompts to discard.
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('尚未保存的连接信息将丢失。')).toBeVisible();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await expect(addHostView).toHaveCount(0);
+  await expect(remoteToggle).toBeVisible();
+  await expect(endpointsPanel).toBeVisible();
+
+  const importSsh = hostsPanel.getByRole('button', { name: '从 SSH 配置导入' });
+  await importSsh.click();
+  const sshView = page.getByRole('region', { name: '从 SSH 配置文件导入主机' });
+  await expect(sshView).toBeVisible();
+  await expect(remoteToggle).toBeHidden();
+  await expect(endpointsPanel).toBeHidden();
+  expect(await topOffset(sshView)).toBeLessThan(40);
+  await page.keyboard.press('Escape');
+  await expect(sshView).toHaveCount(0);
+  await expect(remoteToggle).toBeVisible();
+  await expect(endpointsPanel).toBeVisible();
+});

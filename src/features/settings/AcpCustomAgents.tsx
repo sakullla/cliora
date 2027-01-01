@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { matchesWords, MatchedText, searchWords } from '../../components/MatchedText';
@@ -28,7 +28,7 @@ function agentReview(row: AcpCustomAgent, action: 'enable' | 'test', onConfirm: 
   };
 }
 
-export function AcpCustomAgents() {
+export function AcpCustomAgents({ onSubViewChange }: { onSubViewChange?: (active: boolean) => void } = {}) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<'local' | 'registry'>('local');
   const [agents, setAgents] = useState<AcpCustomAgent[]>([]);
@@ -182,6 +182,14 @@ export function AcpCustomAgents() {
     {t('settings.acpCustomAgents.add')}
   </Button>;
   const inSubView = Boolean(editing || review);
+  const onSubViewChangeRef = useRef(onSubViewChange);
+  onSubViewChangeRef.current = onSubViewChange;
+  useLayoutEffect(() => {
+    onSubViewChangeRef.current?.(inSubView);
+  }, [inSubView]);
+  useLayoutEffect(() => () => {
+    onSubViewChangeRef.current?.(false);
+  }, []);
   return <section ref={root} className={styles.panel} id="acp-custom-agents-settings" aria-labelledby="acp-custom-agents-title">
     <div className={styles.panel} hidden={inSubView}>
     <header className={styles.head}>

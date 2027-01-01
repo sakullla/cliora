@@ -163,8 +163,6 @@
   .detailActions { grid-column: 2; grid-row: 1; }
 }
 @container reader (max-width: 540px) {
-  .detailMeta[data-count] > span > span:has(> time),
-  .detailMeta[data-count] > span > span:has(> time) + [aria-hidden] { display: none; }
   .detailMeta span:has(> :is(.metaName, .metaButton)) { min-width: var(--space-6); }
 }
 .detailActions { display: flex; flex: none; align-items: center; gap: var(--space-0_5); }

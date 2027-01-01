@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Segmented, Switch, StatePanel } from '../../components/ui';
 import { getVersion } from '@tauri-apps/api/app';
@@ -216,8 +216,15 @@ function LanguageChoice({ value, disabled }: { value: AppLanguage; disabled: boo
 
 export function RemoteSshSettings({ enabled, busy, onChange, showHosts = true, showToggle = true, onOpenHosts }: { enabled: boolean; busy: boolean; onChange: (enabled: boolean) => void; showHosts?: boolean; showToggle?: boolean; onOpenHosts?: () => void }) {
   const { t } = useTranslation();
+  const [activeSubView, setActiveSubView] = useState<'hosts' | 'endpoints' | null>(null);
+  const onHostsSubView = useCallback((open: boolean) => {
+    setActiveSubView((current) => open ? 'hosts' : current === 'hosts' ? null : current);
+  }, []);
+  const onEndpointsSubView = useCallback((open: boolean) => {
+    setActiveSubView((current) => open ? 'endpoints' : current === 'endpoints' ? null : current);
+  }, []);
   if (showHosts && !showToggle) return enabled ? <RemoteHosts /> : null;
-  const toggle = <section className="settings-group" id={showHosts ? 'settings-remote' : 'remote-ssh-settings'}>
+  const toggle = <section className="settings-group" id={showHosts ? 'settings-remote' : 'remote-ssh-settings'} hidden={showHosts && activeSubView !== null ? true : undefined}>
     {!showHosts && <div className="setting-intro"><h2>{t('settings.remoteSsh.title')}</h2><p>{t('settings.remoteSsh.description')}</p></div>}
     {showToggle && <div className="setting-row">
       <span><strong>{t('settings.remoteSsh.enable')}</strong><small>{t(enabled ? 'settings.remoteSsh.enableHint' : 'settings.remoteSsh.description')}</small></span>
@@ -232,7 +239,11 @@ export function RemoteSshSettings({ enabled, busy, onChange, showHosts = true, s
   </section>;
   // Endpoints are their own transport, not an SSH host: the section stays
   // available whether or not remote SSH is enabled.
-  return showHosts ? <div className={styles.stack}>{toggle}{enabled && <RemoteHosts />}<AcpEndpoints /></div> : toggle;
+  return showHosts ? <div className={styles.stack}>
+    {toggle}
+    {enabled && <RemoteHosts hidden={activeSubView === 'endpoints'} onSubViewChange={onHostsSubView} />}
+    <AcpEndpoints hidden={activeSubView === 'hosts'} onSubViewChange={onEndpointsSubView} />
+  </div> : toggle;
 }
 
 const HOUR_MINUTE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -713,6 +724,7 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
   const language: AppLanguage = i18n.language === 'en' ? 'en' : 'zh';
   const pendingTheme = useRef<Theme | null>(null);
   const [saved, setSaved] = useState(false);
+  const [agentSubView, setAgentSubView] = useState(false);
   useEffect(() => {
     if (!pendingTheme.current) return;
     if (theme === pendingTheme.current) {
@@ -735,9 +747,9 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
   }
 
   if (pane === 'tools') return <div className={styles.stack}>
-    <ManagedTools tools={tools} managed={managed} icons={icons} preservedUnknown={preservedUnknown} busy={busy}
+    <ManagedTools tools={tools} managed={managed} icons={icons} preservedUnknown={preservedUnknown} busy={busy} hidden={agentSubView}
       externalToolQuery={externalToolQuery} onManagedChange={onManagedChange} onIconChange={onIconChange} />
-    {nativeAvailable && <AcpCustomAgents />}
+    {nativeAvailable && <AcpCustomAgents onSubViewChange={setAgentSubView} />}
   </div>;
 
   return <div className={styles.stack}>
