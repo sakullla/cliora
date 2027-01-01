@@ -25,7 +25,9 @@ const INLINE_HOSTS = 8;
 const stateIcon: Partial<Record<HostState, IconName>> = { ok: 'check', failed: 'alert' };
 const stateKey = { running: 'testing', ok: 'statusOk', failed: 'statusFailed', untested: 'statusUntested', disabled: 'statusDisabled' } as const;
 
-export function RemoteHostList({ targets, tests, passwords, focusHost, removing, onVisible, onTest, onCancelTest, onRecovery, onEdit, onRemove, onAgentImported }: {
+export function RemoteHostList({ hidden = false, targets, tests, passwords, focusHost, removing, onVisible, onTest, onCancelTest, onRecovery, onEdit, onRemove, onAgentImported }: {
+  /** Whether the list is hidden behind a settings sub-view while preserving search and filter state. */
+  hidden?: boolean;
   targets: RemoteTarget[];
   tests: Record<string, HostTest>;
   /** Whether a host has a saved password, for the hosts looked up so far. */
@@ -90,10 +92,10 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, removing,
       return range.sort((a, b) => a - b);
     },
   });
-  useLayoutEffect(() => { virtualizer.measure(); }, [density, virtualizer]);
+  useLayoutEffect(() => { if (!hidden) virtualizer.measure(); }, [hidden, density, virtualizer]);
   const items = virtualizer.getVirtualItems();
   const visible = items.map((item) => shown[item.index]?.id).filter(Boolean).join('\n');
-  useEffect(() => { if (visible) onVisible(visible.split('\n')); }, [visible, targets]);
+  useEffect(() => { if (!hidden && visible) onVisible(visible.split('\n')); }, [hidden, visible, targets]);
 
   useLayoutEffect(() => {
     if (!focusHost || focusHost === previousFocus.current) return;
@@ -108,6 +110,7 @@ export function RemoteHostList({ targets, tests, passwords, focusHost, removing,
 
   // Focus a row that may not be rendered yet: bring it into view, then take it on the render that has it.
   useEffect(() => {
+    if (hidden) return;
     const wanted = focusWanted.current;
     if (!wanted) return;
     const index = shown.findIndex((target) => target.id === wanted.id);

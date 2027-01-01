@@ -506,7 +506,7 @@ export function RemoteHosts({ hidden = false, onSubViewChange }: { hidden?: bool
     {!loaded && !loadError && <StatePanel state="loading" title={t('common.loading.note')} rows={3} twoLine />}
     {loaded && !loadError && !targets.length && <StatePanel layout="inline" state="empty"
       icon="server" title={t('settings.remoteSsh.emptyTitle')} detail={t('settings.remoteSsh.emptyDetail')} action={<div className={styles.emptyActions}>{add}{importSshBtn}</div>} />}
-    {!inSubView && targets.length > 0 && <RemoteHostList targets={targets} tests={tests} passwords={passwords} focusHost={lastEdited} removing={removing} onVisible={onVisible}
+    {targets.length > 0 && <RemoteHostList hidden={inSubView} targets={targets} tests={tests} passwords={passwords} focusHost={lastEdited} removing={removing} onVisible={onVisible}
       onTest={(target) => void test(target)} onCancelTest={cancelTest} onRecovery={(target) => setRecoveryState({ target, token: Date.now() })}
       onEdit={edit} onRemove={remove} onAgentImported={() => void reloadAgents()} />}
     <section className={styles.agentSection} aria-labelledby="remote-agents-title">
