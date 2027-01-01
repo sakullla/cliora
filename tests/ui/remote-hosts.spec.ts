@@ -542,3 +542,129 @@ test('SettingsSubView hides sibling sections and stays at the top of the viewpor
   await expect(remoteToggle).toBeVisible();
   await expect(endpointsPanel).toBeVisible();
 });
+
+test('SettingsSubView inside workbench host-manager GuideDialog intercepts Escape, guards unsaved/saving state, and resets scrollTop', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 640 });
+  await page.addInitScript(() => {
+    const targets = Array.from({ length: 8 }, (_, index) => ({
+      id: `host-${index}`,
+      name: `Remote ${index + 1}`,
+      host: `remote-${index}.invalid`,
+      port: 22,
+      user: 'ops',
+      authMethod: 'key',
+      defaultPath: `/srv/${index}`,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    const state = { holdSave: false, releaseSave: () => {} };
+    const descriptor = { id: 'codex', name: 'Codex', interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: false, projectModelOverride: false, launchForm: 'terminal', launch: { state: 'available', reason: '' } };
+    localStorage.setItem('cliora:remote-target', 'host-0');
+    Object.assign(window, {
+      isTauri: true,
+      __guideHostState: state,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light', remote_ssh_enabled: true }, tools: [] };
+          if (command === 'list_cli_adapters') return { registered: [descriptor], managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'list_remote_targets') return targets.map(item => ({ ...item }));
+          if (command === 'list_remote_saved_passwords') return [];
+          if (command === 'list_local_remote_agents') return [];
+          if (command === 'preview_ssh_config_import') return { sourcePath: '/fixtures/config', revision: 'rev-1', skippedPatterns: [], warnings: [], candidates: [] };
+          if (command === 'save_remote_target') {
+            if (state.holdSave) await new Promise<void>(resolve => { state.releaseSave = resolve; });
+            const incoming = args.target as typeof targets[number];
+            const saved = { ...incoming, id: incoming.id || 'host-new', createdAt: 1, updatedAt: 2 };
+            const existing = targets.findIndex(item => item.id === saved.id);
+            if (existing >= 0) targets[existing] = saved; else targets.push(saved);
+            return saved;
+          }
+          if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' };
+          if (command === 'get_tray_status') return { available: false, error: null };
+          if (command === 'query_prompts') return { items: [], total: 0, tags: [], nextOffset: null };
+          if (command === 'plugin:event|listen') return 0;
+          return [];
+        },
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await launcher.locator('.host-switcher-trigger[data-variant="chip"]').click();
+  await page.getByRole('button', { name: '管理远程主机…' }).click();
+
+  const guide = page.getByRole('dialog', { name: '管理远程主机…' });
+  await expect(guide).toBeVisible();
+  const addButton = guide.getByRole('button', { name: '添加主机', exact: true });
+  await expect(addButton).toBeVisible();
+
+  // 1) Unsaved changes + Escape must prompt to discard and keep the outer GuideDialog open.
+  await addButton.click();
+  const addView = guide.getByRole('region', { name: '添加远程主机' });
+  await expect(addView).toBeVisible();
+  await addView.getByLabel('主机地址').fill('unsaved.invalid');
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('尚未保存的连接信息将丢失。')).toBeVisible();
+  await expect(guide).toBeVisible();
+  // Pressing Escape inside ConfirmationHost dismisses only the confirmation dialog.
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('尚未保存的连接信息将丢失。')).toHaveCount(0);
+  await expect(addView).toBeVisible();
+  await expect(addView.getByLabel('主机地址')).toHaveValue('unsaved.invalid');
+  // Confirming discard closes only the sub-view and restores focus inside GuideDialog.
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  await expect(addView).toHaveCount(0);
+  await expect(guide).toBeVisible();
+  await expect(addButton).toBeFocused();
+
+  // 2) Scrolling down .guide-dialog-body and opening edit resets scrollTop to 0;
+  //    focusing the host <dialog> itself and pressing Escape exits only the sub-view.
+  const guideBody = guide.locator('.guide-dialog-body');
+  const lastEdit = guide.locator('li', { hasText: 'Remote 8' }).getByRole('button', { name: /编辑/ }).first();
+  await lastEdit.scrollIntoViewIfNeeded();
+  expect(await guideBody.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await lastEdit.click();
+  const editView = guide.getByRole('region', { name: '编辑主机' });
+  await expect(editView).toBeVisible();
+  expect(await guideBody.evaluate(el => el.scrollTop)).toBe(0);
+  await expect(editView.getByLabel('主机地址')).toBeInViewport();
+  await guide.evaluate(el => (el as HTMLElement).focus());
+  await page.keyboard.press('Escape');
+  await expect(editView).toHaveCount(0);
+  await expect(guide).toBeVisible();
+
+  // 3) In-flight save disables form controls (focus can drop to body): Escape must not close sub-view or GuideDialog.
+  await addButton.scrollIntoViewIfNeeded();
+  await addButton.click();
+  await expect(addView).toBeVisible();
+  await addView.getByLabel('主机地址').fill('saving.invalid');
+  await addView.getByLabel('用户名').fill('ops');
+  await addView.getByLabel('密码', { exact: true }).fill('fixture-secret');
+  await page.evaluate(() => { (window as any).__guideHostState.holdSave = true; });
+  await addView.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(addView.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(addView).toBeVisible();
+  await expect(guide).toBeVisible();
+  await page.evaluate(() => { (window as any).__guideHostState.holdSave = false; (window as any).__guideHostState.releaseSave(); });
+  await expect(addView).toHaveCount(0);
+  await expect(guide).toBeVisible();
+  await expect(guide).toContainText('saving.invalid');
+
+  // 4) SSH import sub-view exits on first Escape; second Escape closes the outer GuideDialog.
+  await guide.getByRole('button', { name: '从 SSH 配置导入' }).click();
+  const sshView = guide.getByRole('region', { name: '从 SSH 配置文件导入主机' });
+  await expect(sshView).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sshView).toHaveCount(0);
+  await expect(guide).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(guide).toHaveCount(0);
+});

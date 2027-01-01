@@ -40,6 +40,7 @@ export function SettingsSubView({ title, hint, onBack, onEscape, backDisabled = 
   const { t } = useTranslation();
   const titleId = useId();
   const register = useContext(SubViewEscapeContext);
+  const ime = useImeGuard();
   const view = useRef<HTMLDivElement>(null);
   // Capture the opener during initial render, before any child useLayoutEffect focuses a form field.
   const openerRef = useRef<HTMLElement | null>(typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -55,7 +56,7 @@ export function SettingsSubView({ title, hint, onBack, onEscape, backDisabled = 
     if (hidden) return;
     // A subview replaces its parent page. Do not inherit a scroll offset from a
     // button far down that page or let autofocus hide the back button.
-    const stage = view.current?.closest(`.${styles.body}`);
+    const stage = view.current?.closest(`.${styles.body}, .guide-dialog-body`);
     if (stage && view.current?.getClientRects().length) stage.scrollTop = 0;
   }, [hidden]);
   useEffect(() => {
@@ -92,7 +93,59 @@ export function SettingsSubView({ title, hint, onBack, onEscape, backDisabled = 
     (onEscapeRef.current ?? onBackRef.current)();
     return true;
   }), [register]);
-  return <div ref={view} tabIndex={-1} hidden={hidden || undefined} className={styles.subView} role="region" aria-labelledby={titleId}>
+  useEffect(() => {
+    if (register || hidden) return;
+    const node = view.current;
+    const hostDialog = node?.closest('dialog');
+    if (!node || !hostDialog) return;
+    // Outside SettingsModal (e.g. inside GuideDialog), catch Escape when focus is on
+    // the host dialog/chrome or fell back to document.body while a save disabled controls.
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (!hostDialog.open || !node.getClientRects().length) return;
+      const target = event.target;
+      if (target instanceof Node && node.contains(target)) return;
+      if ([...document.querySelectorAll('dialog[open]')].some((dialog) => dialog !== hostDialog)) return;
+      const insideHost = target instanceof Node && hostDialog.contains(target);
+      if (!insideHost && target !== document.body && target !== document.documentElement) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!disabledRef.current && !event.repeat) (onEscapeRef.current ?? onBackRef.current)();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [register, hidden]);
+
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (register || hidden) return;
+    if (ime.isImeEvent(event)) {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        if (!event.nativeEvent.isComposing) event.preventDefault();
+      }
+      return;
+    }
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    const node = view.current;
+    if (!node?.getClientRects().length) return;
+    if (event.target instanceof Element && event.target.closest('dialog') !== node.closest('dialog')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!disabledRef.current && !event.repeat) (onEscapeRef.current ?? onBackRef.current)();
+  }
+
+  return <div
+    ref={view}
+    tabIndex={-1}
+    hidden={hidden || undefined}
+    className={styles.subView}
+    role="region"
+    aria-labelledby={titleId}
+    onKeyDown={handleKeyDown}
+    onCompositionStart={ime.onCompositionStart}
+    onCompositionEnd={ime.onCompositionEnd}
+    onBlur={ime.reset}
+  >
     <header className={styles.subHead}>
       <IconButton
         className={styles.backBtn}
