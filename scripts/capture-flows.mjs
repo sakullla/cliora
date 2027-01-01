@@ -180,7 +180,7 @@ const distill = (kind) => async (page, t) => {
   await at(page, 'source');
   if (kind === 'prompt') return;
   if (kind === 'skill') await panel(page).locator('[data-distill-skill-name]').fill('code-review');
-  await panel(page).locator('[data-distill-preview]').click();
+  await panel(page).locator('[data-distill-save]').click();
   await page.locator('dialog[data-side-panel] [data-flow-step]:not([data-flow-step="source"])').waitFor();
 };
 async function openSkills(page, t) {
@@ -205,9 +205,16 @@ export const flowScenes = [
     await page.locator('[data-team-plan]').waitFor();
   } },
   { name: 'flows-compare', title: '对比 · 三个候选', install: installCompare, run: openCompare },
-  { name: 'flows-compare-finish', title: '对比 · 采用后清理', install: installCompare, run: async (page, t) => {
+  { name: 'flows-compare-adopted', title: '对比 · 采用后紧凑收尾条', install: installCompare, run: async (page, t) => {
     await openCompare(page, t);
     await page.locator('[data-compare-adopt="a"]').click();
+    await page.locator('[data-compare-adopted-chain]').waitFor();
+    await page.locator('[data-compare-cleanup-open]').waitFor();
+  } },
+  { name: 'flows-compare-finish', title: '对比 · 采用后清理抽屉', install: installCompare, run: async (page, t) => {
+    await openCompare(page, t);
+    await page.locator('[data-compare-adopt="a"]').click();
+    await page.locator('[data-compare-cleanup-open]').click();
     await page.locator('[data-compare-confirm-dirty]').first().waitFor();
   } },
   { name: 'flows-inbox', title: '收件箱 · 待处理请求', run: async (page, t) => {
@@ -228,12 +235,12 @@ export const flowScenes = [
     await page.getByRole('region', { name: t('首次使用引导') }).waitFor();
   } },
   ...[['prompt', '提示词'], ['memory', '记忆'], ['skill', 'Skill']].map(([kind, title]) => ({ name: `flows-distill-${kind}`, title: `提炼为${title}`, install: installFlows, run: distill(kind) })),
-  { name: 'flows-memory-copy', title: '记忆复制 · 差异', install: installFlows, run: async (page, t) => {
+  { name: 'flows-memory-copy', title: '记忆复制 · 冲突差异', install: installFlows, run: async (page, t) => {
     await openCli(page, 'Codex', t);
     await page.getByRole('tab', { name: t('记忆'), exact: true }).click();
     await page.locator('[data-entry-id="release-ritual"]').click();
     await page.locator('[data-memory-copy-cli]').click();
-    await panel(page).getByRole('button', { name: t('预览写入内容') }).click();
+    await panel(page).getByRole('button', { name: t('复制写入') }).click();
     await page.locator('dialog[data-side-panel] [data-write-preview]').waitFor();
   } },
   { name: 'flows-skill-remote', title: '远程 Skill · 批量预览', install: installFlows, run: async (page, t) => {
@@ -251,7 +258,7 @@ export const flowScenes = [
     await openCli(page, 'Codex', t);
     await page.getByRole('tab', { name: 'MCP', exact: true }).click();
     await page.getByRole('button', { name: t('批量探测连接') }).click();
-    for (const label of ['查看将执行的内容 ({{count}})', '开始探测 ({{count}})']) await panel(page).getByRole('button', { name: t(label, { count: 2 }) }).click();
+    await panel(page).getByRole('button', { name: t('开始探测 ({{count}})', { count: 2 }) }).click();
     await at(page, 'result');
     await panel(page).locator('[data-mcp-probe-row="issues"]').getByText('HTTP 502').waitFor();
   } },

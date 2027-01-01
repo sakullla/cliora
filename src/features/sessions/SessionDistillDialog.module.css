@@ -40,7 +40,7 @@
 
 .field > input:focus,
 .textarea:focus {
-  border-color: var(--control-line-hover);
+  border-color: var(--focus);
   background: var(--surface);
   outline: none;
 }
@@ -64,7 +64,7 @@
 }
 
 .pathRow > input:focus {
-  border-color: var(--control-line-hover);
+  border-color: var(--focus);
   background: var(--surface);
   outline: none;
 }

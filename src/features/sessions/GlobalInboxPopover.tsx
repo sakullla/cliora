@@ -484,10 +484,10 @@ export function GlobalInboxPanel({
                           <AcpRequestContent request={item.request} id={contentId} compact />
                           {hasInline ? (
                             <div className={styles.inlineButtons}>
-                              {eligible.deny && <Button size="sm" variant="ghost" data-inbox-inline-deny="" {...answerProps(item, 'deny')}>
+                              {eligible.deny && <Button size="sm" variant="ghost" data-inbox-inline-deny="" title={`${t('sessions.inboxInlineDeny')} (${modLabel}+${isMac ? 'Delete' : 'Backspace'})`} {...answerProps(item, 'deny')}>
                                 {t('sessions.inboxInlineDeny')}
                               </Button>}
-                              {eligible.approve && <Button size="sm" variant="secondary" data-inbox-inline-approve="" {...answerProps(item, 'approve')}>
+                              {eligible.approve && <Button size="sm" variant="secondary" data-inbox-inline-approve="" title={`${t('sessions.inboxInlineApprove')} (${modLabel}+Enter)`} {...answerProps(item, 'approve')}>
                                 {t('sessions.inboxInlineApprove')}
                               </Button>}
                             </div>

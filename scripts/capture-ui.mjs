@@ -402,13 +402,16 @@ export const uiAreaDefinitions = {
         },
       },
       {
-        name: 'remote-hosts', daily: true, title: '设置 · 远程 SSH 主机鉴权失败', state: 'remote host editor & auth failure',
+        name: 'remote-hosts', daily: true, title: '设置 · 远程 SSH 主机内嵌子视图与鉴权失败', state: 'in-place remote host editor subview & auth failure',
         mockOpts: (theme) => ({ theme, remoteHosts: true }),
         run: async (page, { t }) => {
           await openPage(page, t, '设置');
           await page.getByRole('tab', { name: t('远程主机'), exact: true }).click();
           await page.getByRole('button', { name: `${t('编辑')} 开发环境 · 远程 SSH`, exact: true }).click();
           const form = page.getByRole('form', { name: t('编辑主机'), exact: true });
+          await form.waitFor();
+          const openDialogs = await page.evaluate(() => document.querySelectorAll('dialog[open]').length);
+          if (openDialogs !== 1) throw new Error(`expected 1 open dialog for settings subview, got ${openDialogs}`);
           await page.evaluate(() => { window.__hostCapture.failure = true; });
           await form.getByRole('button', { name: t('测试连接'), exact: true }).click();
           await form.getByRole('status').filter({ hasText: 'Permission denied' }).waitFor();

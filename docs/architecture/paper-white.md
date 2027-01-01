@@ -9,11 +9,12 @@
 | Green | Work that runs or succeeded. Marks and progress use `--live`, words use `--success`, a tint is `--live-soft`. Never an action, a selection or a link. |
 | Amber | Something waits for a person. The dot is `--wait`, words use `--warning`. |
 | Red | Failed, or deletes. `--danger`. |
-| State | One dot plus a short word at the end of the row. An idle item says nothing. Color never stands alone: the word or the tooltip names the state. |
-| Selection, hover | `--selected` with a heavier title, `--row-hover`. A neutral grey, never blue. No bar, outline or tint. Focus is `--focus-ring`; a text input turns its border to `--focus` instead of adding a ring. A test rejects `--accent` in the outline or border of a focus rule. |
-| Rows | One line is `--row-h` (44px), two lines `--row-h-detail` (60px, a record) or `--row-h-config` (64px, a configuration). No rules between rows. Names stay on one line with an ellipsis. |
-| Session list | `--rail-row-h` (36px) without a gap between rows, `--space-2` between the icon and the name, `--rail-group-h` (28px) headings, `--rail-group-gap` between groups. |
-| Cards | Radius 14 (`--radius-lg`), one hairline or one fill, never both. A card inside a card has no frame. A panel is as high as its content. |
+| State | One dot plus a short word at the end of the row. An idle or normal item says nothing and carries no badge. Color never stands alone: the word or the tooltip names the state. |
+| Selection, hover | `--selected` (and `--selected-hover`) with a heavier title, `--row-hover`. A neutral grey, never blue. No bar, outline or tint. Focus is `--focus-ring`; a text input turns its border to `--focus` instead of adding a ring. A test rejects `--accent` in the outline or border of a focus rule. |
+| Rows | One line is `--row-h` (44px), two lines `--row-h-detail` (60px, a record) or `--row-h-config` (64px, a configuration). No surrounding borders or rules between rows. Names stay on one line with an ellipsis. |
+| Session list | `--rail-row-h` (36px) without a gap between rows, `--space-2` between the icon and the name, `--rail-group-h` (28px) headings (no heavy filled pills), `--rail-group-gap` between groups. |
+| Cards | Radius 14 (`--radius-lg`), at most one hairline or one fill, never both. A card inside a card has no frame (no nested grey-in-white-in-grey boxes). A panel is as high as its content. |
+| Copy | Plain user-facing language without engineering disclaimers, internal validation notes, or long read-only explanations. Show one concise warning only before a real risk or irreversible action; keep technical detail on demand. |
 | Shadow | Overlays (`--shadow-md`, `--shadow-lg`) and the home prompt only. |
 | Secondary actions | Hidden until the row is hovered or focused, always visible on touch (`@media (hover: none)`). Hide them with `opacity`, so Tab reaches them, and list them in the row's More menu too. They lie over the time or reserve no space. |
 | Type | Page title `--fs-page` 22, home greeting `--fs-hero` 26, object title `--fs-title` 15, body `--fs-body` 14, notes `--fs-caption` 12. `--font-mono` is for terminals, code and commands; paths, branches and numbers use the normal face. |
@@ -23,15 +24,21 @@ Sizes above are the standard density. Compact and relaxed restate the same token
 
 `--info` is a neutral note, not a color. Charts have their own `--chart-*` hues. A terminal can have the other theme than the app, so its chrome takes `--term-focus` and `--term-link`.
 
-## Side panel
+## Side panel & settings sub-views
 
-`src/components/SidePanel.tsx` is a modal panel at the right edge for a flow beside its page: title, hint, back, footer. Up to 760px of window width it takes the whole window. `closeDisabled` holds it open during a write, against Escape too. The focus returns to the control that opened it; pass `fallbackFocus` when that control can be removed or disabled meanwhile. `GuideDialog` shares this behavior through `useModalSurface`. Do not open one over the other.
+`src/components/SidePanel.tsx` is a modal panel at the right edge for a flow beside its page: title, hint, back, footer, in three width presets (`size="narrow" | "medium" | "wide"`, 440 / 540 / 720px; forms and lists default to `medium`, side-by-side diffs use `wide`). Up to 760px of window width it takes the whole window. `closeDisabled` holds it open during a write, against Escape too. The focus returns to the control that opened it; pass `fallbackFocus` when that control can be removed or disabled meanwhile. `GuideDialog` shares this behavior through `useModalSurface`. Do not open one modal over another.
 
-The flows that write something (distilling a record, copying a memory, importing or updating Skills, probing MCP servers) use `FlowPanel` in it: source, preview, confirm, result. A change a person made is asked about before it is lost; a value chosen for them is not. A panel steps aside while its page is hidden and comes back as it was.
+The flows that write or probe something (distilling a record, copying a memory, importing or updating Skills, probing MCP servers) use `FlowPanel` inside `SidePanel` without a fixed 4-step progress bar. Conflict-free saves and batch probes go directly to the result in one step; only overwriting an existing entry, deleting bundled files, or reviewing remote changes expands to a `wide` diff confirmation view. A change a person made is asked about inline in the footer (`[data-flow-leave]`) before it is lost; a value chosen for them is not. A panel steps aside while its page is hidden and comes back as it was.
+
+Inside Settings, secondary editors and importers (remote hosts, SSH config import, ACP endpoints, custom agents) render in-place via `SettingsSubView` (`src/features/settings/SettingsLayout.tsx`) with a back button and Escape handling, never as a second `GuideDialog` stacked on top of Settings.
 
 ## Teams and comparisons
 
-A team, a new team and a comparison are views of the main area (`src/features/sessions/stageView.ts`), not dialogs. The panes stay mounted below them, and choosing any session, from wherever, returns to the sessions. What needs a person stands first, the work after it, and what is finished is folded. Each view has one primary button.
+A team, a new team and a comparison are views of the main area (`src/features/sessions/stageView.ts`), not dialogs. The panes stay mounted below them, and choosing any session, from wherever, returns to the sessions. Each view has at most one primary button.
+
+A team workspace is a single-primary-focus full-width canvas without a permanent 1/3-width right pane. A single-row top bar carries the team name, status and progress, the view switcher (Tasks / Graph / Activity / Members), one primary action, and a More menu (goal details, usage and limits, switch/new/disband). Pending approvals, failures, conflicts and limit notices condense into a compact top action strip (`TeamAttention`, using compact `AcpRequestContent` and folding beyond three items; zero height when empty). Task details, task editing, goal details and usage/limits open on demand in a `SidePanel` and restore focus on close. The task graph fills the canvas and auto-fits the viewport with a floating corner control bar. A new team (`TeamLaunchDialog`) is a centered single-focus page: borderless goal input, starter team presets, borderless summary member rows that expand in place on click, and a single-line pre-launch summary without a multi-line disclaimer box.
+
+A comparison (`CompareWorkspace`) integrates metrics into compact column headers without duplicate labels, uses toggle chips for follow-up targets, and after adopting a candidate shows only a compact single-row bar (primary Twiglane review + secondary worktree cleanup button) while keeping destructive cleanup details and confirmation in an on-demand `SidePanel`.
 
 Agent teams are off by default (`agent_teams_enabled`), and every place that offers one reads that switch. While the sessions are still being read, or could not be, no member and no candidate is shown as ended.
 

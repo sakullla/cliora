@@ -5,9 +5,12 @@ import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixture
 import { openCli } from './cli-switcher';
 import { expect, test } from './sharedPage';
 
-// The six flows of R8 share one panel: source, preview, confirm, result. Synthetic IPC only.
+// The six flows of R6 share one direct-to-result FlowPanel (no 4-step stepper; wide diff confirmation only on conflict/overwrite). Synthetic IPC only.
 const panel = (page: Page) => page.locator('dialog[data-side-panel]');
-const step = (page: Page, name: string) => expect(panel(page).locator('[data-flow-step]')).toHaveAttribute('data-flow-step', name);
+const step = async (page: Page, name: string) => {
+  await expect(panel(page).locator('[data-flow-step]')).toHaveAttribute('data-flow-step', name);
+  await expect(panel(page).locator('ol')).toHaveCount(0);
+};
 const flow = <T>(page: Page, run: (state: any) => T) => page.evaluate(`(${run})(window.__flow)`) as Promise<T>;
 const calls = (page: Page, command: string) => page.evaluate(name => (window as any).__flow.log.filter((item: any) => item.command === name).map((item: any) => item.args), command);
 
@@ -56,14 +59,14 @@ async function openCopy(page: Page) {
   await step(page, 'source');
   return opener;
 }
-for (const kind of ['memory', 'skill'] as const) test(`closing an untouched ${kind} draft, and staying after a save, return the focus to its button`, async ({ page }) => {
+for (const kind of ['memory', 'skill'] as const) test(`closing an untouched ${kind} draft, and staying after a direct save, return the focus to its button`, async ({ page }) => {
   const opener = await distill(page, kind);
+  await expect(panel(page)).toHaveAttribute('data-size', 'medium');
   await page.keyboard.press('Escape');
   await expect(panel(page)).toHaveCount(0);
   await expect(opener).toBeFocused();
   await opener.click();
-  await panel(page).locator('[data-distill-preview]').click();
-  await panel(page).locator('[data-distill-confirm]').click();
+  await panel(page).locator('[data-distill-save]').click();
   await step(page, 'result');
   await panel(page).getByRole('button', { name: '留在这里' }).click();
   await expect(opener).toBeFocused();
@@ -85,16 +88,14 @@ async function guardsDraft(page: Page, field: Locator, text: string) {
   await expect(field).toHaveValue(text);
 }
 
-test('a prompt draft is guarded, cannot be saved twice, and opens in the library', async ({ page }) => {
+test('a prompt draft is guarded, saves directly in one step without double-write, and opens in the library', async ({ page }) => {
   const opener = await distill(page, 'prompt');
   await panel(page).getByRole('button', { name: '取消' }).click();
   await expect(panel(page)).toHaveCount(0);
   await expect(opener).toBeFocused();
   await opener.click();
   await guardsDraft(page, panel(page).locator('[data-distill-title]'), '配置继承检查');
-  await panel(page).locator('[data-distill-preview]').click();
-  await step(page, 'preview');
-  await expect(panel(page).locator('[data-write-preview="new"]')).toContainText('命名配置可以继承');
+  await expect(panel(page)).toHaveAttribute('data-size', 'medium');
   await page.evaluate(() => {
     const api = (window as any).__TAURI_INTERNALS__; const { invoke } = api;
     api.invoke = async (command: string, args: any) => {
@@ -102,10 +103,10 @@ test('a prompt draft is guarded, cannot be saved twice, and opens in the library
       return invoke(command, args);
     };
   });
-  await panel(page).locator('[data-distill-confirm]').dblclick();
-  await step(page, 'confirm');
-  await page.keyboard.press('Escape');
+  await panel(page).locator('[data-distill-save]').dblclick();
   await expect(panel(page).getByRole('button', { name: '关闭' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toBeVisible();
   await page.evaluate(() => (window as any).finishSave());
   await step(page, 'result');
   expect(await page.evaluate(() => (window as any).saves)).toBe(1);
@@ -138,7 +139,7 @@ test('a memory target chosen by hand is asked about before it is lost, one chose
   await expect(panel(page)).toHaveCount(0);
 });
 
-test('a memory target that vanishes takes its preview with it', async ({ page }) => {
+test('a memory target that vanishes drops its conflict diff confirmation', async ({ page }) => {
   await page.addInitScript(() => {
     const api = (window as any).__TAURI_INTERNALS__;
     const { invoke, transformCallback } = api;
@@ -151,15 +152,18 @@ test('a memory target that vanishes takes its preview with it', async ({ page })
   });
   await page.reload();
   await distill(page, 'memory');
-  await panel(page).locator('[data-distill-preview]').click();
-  await step(page, 'preview');
+  await panel(page).locator('[data-distill-memory-id]').fill('release-ritual');
+  await flow(page, state => { state.memories.codex['release-ritual'] = '# Existing ritual\n'; });
+  await panel(page).locator('[data-distill-save]').click();
+  await step(page, 'confirm');
+  await expect(panel(page)).toHaveAttribute('data-size', 'wide');
   const before = await flow(page, state => state.count('save_memory'));
   await flow(page, state => { delete state.memories.codex; });
   // Settings imported in another window read the catalog again.
   await page.evaluate(() => (window as any).__portableChanged());
   await expect(panel(page).locator('[data-distill-moved]')).toContainText('Claude Code');
   await step(page, 'source');
-  await expect(panel(page).locator('[data-distill-confirm]')).toHaveCount(0);
+  await expect(panel(page).locator('[data-distill-confirm-overwrite]')).toHaveCount(0);
   expect(await flow(page, state => state.count('save_memory'))).toBe(before);
 });
 
@@ -189,8 +193,9 @@ test('a memory conflict is compared again when it changes, masks both sides, and
   await body.fill('# Release ritual\n\nTag before the build.\ntoken: canary-incoming\n');
   // The CLI of the record is the target, so the entry of Codex is what gets replaced.
   await flow(page, state => { state.memories.codex['release-ritual'] = '# Release ritual\n\nTag before the build.\ntoken: canary-current\n'; });
-  await panel(page).locator('[data-distill-preview]').click();
+  await panel(page).locator('[data-distill-save]').click();
   await step(page, 'confirm');
+  await expect(panel(page)).toHaveAttribute('data-size', 'wide');
   const preview = panel(page).locator('[data-write-preview="replace"]');
   await expect(preview.locator('[data-write-hidden]')).toHaveText('有 1 处被遮盖的内容与现有文件不同，写入后会被替换。这里不显示原值。');
   await expect(preview).toContainText('其余内容相同，只有被遮盖的内容不同');
@@ -213,7 +218,7 @@ test('an empty file at the destination is replaced, not created, and a vanished 
   await flow(page, state => { state.memories.codex.blank = ''; });
   await distill(page, 'memory');
   await panel(page).locator('[data-distill-memory-id]').fill('blank');
-  await panel(page).locator('[data-distill-preview]').click();
+  await panel(page).locator('[data-distill-save]').click();
   const preview = panel(page).locator('[data-write-preview]');
   await expect(preview).toHaveAttribute('data-write-preview', 'replace');
   await expect(preview).not.toContainText('目标位置没有同名文件');
@@ -232,11 +237,12 @@ test('a Skill draft says what it replaces, asks again after a refusal, and opens
   // The preview stays closed for a name that is no directory, and the reason is there.
   await panel(page).locator('[data-distill-skill-name]').fill('Code Review');
   await expect(panel(page).locator('[data-distill-name-invalid]')).toContainText('小写字母');
-  await expect(panel(page).locator('[data-distill-preview]')).toBeDisabled();
+  await expect(panel(page).locator('[data-distill-save]')).toBeDisabled();
   await guardsDraft(page, panel(page).locator('[data-distill-skill-name]'), 'code-review');
   await expect(panel(page).locator('[data-distill-name-invalid]')).toHaveCount(0);
-  await panel(page).locator('[data-distill-preview]').click();
+  await panel(page).locator('[data-distill-save]').click();
   await step(page, 'confirm');
+  await expect(panel(page)).toHaveAttribute('data-size', 'wide');
   // Against the text that is there now, with the files that go away by name.
   await expect(panel(page).locator('[data-write-preview="replace"]')).toContainText('Version review-1');
   await expect(panel(page).locator('[data-distill-removed]')).toContainText('覆盖后会删除这 2 个文件');
@@ -273,8 +279,9 @@ test('a memory copy shows its path, the differences and the targets it cannot us
   await panel(page).getByRole('button', { name: '继续编辑' }).click();
   await guardsDraft(page, panel(page).getByRole('textbox'), 'release-copy');
   await panel(page).getByRole('textbox').fill('release-ritual');
-  await panel(page).getByRole('button', { name: '预览写入内容' }).click();
+  await panel(page).getByRole('button', { name: '复制写入' }).click();
   await step(page, 'confirm');
+  await expect(panel(page)).toHaveAttribute('data-size', 'wide');
   await expect(panel(page).locator('[data-write-preview="replace"]')).toContainText('Tag before the build.');
   expect(await panel(page).evaluate(node => node.innerHTML)).not.toContain('canary-current');
   expect(await calls(page, 'save_memory')).toHaveLength(0);
@@ -284,9 +291,8 @@ test('a memory copy shows its path, the differences and the targets it cannot us
   await expect(opener).toBeFocused();
   await opener.click();
   await panel(page).getByRole('textbox').fill('release-second');
-  await panel(page).getByRole('button', { name: '预览写入内容' }).click();
-  await step(page, 'preview');
   await panel(page).getByRole('button', { name: '复制写入' }).click();
+  await step(page, 'result');
   await panel(page).getByRole('button', { name: '打开新记忆' }).click();
   await expect(page.locator('[data-entry-id="release-second"]')).toHaveAttribute('aria-current', 'true');
   expect((await calls(page, 'list_all_memories')).at(-1).toolId).toBe('claude_code');
@@ -409,12 +415,12 @@ test('update checks run one at a time, stop, retry, and apply only a reviewed di
   await expect(opener).toBeFocused();
 });
 
-test('a probe names its programs first, reports each result and retries one', async ({ page }) => {
+test('a probe starts directly from the source list, reports each result and retries one', async ({ page }) => {
   await flow(page, state => { state.fail['probe:issues'] = '连接被拒绝'; });
   const opener = await openMcp(page);
   await opener.click();
+  await step(page, 'source');
   await expect(panel(page)).toContainText('已选 2 / 3');
-  await panel(page).getByRole('button', { name: '查看将执行的内容 (2)' }).click();
   await expect(panel(page)).toContainText('探测会启动所选配置中的本机程序，或连接所选的远端地址');
   await expect(panel(page)).toContainText('https://mcp.example.test/issues');
   expect(await calls(page, 'probe_mcp_server')).toHaveLength(0);
@@ -436,7 +442,6 @@ test('a probe closed while running stops, and reopening shows the same queue unt
   const opener = await openMcp(page);
   await opener.click();
   await panel(page).getByRole('button', { name: '全选' }).click();
-  await panel(page).getByRole('button', { name: '查看将执行的内容 (3)' }).click();
   await panel(page).getByRole('button', { name: '开始探测 (3)' }).click();
   await expect.poll(() => flow(page, state => state.waiting('probe_mcp_server'))).toBe(2);
   await panel(page).locator('footer').getByRole('button', { name: '关闭' }).click();
@@ -453,7 +458,6 @@ test('a result that arrives after the entries were read again is dropped, with t
   await flow(page, state => { state.hold.probe_mcp_server = true; });
   const opener = await openMcp(page);
   await opener.click();
-  await panel(page).getByRole('button', { name: '查看将执行的内容 (2)' }).click();
   await panel(page).getByRole('button', { name: '开始探测 (2)' }).click();
   await expect.poll(() => flow(page, state => state.waiting('probe_mcp_server'))).toBe(2);
   await panel(page).locator('footer').getByRole('button', { name: '关闭' }).click();
@@ -475,7 +479,6 @@ test('a result that ends behind a closed panel still reaches its unchanged entry
   await flow(page, state => { state.hold.probe_mcp_server = true; });
   const opener = await openMcp(page);
   await opener.click();
-  await panel(page).getByRole('button', { name: '查看将执行的内容 (2)' }).click();
   await panel(page).getByRole('button', { name: '开始探测 (2)' }).click();
   await expect.poll(() => flow(page, state => state.waiting('probe_mcp_server'))).toBe(2);
   await panel(page).locator('footer').getByRole('button', { name: '关闭' }).click();

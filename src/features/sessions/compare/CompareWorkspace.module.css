@@ -194,6 +194,7 @@
 }
 .targetChip:hover:not([data-disabled]) { background: var(--row-hover); color: var(--text-2); }
 .targetChip[data-selected] { background: var(--selected); color: var(--text); font-weight: var(--fw-medium); }
+.targetChip[data-selected]:hover:not([data-disabled]) { background: var(--selected-hover); color: var(--text); }
 .targetChip[data-disabled] { opacity: 0.55; cursor: not-allowed; }
 .targetChip:has(> input:focus-visible) { outline: var(--focus-ring); outline-offset: 1px; }
 .targetChip > input[type='checkbox'] {
