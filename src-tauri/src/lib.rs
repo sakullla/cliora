@@ -931,19 +931,21 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         window_state::flush(app);
         mobile_remote::shutdown();
         run_exit_checkpoint_once(app);
+        // Shut down team runtime before closing ACP/PTY transports so child exit
+        // callbacks cannot overwrite live members as stopped or downgrade verifying tasks.
+        team::shutdown();
         acp::shutdown();
         session_host::shutdown();
-        team::shutdown();
         remote::agent_pool::shutdown_all();
     } else if matches!(event, tauri::RunEvent::Exit) {
         // Quitting from the macOS application menu or Dock skips ExitRequested.
         window_state::flush(app);
         run_exit_checkpoint_once(app);
         // Double-cleanup safety net to guarantee quick-tunnel and remote listeners never leak.
+        team::shutdown();
         mobile_remote::shutdown();
         acp::shutdown();
         session_host::shutdown();
-        team::shutdown();
         remote::agent_pool::shutdown_all();
     }
     #[cfg(target_os = "macos")]

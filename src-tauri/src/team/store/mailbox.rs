@@ -355,6 +355,11 @@ pub(in crate::team) static DEFERRED_BY_ID: LazyLock<String> =
     LazyLock::new(|| format!("{DEFERRED} AND r.message_id = ?3"));
 pub(in crate::team) static DEFERRED_HEAD: LazyLock<String> =
     LazyLock::new(|| format!("{DEFERRED} AND r.message_id IS NOT ?3 ORDER BY r.rowid LIMIT ?4"));
+pub(in crate::team) static DEFERRED_HEAD_SYSTEM_OR_HUMAN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{DEFERRED} AND b.from_member_id IS NULL AND r.message_id IS NOT ?3 ORDER BY r.rowid LIMIT ?4"
+    )
+});
 
 // Reserve once per recipient. An idle callback racing resume or another
 // notification must not consume a second turn for the same messages.
@@ -385,17 +390,28 @@ pub(in crate::team) fn begin_delivery(
         // Avoid ordering every pending body by a computed expression. A
         // live message gets a point lookup. Read only the remaining slots
         // from the front of this recipient's deferred queue.
+        // In semi_auto/manual mode, only system/human mail (from_member_id IS NULL)
+        // is eligible for automatic wake delivery; member-to-member mail waits in inbox.
+        let auto_mode = team.orchestration_mode() == crate::team::dag::OrchestrationMode::Auto;
         let newest = if let Some(id) = immediate {
             let row = tx.prepare_cached(&DEFERRED_BY_ID)
                 .map_err(|e| e.to_string())?
                 .query_row(params![member_id, team_id, id], map_mailbox_row).optional()
                 .map_err(|e| e.to_string())?.transpose()?;
-            if row.is_none() { return Ok(WakeReservation::Empty); }
-            row
+            let Some(msg) = row else { return Ok(WakeReservation::Empty); };
+            if !auto_mode && msg.from_member_id.is_some() {
+                return Ok(WakeReservation::Empty);
+            }
+            Some(msg)
         } else { None };
         let mut batch = Vec::with_capacity(MAX_WAKE_BATCH as usize);
         {
-            let mut stmt = tx.prepare_cached(&DEFERRED_HEAD).map_err(|e| e.to_string())?;
+            let sql = if auto_mode {
+                &*DEFERRED_HEAD
+            } else {
+                &*DEFERRED_HEAD_SYSTEM_OR_HUMAN
+            };
+            let mut stmt = tx.prepare_cached(sql).map_err(|e| e.to_string())?;
             let slots = MAX_WAKE_BATCH - i64::from(newest.is_some());
             let rows = stmt.query_map(params![member_id, team_id, immediate, slots], map_mailbox_row)
                 .map_err(|e| e.to_string())?;
@@ -508,5 +524,60 @@ pub(in crate::team) fn finish_delivery(
         let tripped = limits::finish_wake_tx(&tx, member, None, prompt_bytes, batch.len())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(tripped)
+    })
+}
+
+/// Remove a pre-inserted mailbox message (and its cascading receipts) when
+/// a recovery bind fails before the member session becomes live.
+pub(in crate::team) fn delete_mailbox_message(
+    db: &Database,
+    team_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM agent_team_mailbox WHERE id = ?1 AND team_id = ?2",
+                params![message_id, team_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if deleted > 0 {
+            tx.execute(
+                "UPDATE agent_teams
+                 SET mailbox_count = CASE WHEN mailbox_count > 0 THEN mailbox_count - 1 ELSE 0 END
+                 WHERE id = ?1",
+                [team_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// Returns whether any ACP recipient still has a pending (`deferred`/`waking`)
+/// unread receipt for `message_id`, used to release staged attachment payloads
+/// as soon as all ACP recipients have received them.
+pub(in crate::team) fn has_pending_acp_receipts(
+    db: &Database,
+    message_id: &str,
+) -> Result<bool, String> {
+    db.with_read_connection(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM agent_team_mailbox_receipts r
+                JOIN agent_team_members m ON m.id = r.member_id
+                WHERE r.message_id = ?1
+                  AND r.state IN ('deferred', 'waking')
+                  AND r.read_at IS NULL
+                  AND m.launch_mode = 'acp'
+            )",
+            [message_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
     })
 }

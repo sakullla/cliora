@@ -436,6 +436,15 @@ export type CompleteTaskResult = {
   escalatedToHuman: boolean;
 };
 
+export type TeamSendMessageOptions = {
+  fromMemberId?: string | null;
+  toMemberId?: string | null;
+  taskId?: string | null;
+  kind?: MailboxKind | null;
+  inboxOnly?: boolean;
+  attachments?: AcpAttachment[];
+};
+
 export type SendMessageResult = {
   message: TeamMailboxRecord;
   deliveries: Array<[string, WakeDelivery]>;

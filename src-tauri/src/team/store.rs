@@ -616,6 +616,7 @@ pub fn create_team(db: &Database, input: CreateTeamInput) -> Result<TeamDetail, 
     if name.is_empty() {
         return Err("团队名称不能为空".into());
     }
+    crate::acp::validate_team_attachments(&input.initial_attachments)?;
     let goal = clean_text(&input.goal, 4096);
     let max_concurrency = input.max_concurrency.unwrap_or(DEFAULT_MAX_CONCURRENCY);
     let max_auto_rounds = input.max_auto_rounds.unwrap_or(DEFAULT_MAX_AUTO_ROUNDS);
@@ -682,6 +683,43 @@ pub fn create_team(db: &Database, input: CreateTeamInput) -> Result<TeamDetail, 
         tx.commit().map_err(|e| format!("提交创建团队事务失败：{e}"))?;
         Ok(())
     })?;
+
+    let detail = get_team_detail(db, &team_id)?;
+    if !input.initial_attachments.is_empty() {
+        if detail.tasks.is_empty() {
+            super::stage_initial_attachments(&team_id, input.initial_attachments);
+        } else if let Some(lead) = detail.members.iter().find(|m| m.is_lead) {
+            let body = if goal.is_empty() {
+                format!(
+                    "建队时附带了 {} 项初始目标附件，请结合初始任务一起处理。",
+                    input.initial_attachments.len()
+                )
+            } else {
+                format!(
+                    "建队初始目标：{}\n\n已附带 {} 项初始目标附件，请结合初始任务一起处理。",
+                    dag::truncate_utf8(&goal, 1200),
+                    input.initial_attachments.len()
+                )
+            };
+            if let Ok(msg) = insert_mailbox(
+                db,
+                InsertMailboxParams {
+                    team_id: &team_id,
+                    from_member_id: None,
+                    to_member_id: Some(&lead.id),
+                    task_id: None,
+                    kind: MailboxKind::Direct,
+                    subject: "团队初始目标附件",
+                    body: &body,
+                    delivery_state: DeliveryState::Deferred,
+                },
+            ) {
+                super::stage_message_attachments(&team_id, &msg.id, input.initial_attachments);
+            }
+        } else {
+            super::stage_initial_attachments(&team_id, input.initial_attachments);
+        }
+    }
 
     get_team_detail(db, &team_id)
 }
@@ -886,16 +924,18 @@ pub fn remove_member(db: &Database, team_id: &str, member_id: &str) -> Result<()
                 "SELECT EXISTS(
                     SELECT 1 FROM agent_team_tasks
                     WHERE team_id = ?1
-                      AND status IN ('in_progress', 'verifying')
-                      AND (claimed_by_member_id = ?2
-                           OR json_extract(verification_gate_json, '$.reviewerMemberId') = ?2)
+                      AND (
+                        (status IN ('in_progress', 'verifying') AND claimed_by_member_id = ?2)
+                        OR (status NOT IN ('completed', 'failed', 'cancelled')
+                            AND json_extract(verification_gate_json, '$.reviewerMemberId') = ?2)
+                      )
                 )",
                 params![team_id, member_id],
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
         if has_active_task {
-            return Err("该成员当前关联进行中或待复核任务，请先改派或完成后再移除".into());
+            return Err("该成员当前关联进行中任务或未完成任务的复核门禁，请先改派或调整复核人后再移除".into());
         }
         tx.execute(
             "DELETE FROM agent_team_members WHERE id = ?1 AND team_id = ?2",
@@ -922,7 +962,9 @@ pub fn delete_team(db: &Database, team_id: &str) -> Result<(), String> {
             .map_err(|e| format!("删除历史团队失败：{e}"))?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
-    })
+    })?;
+    super::clear_team_attachments(team_id);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3466,7 +3508,10 @@ pub(super) use mailbox::{DEFERRED, DEFERRED_BY_ID, DEFERRED_HEAD};
 mod requests;
 pub(super) use requests::Request;
 pub use mailbox::{insert_mailbox, read_inbox, InsertMailboxParams};
-pub(super) use mailbox::{begin_delivery, finish_delivery, get_message, insert_mailbox_once, read_inbox_page, WakeReservation};
+pub(super) use mailbox::{
+    begin_delivery, delete_mailbox_message, finish_delivery, get_message, has_pending_acp_receipts,
+    insert_mailbox_once, read_inbox_page, WakeReservation,
+};
 
 mod limits;
 mod leases;
@@ -3692,11 +3737,20 @@ pub fn recover_on_startup(db: &Database) -> Result<StartupRecoveryReport, String
 
         // Roll back unread `waking` AND unread `delivered` receipts so recovered
         // sessions receive any message they had not acknowledged before exit.
+        // Strictly scoped to live (`active`/`paused`/`waiting_human`) teams so
+        // historical terminal teams are never modified on startup.
         let rolled_back_receipts = tx
             .execute(
                 "UPDATE agent_team_mailbox_receipts
                  SET state = 'deferred'
-                 WHERE state = 'waking' OR (state = 'delivered' AND read_at IS NULL)",
+                 WHERE (state = 'waking' OR (state = 'delivered' AND read_at IS NULL))
+                   AND message_id IN (
+                     SELECT id FROM agent_team_mailbox
+                     WHERE team_id IN (
+                       SELECT id FROM agent_teams
+                       WHERE status IN ('active', 'paused', 'waiting_human')
+                     )
+                   )",
                 [],
             )
             .map_err(|e| e.to_string())?;
@@ -3705,6 +3759,10 @@ pub fn recover_on_startup(db: &Database) -> Result<StartupRecoveryReport, String
                 "UPDATE agent_team_mailbox
                  SET delivery_state = 'deferred'
                  WHERE delivery_state IN ('pending', 'delivered')
+                   AND team_id IN (
+                     SELECT id FROM agent_teams
+                     WHERE status IN ('active', 'paused', 'waiting_human')
+                   )
                    AND id IN (
                      SELECT DISTINCT message_id FROM agent_team_mailbox_receipts
                      WHERE state = 'deferred' AND read_at IS NULL
@@ -3759,7 +3817,11 @@ pub fn recover_on_startup(db: &Database) -> Result<StartupRecoveryReport, String
                      last_session_id = COALESCE(session_id, last_session_id),
                      session_id = NULL,
                      updated_at = ?1
-                 WHERE status IN ('busy', 'waiting_approval') OR session_id IS NOT NULL",
+                 WHERE team_id IN (
+                     SELECT id FROM agent_teams
+                     WHERE status IN ('active', 'paused', 'waiting_human')
+                 )
+                   AND (status IN ('busy', 'waiting_approval') OR session_id IS NOT NULL)",
                 [now],
             )
             .map_err(|e| e.to_string())?;

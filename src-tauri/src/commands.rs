@@ -11540,6 +11540,7 @@ pub async fn team_send_message(
     subject: String,
     body: String,
     inbox_only: Option<bool>,
+    attachments: Option<Vec<crate::acp::AcpAttachment>>,
 ) -> Result<crate::team::scheduler::SendMessageResult, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
@@ -11551,20 +11552,24 @@ pub async fn team_send_message(
             }
         });
         use crate::team::{dag::DeliveryState, store::InsertMailboxParams};
-        crate::team::post_message(&db, InsertMailboxParams {
-            team_id: &team_id,
-            from_member_id: from_member_id.as_deref(),
-            to_member_id: to_member_id.as_deref(),
-            task_id: task_id.as_deref(),
-            kind: resolved_kind,
-            subject: &subject,
-            body: &body,
-            delivery_state: if inbox_only.unwrap_or(false) {
-                DeliveryState::InboxOnly
-            } else {
-                DeliveryState::Deferred
+        crate::team::post_message_with_attachments(
+            &db,
+            InsertMailboxParams {
+                team_id: &team_id,
+                from_member_id: from_member_id.as_deref(),
+                to_member_id: to_member_id.as_deref(),
+                task_id: task_id.as_deref(),
+                kind: resolved_kind,
+                subject: &subject,
+                body: &body,
+                delivery_state: if inbox_only.unwrap_or(false) {
+                    DeliveryState::InboxOnly
+                } else {
+                    DeliveryState::Deferred
+                },
             },
-        })
+            attachments.unwrap_or_default(),
+        )
         .map_err(native_error)
     })
     .await

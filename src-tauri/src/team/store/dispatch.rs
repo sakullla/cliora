@@ -40,16 +40,25 @@ pub(in crate::team) fn dispatch_snapshot(
         // Task changes only dispatch ready work. The idle path also handles
         // kickoff and mail. Keep those reads out of the task-only path.
         if on_idle {
-            snapshot.board_empty = !snapshot.team.lead_kickoff_sent() && conn.query_row(
+            let auto_mode = snapshot.team.orchestration_mode() == crate::team::dag::OrchestrationMode::Auto;
+            snapshot.board_empty = auto_mode && !snapshot.team.lead_kickoff_sent() && conn.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM agent_team_tasks WHERE team_id = ?1)",
                 [team_id], |row| row.get::<_, bool>(0),
             ).map_err(|e| e.to_string())?;
-            let mut pending = conn.prepare_cached(
+            let pending_sql = if auto_mode {
                 "SELECT m.id FROM agent_team_members m
                  WHERE m.team_id = ?1 AND m.status IN ('idle', 'busy')
                    AND EXISTS (SELECT 1 FROM agent_team_mailbox_receipts r
-                               WHERE r.member_id = m.id AND r.state = 'deferred' AND r.read_at IS NULL)",
-            ).map_err(|e| e.to_string())?;
+                               WHERE r.member_id = m.id AND r.state = 'deferred' AND r.read_at IS NULL)"
+            } else {
+                "SELECT m.id FROM agent_team_members m
+                 WHERE m.team_id = ?1 AND m.status IN ('idle', 'busy')
+                   AND EXISTS (SELECT 1 FROM agent_team_mailbox_receipts r
+                               JOIN agent_team_mailbox b ON b.id = r.message_id
+                               WHERE r.member_id = m.id AND r.state = 'deferred' AND r.read_at IS NULL
+                                 AND b.from_member_id IS NULL)"
+            };
+            let mut pending = conn.prepare_cached(pending_sql).map_err(|e| e.to_string())?;
             let recipients = pending.query_map([team_id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
             for id in recipients {
                 snapshot.deferred.insert(id.map_err(|e| e.to_string())?);

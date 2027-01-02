@@ -26,7 +26,7 @@ import type { BatchExportResult, FtsBackfillProgress, HistoryDetail, HistoryFilt
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, QuotaAlert, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
 import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt, SshConfigImportPreview, SshConfigImportResult, SshConfigImportSelection } from '../types/remote';
-import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, OrchestrationMode, SendMessageResult, SkipTaskMode, TeamActivity, TeamActivityCursor, TeamGraph, TeamListItem, TeamOverview, TeamRecoveryReport, TeamTaskView, TeamBoard, TeamBoardQuery, TeamTaskChoices, TeamUpdate, TeamCreateTasksResult, TeamDetail, TeamLimitsUpdate, TeamMailboxNotice, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamMemberInput, UpdateTeamTaskInput } from '../types/team';
+import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, OrchestrationMode, SendMessageResult, SkipTaskMode, TeamActivity, TeamActivityCursor, TeamGraph, TeamListItem, TeamOverview, TeamRecoveryReport, TeamSendMessageOptions, TeamTaskView, TeamBoard, TeamBoardQuery, TeamTaskChoices, TeamUpdate, TeamCreateTasksResult, TeamDetail, TeamLimitsUpdate, TeamMailboxNotice, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamMemberInput, UpdateTeamTaskInput } from '../types/team';
 import type { WorkbenchCompareGroupRecord, WorkbenchEdit, WorkbenchMetaSnapshot, WorkbenchLegacyMetaMigration, WorkbenchMetaMigrationResult, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../types/workbenchMeta';
 import type { AcpWorktreeChangedEvent, DevicePermission, IssuedPairingTicket, MobileRemoteChangedEvent, MobileRemoteConfigUpdate, MobileDiagnosticStage, MobileRemoteDiagnosis, MobileRemoteStatus, NotifyChannelDraft, NotifyChannelRecord, NotifyDeliveryResult, PairedDeviceRecord, PtyGridState, RemoteAuditEntry } from '../types/mobileRemote';
 import type { GitCommitDraft, GitCommitRequest, GitCommitResult, GitCreatePrRequest, GitCreatePrResult, GitDeliveryStatus, GitMergeWorktreeRequest, GitMergeWorktreeResult, GitPushRequest, GitPushResult } from '../types/gitDelivery';
@@ -1642,13 +1642,7 @@ export const agentTeam = {
     teamId: string,
     subject: string,
     body: string,
-    options?: {
-      fromMemberId?: string | null;
-      toMemberId?: string | null;
-      taskId?: string | null;
-      kind?: MailboxKind | null;
-      inboxOnly?: boolean;
-    },
+    options?: TeamSendMessageOptions,
   ) =>
     command<SendMessageResult>('team_send_message', {
       teamId,
@@ -1657,6 +1651,7 @@ export const agentTeam = {
       taskId: options?.taskId ?? null,
       kind: options?.kind ?? null,
       inboxOnly: options?.inboxOnly ?? false,
+      attachments: options?.attachments?.length ? options.attachments : null,
       subject,
       body,
     }),

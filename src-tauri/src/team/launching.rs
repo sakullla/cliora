@@ -36,6 +36,7 @@ pub(crate) fn validate_desktop_team(input: &CreateTeamInput) -> Result<(), Strin
             return Err("工作树基点引用无效".into());
         }
     }
+    crate::acp::validate_team_attachments(&input.initial_attachments)?;
     Ok(())
 }
 

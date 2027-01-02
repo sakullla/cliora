@@ -57,6 +57,17 @@ pub trait WakeTransport: Send + Sync {
         permit: TurnPermit,
     ) -> WakeDelivery;
 
+    fn deliver_wake_with_attachments(
+        &self,
+        member: &TeamMemberRecord,
+        wake_prompt: &str,
+        attachments: &[crate::acp::AcpAttachment],
+        permit: TurnPermit,
+    ) -> WakeDelivery {
+        let _ = attachments;
+        self.deliver_wake(member, wake_prompt, permit)
+    }
+
     fn is_member_waiting_approval(&self, member: &TeamMemberRecord) -> bool;
 
     // Live ACP waits behind user input, then batches messages on the existing
@@ -78,13 +89,28 @@ impl WakeTransport for LiveWakeTransport {
         wake_prompt: &str,
         permit: TurnPermit,
     ) -> WakeDelivery {
+        self.deliver_wake_with_attachments(member, wake_prompt, &[], permit)
+    }
+
+    fn deliver_wake_with_attachments(
+        &self,
+        member: &TeamMemberRecord,
+        wake_prompt: &str,
+        attachments: &[crate::acp::AcpAttachment],
+        permit: TurnPermit,
+    ) -> WakeDelivery {
         let Some(session_id) = member.session_id.as_deref() else {
             return WakeDelivery::Deferred {
                 reason: "成员尚未绑定活跃会话，消息已暂存收件箱".into(),
             };
         };
         match member.launch_mode {
-            MemberLaunchMode::Acp => match crate::acp::team_enqueue_wake(session_id, wake_prompt, permit) {
+            MemberLaunchMode::Acp => match crate::acp::team_enqueue_wake(
+                session_id,
+                wake_prompt,
+                attachments,
+                permit,
+            ) {
                 Ok(crate::acp::AcpWakeOutcome::Sent) => WakeDelivery::Delivered,
                 Ok(crate::acp::AcpWakeOutcome::Deferred(reason)) => WakeDelivery::Deferred { reason },
                 Err(reason) => WakeDelivery::Deferred { reason },
@@ -645,9 +671,12 @@ pub(super) fn deliver_message(
         return Ok(SendMessageResult { message, deliveries: Vec::new(), circuit_breaker_tripped: false });
     }
     let team = store::get_team(db, &message.team_id)?;
-    let is_human_command = message.from_member_id.is_none()
-        && matches!(message.kind, MailboxKind::Direct | MailboxKind::Broadcast);
-    if !is_human_command && team.orchestration_mode() != OrchestrationMode::Auto {
+    let is_human_or_system = message.from_member_id.is_none()
+        && matches!(
+            message.kind,
+            MailboxKind::Direct | MailboxKind::Broadcast | MailboxKind::System
+        );
+    if !is_human_or_system && team.orchestration_mode() != OrchestrationMode::Auto {
         return Ok(SendMessageResult {
             message,
             deliveries: Vec::new(),
@@ -684,8 +713,19 @@ fn start_wake(
     prompt: &str,
     permit: TurnPermit,
 ) -> WakeDelivery {
+    start_wake_with_attachments(db, transport, member, prompt, &[], permit)
+}
+
+fn start_wake_with_attachments(
+    db: &Database,
+    transport: &dyn WakeTransport,
+    member: &TeamMemberRecord,
+    prompt: &str,
+    attachments: &[crate::acp::AcpAttachment],
+    permit: TurnPermit,
+) -> WakeDelivery {
     match store::may_start_wake(db, &member.team_id) {
-        Ok(true) => transport.deliver_wake(member, prompt, permit),
+        Ok(true) => transport.deliver_wake_with_attachments(member, prompt, attachments, permit),
         Ok(false) => WakeDelivery::Deferred { reason: "团队已暂停，消息已保留在收件箱".into() },
         Err(reason) => WakeDelivery::Deferred { reason },
     }
@@ -718,9 +758,17 @@ fn deliver_mail(
         store::WakeReservation::Reserved(batch) => batch,
     };
     let prompt = format_mailbox_batch(member, &batch);
-    let outcome = start_wake(db, transport, member, &prompt, permit);
+    let attachments = super::collect_message_attachments(&batch);
+    let outcome = start_wake_with_attachments(db, transport, member, &prompt, &attachments, permit);
     let delivered = matches!(outcome, WakeDelivery::Delivered | WakeDelivery::Queued);
     let tripped = store::finish_delivery(db, member, &batch, delivered.then_some(prompt.len()))?;
+    if delivered && !attachments.is_empty() {
+        for msg in &batch {
+            if !store::has_pending_acp_receipts(db, &msg.id).unwrap_or(true) {
+                super::clear_message_attachments(&msg.id);
+            }
+        }
+    }
     Ok((outcome, tripped))
 }
 
@@ -759,12 +807,16 @@ fn try_kickoff_lead_if_empty(
         return Ok(false);
     }
     let prompt = format_lead_kickoff_prompt(&detail.team, lead, &detail.members);
-    let delivery = start_wake(db, transport, lead, &prompt, permit);
+    let initial_attachments = super::peek_initial_attachments(team_id);
+    let delivery =
+        start_wake_with_attachments(db, transport, lead, &prompt, &initial_attachments, permit);
     let delivered = matches!(delivery, WakeDelivery::Delivered | WakeDelivery::Queued);
     store::finish_wake(db, lead, None, delivered.then_some(prompt.len()))?;
-    if !delivered {
+    if delivered {
+        let _ = super::take_initial_attachments(team_id);
+    } else {
         let bounded = dag::truncate_utf8(&prompt, dag::MAX_MAILBOX_BODY_BYTES).to_owned();
-        store::insert_mailbox(
+        let fallback = store::insert_mailbox(
             db,
             InsertMailboxParams {
                 team_id,
@@ -777,6 +829,10 @@ fn try_kickoff_lead_if_empty(
                 delivery_state: DeliveryState::Deferred,
             },
         )?;
+        let staged = super::take_initial_attachments(team_id);
+        if !staged.is_empty() {
+            super::stage_message_attachments(team_id, &fallback.id, staged);
+        }
     }
     Ok(true)
 }
@@ -823,7 +879,11 @@ fn dispatch_cycle(
     if detail.team.status != TeamStatus::Active {
         return Ok(cycle);
     }
-    if !explicit && detail.team.orchestration_mode() != OrchestrationMode::Auto {
+    let is_auto = detail.team.orchestration_mode() == OrchestrationMode::Auto;
+    // In semi_auto/manual modes, keep automatic task dispatch and Lead kickoff
+    // disabled, while still allowing deferred human commands and recovery
+    // summaries (`from_member_id IS NULL`) to drain on idle/recovery.
+    if !is_auto && !explicit && !(on_idle && !detail.deferred.is_empty()) {
         return Ok(cycle);
     }
     if let Some(reason) = detail.team.exhausted_budget() {
@@ -847,11 +907,14 @@ fn dispatch_cycle(
                 return Ok(cycle);
             }
         }
-        if detail.board_empty && !detail.members.iter().any(|m| m.is_lead && used_members.contains(&m.id)) {
+        if is_auto
+            && detail.board_empty
+            && !detail.members.iter().any(|m| m.is_lead && used_members.contains(&m.id))
+        {
             cycle.lead_kicked_off = try_kickoff_lead_if_empty(db, transport, &detail)?;
         }
     }
-    if !detail.has_ready {
+    if (!is_auto && !explicit) || !detail.has_ready {
         return Ok(cycle);
     }
 

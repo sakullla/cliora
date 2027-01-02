@@ -8006,12 +8006,119 @@ pub(crate) fn team_session_activity(id: &str) -> Option<AcpTeamActivity> {
     })
 }
 
+/// Validate team initial/message attachments before staging or sending.
+/// Mirrors `Session::check_attachments` limits & format checks without requiring
+/// a live ACP session yet (capability filtering runs on actual delivery).
+pub(crate) fn validate_team_attachments(attachments: &[AcpAttachment]) -> Result<(), String> {
+    const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+    const AUDIO_TYPES: &[&str] = &[
+        "audio/wav",
+        "audio/x-wav",
+        "audio/mpeg",
+        "audio/ogg",
+        "audio/webm",
+        "audio/mp4",
+    ];
+    let images = attachments
+        .iter()
+        .filter(|item| matches!(item, AcpAttachment::Image { .. }))
+        .count();
+    let recordings = attachments
+        .iter()
+        .filter(|item| matches!(item, AcpAttachment::Audio { .. }))
+        .count();
+    let files = attachments.len() - images - recordings;
+    if images > prompt::MAX_IMAGES {
+        return Err(format!("一次最多附带 {} 张图片", prompt::MAX_IMAGES));
+    }
+    if recordings > prompt::MAX_AUDIO {
+        return Err(format!("一次最多附带 {} 段录音", prompt::MAX_AUDIO));
+    }
+    if files > prompt::MAX_FILES {
+        return Err(format!("一次最多附带 {} 个文件", prompt::MAX_FILES));
+    }
+    for attachment in attachments {
+        match attachment {
+            AcpAttachment::Image {
+                mime_type,
+                data_base64,
+            } => {
+                if !IMAGE_TYPES.contains(&mime_type.as_str()) {
+                    return Err("只支持 PNG、JPEG、GIF 或 WebP 图片".into());
+                }
+                if data_base64.len() / 4 * 3 > prompt::MAX_IMAGE_BYTES + 3 {
+                    return Err(format!(
+                        "图片超过 {} MiB 上限",
+                        prompt::MAX_IMAGE_BYTES / (1024 * 1024)
+                    ));
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data_base64.as_bytes())
+                    .map_err(|_| "图片数据无效".to_string())?;
+                if bytes.is_empty() {
+                    return Err("图片数据为空".into());
+                }
+                if bytes.len() > prompt::MAX_IMAGE_BYTES {
+                    return Err(format!(
+                        "图片超过 {} MiB 上限",
+                        prompt::MAX_IMAGE_BYTES / (1024 * 1024)
+                    ));
+                }
+            }
+            AcpAttachment::Audio {
+                mime_type,
+                data_base64,
+            } => {
+                if !AUDIO_TYPES.contains(&mime_type.as_str()) {
+                    return Err("只支持 WAV、MP3、OGG、WebM 或 MP4 音频".into());
+                }
+                if data_base64.len() / 4 * 3 > prompt::MAX_AUDIO_BYTES + 3 {
+                    return Err(format!(
+                        "音频超过 {} MiB 上限",
+                        prompt::MAX_AUDIO_BYTES / (1024 * 1024)
+                    ));
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data_base64.as_bytes())
+                    .map_err(|_| "音频数据无效".to_string())?;
+                if bytes.is_empty() {
+                    return Err("音频数据为空".into());
+                }
+                if bytes.len() > prompt::MAX_AUDIO_BYTES {
+                    return Err(format!(
+                        "音频超过 {} MiB 上限",
+                        prompt::MAX_AUDIO_BYTES / (1024 * 1024)
+                    ));
+                }
+                if !prompt::audio_header_matches(mime_type, &bytes) {
+                    return Err("音频内容与声明的格式不符".into());
+                }
+            }
+            AcpAttachment::File {
+                upload: Some(upload),
+                ..
+            } => {
+                crate::mobile_remote::attachments::store()
+                    .and_then(|store| store.resolve(&upload.id))
+                    .map_err(|error| format!("无法附带文件 {}：{}", upload.name, error.detail))?;
+            }
+            AcpAttachment::File { path, upload: None } => {
+                if path.trim().is_empty() || path.chars().any(char::is_control) {
+                    return Err("附件文件路径无效".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// An automatic turn cannot jump past a pending approval or queued user
 /// input. If a user starts typing during dispatch, retain the wake in the
 /// mailbox for the next idle event, where it can be batched again.
 pub(crate) fn team_enqueue_wake(
     id: &str,
     text: &str,
+    attachments: &[AcpAttachment],
     permit: crate::team::TurnPermit,
 ) -> Result<AcpWakeOutcome, String> {
     let session = lookup(id)?;
@@ -8020,7 +8127,41 @@ pub(crate) fn team_enqueue_wake(
     {
         return Ok(AcpWakeOutcome::Deferred("会话忙碌或等待确认，消息已保留在收件箱".into()));
     }
-    Ok(match session.begin_turn_with_permit(text, &[], None, Some(Box::new(permit))) {
+    let (effective_text, supported_attachments) = if attachments.is_empty() {
+        (text.to_owned(), Vec::new())
+    } else {
+        let (supports_image, supports_audio) = {
+            let caps = &guard(&session.agent).prompt_capabilities;
+            (caps.image, caps.audio)
+        };
+        let mut supported = Vec::with_capacity(attachments.len());
+        let mut skipped_images = 0usize;
+        let mut skipped_audio = 0usize;
+        for attachment in attachments {
+            match attachment {
+                AcpAttachment::Image { .. } if !supports_image => skipped_images += 1,
+                AcpAttachment::Audio { .. } if !supports_audio => skipped_audio += 1,
+                other => supported.push(other.clone()),
+            }
+        }
+        let text_with_notice = if skipped_images > 0 || skipped_audio > 0 {
+            let mut omitted = Vec::new();
+            if skipped_images > 0 {
+                omitted.push(format!("{skipped_images} 张图片"));
+            }
+            if skipped_audio > 0 {
+                omitted.push(format!("{skipped_audio} 段音频"));
+            }
+            format!(
+                "{text}\n\n[提示：当前成员暂不支持接收{}，已省略不支持的媒体附件并仅投递文字与文件上下文。]",
+                omitted.join("、")
+            )
+        } else {
+            text.to_owned()
+        };
+        (text_with_notice, supported)
+    };
+    Ok(match session.begin_turn_with_permit(&effective_text, &supported_attachments, None, Some(Box::new(permit))) {
         Ok(()) => AcpWakeOutcome::Sent,
         Err(_) => AcpWakeOutcome::Deferred("会话未能启动新轮次，消息已保留在收件箱".into()),
     })
@@ -13809,7 +13950,7 @@ mod refinement_tests {
         // causing `begin_turn` to fail with `state != "running"`.
         guard(&session.writer).take();
         let permit = crate::team::TurnPermit::acquire("test-failed-turn", &snap.id, 1).unwrap();
-        let outcome = team_enqueue_wake(&snap.id, "wake up", permit).unwrap();
+        let outcome = team_enqueue_wake(&snap.id, "wake up", &[], permit).unwrap();
         assert!(crate::team::TurnPermit::acquire("test-failed-turn", &snap.id, 1).is_ok());
         assert!(
             matches!(outcome, AcpWakeOutcome::Deferred(_)),
@@ -13822,6 +13963,101 @@ mod refinement_tests {
 
         close(&snap.id).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn team_enqueue_wake_forwards_attachments_and_filters_unsupported_media() {
+        let directory = temp_dir();
+        let note_file = directory.path().join("spec.txt");
+        std::fs::write(&note_file, "initial goal spec").unwrap();
+        let attachments = vec![
+            AcpAttachment::Image {
+                mime_type: "image/png".into(),
+                data_base64: "iVBORw0KGgo=".into(),
+            },
+            AcpAttachment::File {
+                path: "spec.txt".into(),
+                upload: None,
+            },
+        ];
+
+        // Case 1: agent declares image support -> both image and file blocks reach session/prompt.
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "promptCapabilities": { "image": true, "embeddedContext": true },
+                        "sessionCapabilities": { "close": {} }
+                    }
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "native-att-1" }));
+            let prompt = agent.next_line();
+            assert_eq!(prompt["method"], "session/prompt");
+            let blocks = prompt["params"]["prompt"].as_array().unwrap();
+            assert!(blocks.iter().any(|b| b["type"] == "image"), "expected image block in {blocks:?}");
+            assert!(
+                blocks.iter().any(|b| matches!(b["type"].as_str(), Some("resource" | "resource_link"))),
+                "expected file block in {blocks:?}"
+            );
+            reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+        let snap = open(spec(directory.path()), io).unwrap();
+        let permit = crate::team::TurnPermit::acquire("test-att-supported", &snap.id, 1).unwrap();
+        let outcome = team_enqueue_wake(&snap.id, "kickoff with media", &attachments, permit).unwrap();
+        assert!(matches!(outcome, AcpWakeOutcome::Sent));
+        wait_until_idle(&snap.id, Duration::from_secs(5)).unwrap();
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+
+        // Case 2: agent does NOT declare image support -> omits image with notice, still sends file & text.
+        let (io2, mut agent2) = pair();
+        let worker2 = std::thread::spawn(move || {
+            let init = agent2.next_line();
+            reply(
+                &agent2,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "promptCapabilities": { "image": false, "embeddedContext": true },
+                        "sessionCapabilities": { "close": {} }
+                    }
+                }),
+            );
+            let created = agent2.next_line();
+            reply(&agent2, &created, json!({ "sessionId": "native-att-2" }));
+            let prompt = agent2.next_line();
+            assert_eq!(prompt["method"], "session/prompt");
+            let blocks = prompt["params"]["prompt"].as_array().unwrap();
+            assert!(!blocks.iter().any(|b| b["type"] == "image"), "unsupported image must be omitted");
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| b["type"] == "text" && b["text"].as_str().unwrap_or("").contains("1 张图片")),
+                "expected fallback notice in text block: {blocks:?}"
+            );
+            assert!(
+                blocks.iter().any(|b| matches!(b["type"].as_str(), Some("resource" | "resource_link"))),
+                "expected file block in {blocks:?}"
+            );
+            reply(&agent2, &prompt, json!({ "stopReason": "end_turn" }));
+            agent2.stay_connected();
+        });
+        let snap2 = open(spec(directory.path()), io2).unwrap();
+        let permit2 = crate::team::TurnPermit::acquire("test-att-unsupported", &snap2.id, 1).unwrap();
+        let outcome2 = team_enqueue_wake(&snap2.id, "kickoff no image", &attachments, permit2).unwrap();
+        assert!(matches!(outcome2, AcpWakeOutcome::Sent));
+        wait_until_idle(&snap2.id, Duration::from_secs(5)).unwrap();
+        close(&snap2.id).unwrap();
+        worker2.join().unwrap();
     }
 
     #[test]

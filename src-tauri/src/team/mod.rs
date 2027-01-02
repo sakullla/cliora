@@ -145,6 +145,14 @@ struct RuntimeState {
     /// (`on_session_idle`, `on_session_usage`, `on_session_ended`) without touching SQLite
     /// for non-team sessions.
     bound_sessions: Mutex<HashMap<String, (String, String)>>,
+    /// Ephemeral staged initial goal attachments for newly created teams,
+    /// consumed once on Lead kickoff (or transferred to its fallback mailbox
+    /// message) and cleared when the team ends, is deleted, or shuts down.
+    initial_attachments: Mutex<HashMap<String, Vec<crate::acp::AcpAttachment>>>,
+    /// Ephemeral staged attachments for live mailbox messages (e.g. human
+    /// commands with images/files or deferred Lead kickoff fallback).
+    /// Keyed by `message_id -> (team_id, attachments)`.
+    message_attachments: Mutex<HashMap<String, (String, Vec<crate::acp::AcpAttachment>)>>,
     /// Lock-free O(1) gate so non-team sessions pay a single atomic load on turn end / usage updates.
     has_active_runtime: AtomicBool,
 }
@@ -159,6 +167,8 @@ impl RuntimeState {
             server: Mutex::new(None),
             toggle: RwLock::new(()),
             bound_sessions: Mutex::new(HashMap::new()),
+            initial_attachments: Mutex::new(HashMap::new()),
+            message_attachments: Mutex::new(HashMap::new()),
             has_active_runtime: AtomicBool::new(false),
         }
     }
@@ -236,6 +246,116 @@ fn unregister_team_sessions(team_id: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .retain(|_, (tid, _)| tid != team_id);
     refresh_active_flag();
+}
+
+pub(crate) fn stage_initial_attachments(
+    team_id: &str,
+    attachments: Vec<crate::acp::AcpAttachment>,
+) {
+    if attachments.is_empty() {
+        return;
+    }
+    runtime()
+        .initial_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(team_id.to_owned(), attachments);
+}
+
+pub(crate) fn peek_initial_attachments(team_id: &str) -> Vec<crate::acp::AcpAttachment> {
+    runtime()
+        .initial_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(team_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(crate) fn take_initial_attachments(team_id: &str) -> Vec<crate::acp::AcpAttachment> {
+    runtime()
+        .initial_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(team_id)
+        .unwrap_or_default()
+}
+
+pub(crate) fn stage_message_attachments(
+    team_id: &str,
+    message_id: &str,
+    attachments: Vec<crate::acp::AcpAttachment>,
+) {
+    if attachments.is_empty() {
+        return;
+    }
+    runtime()
+        .message_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(message_id.to_owned(), (team_id.to_owned(), attachments));
+}
+
+pub(crate) fn collect_message_attachments(
+    messages: &[TeamMailboxRecord],
+) -> Vec<crate::acp::AcpAttachment> {
+    let map = runtime()
+        .message_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    let mut images = 0usize;
+    let mut audio = 0usize;
+    let mut files = 0usize;
+    for msg in messages {
+        if let Some((_, items)) = map.get(&msg.id) {
+            for item in items {
+                match item {
+                    crate::acp::AcpAttachment::Image { .. } => {
+                        if images >= crate::acp::prompt::MAX_IMAGES {
+                            continue;
+                        }
+                        images += 1;
+                    }
+                    crate::acp::AcpAttachment::Audio { .. } => {
+                        if audio >= crate::acp::prompt::MAX_AUDIO {
+                            continue;
+                        }
+                        audio += 1;
+                    }
+                    crate::acp::AcpAttachment::File { .. } => {
+                        if files >= crate::acp::prompt::MAX_FILES {
+                            continue;
+                        }
+                        files += 1;
+                    }
+                }
+                out.push(item.clone());
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn clear_message_attachments(message_id: &str) {
+    runtime()
+        .message_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(message_id);
+}
+
+pub(crate) fn clear_team_attachments(team_id: &str) {
+    runtime()
+        .initial_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(team_id);
+    runtime()
+        .message_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, (tid, _)| tid != team_id);
 }
 
 fn lookup_bound_session(session_id: &str) -> Option<(String, String)> {
@@ -448,6 +568,16 @@ pub fn shutdown() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    runtime()
+        .initial_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    runtime()
+        .message_attachments
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     let mut guard = runtime().server.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = guard.take() {
         server.stop();
@@ -605,6 +735,7 @@ pub fn delete_team(db: &Database, team_id: &str) -> Result<(), String> {
     store::delete_team(db, team_id)?;
     runtime().tokens.revoke_team(team_id);
     unregister_team_sessions(team_id);
+    clear_team_attachments(team_id);
     stop_ipc_if_idle();
     emit_team_updated(team_id);
     Ok(())
@@ -633,6 +764,37 @@ pub fn dispatch_ready(
         scheduler::dispatch_ready_explicit(db, &LiveWakeTransport, team_id, task_id)?;
     emit_team_updated(team_id);
     Ok(dispatched)
+}
+
+fn sanitize_terminal_nudge_segment(raw: &str) -> String {
+    let redacted = redact_team_text(raw);
+    let mut single_line = String::with_capacity(redacted.len());
+    for ch in redacted.chars() {
+        if matches!(ch, '\r' | '\n' | '\t') {
+            single_line.push(' ');
+        } else if !ch.is_control() {
+            single_line.push(ch);
+        }
+    }
+    single_line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn format_terminal_nudge_summary(
+    team_name: &str,
+    target_task: Option<(&str, &str)>,
+) -> String {
+    if let Some((title, task_id)) = target_task {
+        format!(
+            "请继续处理当前团队任务「{}」（任务 ID：{}），完成后提交结果并同步状态。",
+            sanitize_terminal_nudge_segment(title),
+            sanitize_terminal_nudge_segment(task_id)
+        )
+    } else {
+        format!(
+            "请查看团队「{}」的当前待办与收件箱并继续推进。",
+            sanitize_terminal_nudge_segment(team_name)
+        )
+    }
 }
 
 /// Send a concise human-triggered task nudge to a live Terminal (PTY) member
@@ -681,18 +843,10 @@ pub fn nudge_terminal_member(
                 })
             })
     };
-    let summary = if let Some(task) = target_task {
-        format!(
-            "请继续处理当前团队任务「{}」（任务 ID：{}），完成后提交结果并同步状态。",
-            redact_team_text(&task.title),
-            task.id
-        )
-    } else {
-        format!(
-            "请查看团队「{}」的当前待办与收件箱并继续推进。",
-            redact_team_text(&team.name)
-        )
-    };
+    let summary = format_terminal_nudge_summary(
+        &team.name,
+        target_task.map(|task| (task.title.as_str(), task.id.as_str())),
+    );
     let line = format!("{summary}\r");
     crate::session_host::write_bytes(session_id, line.as_bytes())?;
     emit_team_updated(team_id);
@@ -910,6 +1064,7 @@ fn end_team(db: &Database, team_id: &str, status: TeamStatus, reason: Option<&st
     let updated = store::update_team_status(db, team_id, status, reason)?;
     runtime().tokens.revoke_team(team_id);
     unregister_team_sessions(team_id);
+    clear_team_attachments(team_id);
     for member in &members {
         launching::close_member(db, member);
     }
@@ -1158,7 +1313,6 @@ pub fn recover_team_with_launcher(
     };
 
     let mut recovered_member_ids: Vec<String> = Vec::new();
-    let mut degraded_members: Vec<(TeamMemberRecord, Option<String>)> = Vec::new();
 
     for member in targets {
         // Validate target worktree / workspace directory exists on disk before
@@ -1326,9 +1480,54 @@ pub fn recover_team_with_launcher(
             );
         }
 
+        // Insert bounded (<= 4 KiB) zero-secret breakpoint summary BEFORE binding
+        // the degraded fresh session so `bind_member_session`'s background idle
+        // dispatch (e.g. on an already-active team) never races ahead of the summary.
+        let inserted_summary_id = if !outcome.resumed_native {
+            let member_tasks: Vec<TeamTaskRecord> = detail
+                .tasks
+                .iter()
+                .filter(|t| {
+                    !t.status.is_terminal()
+                        && (t.claimed_by_member_id.as_deref() == Some(member.id.as_str())
+                            || t.assigned_member_id.as_deref() == Some(member.id.as_str())
+                            || (member.is_lead && t.status == TaskStatus::Paused))
+                })
+                .cloned()
+                .collect();
+            let unread =
+                store::read_inbox(db, team_id, &member.id, false, false).unwrap_or_default();
+            let summary = scheduler::format_recovery_breakpoint_summary(
+                &team,
+                &member,
+                &member_tasks,
+                &unread,
+            );
+            store::insert_mailbox(
+                db,
+                store::InsertMailboxParams {
+                    team_id,
+                    from_member_id: None,
+                    to_member_id: Some(&member.id),
+                    task_id: member_tasks.first().map(|t| t.id.as_str()),
+                    kind: MailboxKind::System,
+                    subject: "断点恢复摘要",
+                    body: &summary,
+                    delivery_state: DeliveryState::Deferred,
+                },
+            )
+            .ok()
+            .map(|msg| msg.id)
+        } else {
+            None
+        };
+
         let bound = match launcher.bind_member(db, &spec, &outcome) {
             Ok(updated) => updated,
             Err(err) => {
+                if let Some(summary_id) = inserted_summary_id.as_deref() {
+                    let _ = store::delete_mailbox_message(db, team_id, summary_id);
+                }
                 abort_member_launch(&ctx.token);
                 report.failed.push(FailedMemberRecovery {
                     member_id: member.id.clone(),
@@ -1373,44 +1572,8 @@ pub fn recover_team_with_launcher(
         if outcome.resumed_native {
             report.recovered.push(item);
         } else {
-            degraded_members.push((bound, degrade_reason));
             report.degraded_to_fresh.push(item);
         }
-    }
-
-    // Deliver bounded (<= 4 KiB) zero-secret breakpoint summaries for degraded members.
-    for (member, _reason) in degraded_members {
-        let member_tasks: Vec<TeamTaskRecord> = detail
-            .tasks
-            .iter()
-            .filter(|t| {
-                !t.status.is_terminal()
-                    && (t.claimed_by_member_id.as_deref() == Some(member.id.as_str())
-                        || t.assigned_member_id.as_deref() == Some(member.id.as_str())
-                        || (member.is_lead && t.status == TaskStatus::Paused))
-            })
-            .cloned()
-            .collect();
-        let unread = store::read_inbox(db, team_id, &member.id, false, false).unwrap_or_default();
-        let summary = scheduler::format_recovery_breakpoint_summary(
-            &team,
-            &member,
-            &member_tasks,
-            &unread,
-        );
-        let _ = store::insert_mailbox(
-            db,
-            store::InsertMailboxParams {
-                team_id,
-                from_member_id: None,
-                to_member_id: Some(&member.id),
-                task_id: member_tasks.first().map(|t| t.id.as_str()),
-                kind: MailboxKind::System,
-                subject: "断点恢复摘要",
-                body: &summary,
-                delivery_state: DeliveryState::Deferred,
-            },
-        );
     }
 
     let has_online_member = !recovered_member_ids.is_empty()
@@ -1480,12 +1643,35 @@ pub fn send_message(
     })
 }
 
-pub fn post_message(db: &Database, mut input: store::InsertMailboxParams<'_>) -> Result<SendMessageResult, String> {
+pub fn post_message(db: &Database, input: store::InsertMailboxParams<'_>) -> Result<SendMessageResult, String> {
+    post_message_with_attachments(db, input, Vec::new())
+}
+
+pub fn post_message_with_attachments(
+    db: &Database,
+    mut input: store::InsertMailboxParams<'_>,
+    attachments: Vec<crate::acp::AcpAttachment>,
+) -> Result<SendMessageResult, String> {
+    crate::acp::validate_team_attachments(&attachments)?;
     if input.to_member_id.is_none() && input.kind == MailboxKind::Direct {
         input.kind = MailboxKind::Broadcast;
     }
     feature::require(db)?;
-    let message = store::insert_mailbox(db, input)?;
+    let fallback_body = if input.body.trim().is_empty() && !attachments.is_empty() {
+        Some(format!("已附带 {} 项附件", attachments.len()))
+    } else {
+        None
+    };
+    let stage_attachments =
+        !attachments.is_empty() && input.delivery_state != DeliveryState::InboxOnly;
+    let effective_input = store::InsertMailboxParams {
+        body: fallback_body.as_deref().unwrap_or(input.body),
+        ..input
+    };
+    let message = store::insert_mailbox(db, effective_input)?;
+    if stage_attachments {
+        stage_message_attachments(&message.team_id, &message.id, attachments);
+    }
     let result = scheduler::deliver_message(db, &LiveWakeTransport, message)?;
     emit_mailbox_event(&result.message);
     emit_team_updated(&result.message.team_id);
