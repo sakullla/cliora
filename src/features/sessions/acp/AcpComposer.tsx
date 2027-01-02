@@ -56,9 +56,9 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
   return acp.queue(sessionId, op);
 }
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerCapabilities, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, extractClipboardFiles, fileReferenceTag, filesUnavailableKey, findFileReferences, foldsPastedText,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, activeCompletionCaret, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerCapabilities, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, extractClipboardFiles, fileReferenceTag, filesUnavailableKey, findFileReferences, foldsPastedText,
   enterMentionDirectory, formatGitDiffContextContent, formatTerminalContextContent, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertFileReference, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
-  mentionHeadKey, mentionLabelMono, mentionQuery, needsCaretSync, nextFileIndex, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, remapFileReferences, remapImageReferences, removeFileReference, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, startComposerPicker, stripFileReferences, stripImageReferences, submittedAttachmentText, validateImageDataUrl, withImageDataUrl,
+  mentionHeadKey, mentionLabelMono, mentionQuery, nextFileIndex, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, remapFileReferences, remapImageReferences, removeFileReference, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, startComposerPicker, stripFileReferences, stripImageReferences, submittedAttachmentText, validateImageDataUrl, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
 import {
@@ -235,6 +235,7 @@ type PendingEnqueue = {
 const EMPTY_SUGGESTIONS: readonly AcpPromptSuggestion[] = Object.freeze([]);
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
+const EMPTY_WORKSPACES: BusinessWorkspace[] = [];
 
 export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
   snapshot: AcpSessionSnapshot;
@@ -311,7 +312,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
   onSetConfig,
   active = true,
   promptContext = null,
-  workspaces = [],
+  workspaces = EMPTY_WORKSPACES,
   dragActive = false,
   hidden = false,
   worktreeChanges = null,
@@ -359,8 +360,12 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const draftSessionRef = useRef(snapshot.id);
-  const [caret, setCaret] = useState(() => draft.length);
+  const [caret, setCaret] = useState(() => activeCompletionCaret(draft, draft.length));
   const caretRef = useRef(draft.length);
+  function syncCompletionCaret(text: string, at: number) {
+    const next = activeCompletionCaret(text, at);
+    setCaret((prev) => (prev === next ? prev : next));
+  }
   const pendingCaret = useRef<{ text: string; at: number; sessionId: string } | null>(null);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
@@ -515,7 +520,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
     draftRef.current = restored;
     caretRef.current = restored.length;
     setDraft(restored);
-    setCaret(restored.length);
+    syncCompletionCaret(restored, restored.length);
   }, [sessionId]);
 
   useEffect(() => {
@@ -1086,16 +1091,14 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
       node.setSelectionRange(at, at);
       pendingCaret.current = null;
       caretRef.current = at;
-      if (needsCaretSync(text, at, menuOpen)) {
-        setCaret((prev) => (prev === at ? prev : at));
-      }
+      syncCompletionCaret(text, at);
       return;
     }
     pendingCaret.current = { text, at, sessionId };
     draftRef.current = text;
     caretRef.current = at;
     setDraft(text);
-    setCaret(at);
+    syncCompletionCaret(text, at);
   }
 
   function resetImageSeqIfEmpty(list: readonly ComposerAttachment[]) {
@@ -1407,7 +1410,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
       draftRef.current = awaiting.text;
       caretRef.current = awaiting.text.length;
       setDraft(awaiting.text);
-      setCaret(awaiting.text.length);
+      syncCompletionCaret(awaiting.text, awaiting.text.length);
     }
     if (awaiting.items.length) {
       setAttachments((current) => {
@@ -1789,7 +1792,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
       setDraftAttachmentsReloadLost(false);
       setTextBlocks([]);
       setDraft('');
-      setCaret(0);
+      syncCompletionCaret('', 0);
     }
     let accepted = false;
     try {
@@ -1811,7 +1814,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
           caretRef.current = sentDraft.length;
           setTextBlocks(sentTextBlocks);
           setDraft(sentDraft);
-          setCaret(sentDraft.length);
+          syncCompletionCaret(sentDraft, sentDraft.length);
         }
         if (!deliveryUncertain(value)) setError(errorText(value));
       }
@@ -1913,7 +1916,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
         clearUnsavedAcpDraftAttachments(sessionId);
         setDraftAttachmentsReloadLost(false);
         setDraft('');
-        setCaret(0);
+        syncCompletionCaret('', 0);
       }
     } catch (value) {
       // Not sent: the failed turn can still be retried with what it kept.
@@ -2024,7 +2027,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
         clearUnsavedAcpDraftAttachments(sessionId);
         setDraftAttachmentsReloadLost(false);
         setTextBlocks([]);
-        setCaret(0);
+        syncCompletionCaret('', 0);
       }
       setDraft((current) => (current === sentDraft ? '' : current));
       historyIndex.current = null;
@@ -2171,7 +2174,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
       draftRef.current = text;
       caretRef.current = text.length;
       setDraft(text);
-      setCaret(text.length);
+      syncCompletionCaret(text, text.length);
       draftDirtyRef.current = false;
       if (text.trim()) writeAcpDraft(sessionIdRef.current, text);
       else clearAcpDraft(sessionIdRef.current, { keepUnsavedAttachments: true });
@@ -2245,7 +2248,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
       draftRef.current = edit.before;
       caretRef.current = edit.caret;
       setDraft(edit.before);
-      setCaret(edit.caret);
+      syncCompletionCaret(edit.before, edit.caret);
     }
   }
 
@@ -3293,8 +3296,8 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
           setDraft(nextValue);
           const isComposing = ime.composingRef.current
             || Boolean((event.nativeEvent as InputEvent | undefined)?.isComposing);
-          if (!isComposing && needsCaretSync(nextValue, nextPos, menuOpen)) {
-            setCaret((prev) => (prev === nextPos ? prev : nextPos));
+          if (!isComposing) {
+            syncCompletionCaret(nextValue, nextPos);
           }
           // Bidirectional sync: deleting the last `@path` text for a mention-added file
           // also detaches that mention attachment unless an explicit `[文件 N]` / `[File N]`
@@ -3326,9 +3329,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
           const nextPos = event.currentTarget.selectionStart ?? 0;
           caretRef.current = nextPos;
           if (ime.composingRef.current) return;
-          if (needsCaretSync(draftRef.current, nextPos, menuOpen)) {
-            setCaret((prev) => (prev === nextPos ? prev : nextPos));
-          }
+          syncCompletionCaret(draftRef.current, nextPos);
         }}
         onCompositionStart={ime.onCompositionStart}
         onCompositionEnd={(event) => {
@@ -3336,9 +3337,7 @@ export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
           const nextValue = event.currentTarget.value;
           const nextPos = event.currentTarget.selectionStart ?? nextValue.length;
           caretRef.current = nextPos;
-          if (needsCaretSync(nextValue, nextPos, menuOpen)) {
-            setCaret((prev) => (prev === nextPos ? prev : nextPos));
-          }
+          syncCompletionCaret(nextValue, nextPos);
         }}
         onBlur={() => {
           ime.reset();

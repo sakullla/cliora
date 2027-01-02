@@ -231,12 +231,13 @@ export function hasCompletionTrigger(draft: string): boolean {
   return draft.length > 0 && (draft.charCodeAt(0) === 47 || draft.includes('@'));
 }
 
-/** Whether a caret change needs to update React state (only while a completion menu
- *  is open or the caret sits inside an active `/` or `@` completion token). */
-export function needsCaretSync(draft: string, caret: number, menuOpen: boolean): boolean {
-  if (menuOpen) return true;
-  if (!hasCompletionTrigger(draft)) return false;
-  return slashQuery(draft, caret) !== null || mentionQuery(draft, caret) !== null;
+/** Returns the live caret offset only when it sits inside an active `/` command or
+ *  `@` mention token; otherwise returns `-1` so React state stays at an inert
+ *  sentinel during plain typing/IME and never retains a stale completion offset. */
+export function activeCompletionCaret(draft: string, caret: number): number {
+  if (!hasCompletionTrigger(draft) || caret <= 0) return -1;
+  const clamped = Math.min(caret, draft.length);
+  return slashQuery(draft, clamped) !== null || mentionQuery(draft, clamped) !== null ? clamped : -1;
 }
 
 /** The `/command` being typed: only at the very start of the draft, before the

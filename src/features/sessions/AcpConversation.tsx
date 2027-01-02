@@ -456,6 +456,8 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   && prev.openNativeIds === next.openNativeIds
 ));
 
+const EMPTY_WORKSPACES: BusinessWorkspace[] = [];
+
 const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationProps & {
   store: AcpStore;
   sessionId: string;
@@ -472,7 +474,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   header,
   inspectorOpen,
   promptContext = null,
-  workspaces = [],
+  workspaces = EMPTY_WORKSPACES,
   dropActive = false,
   findOpen = false,
   reattaching,

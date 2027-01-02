@@ -24,6 +24,8 @@ export type PromptPickerHandle = {
   open: () => void;
 };
 
+const EMPTY_WORKSPACES: BusinessWorkspace[] = [];
+
 export const PromptPicker = memo(forwardRef<PromptPickerHandle, {
   context: PromptContext | null;
   sourceKey: string;
@@ -48,7 +50,7 @@ export const PromptPicker = memo(forwardRef<PromptPickerHandle, {
   context,
   sourceKey,
   active = true,
-  workspaces = [],
+  workspaces = EMPTY_WORKSPACES,
   onPick,
   className,
   labelClassName,

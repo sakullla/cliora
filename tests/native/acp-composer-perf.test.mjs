@@ -18,6 +18,7 @@ import {
   writeAcpDraft,
 } from '../../src/features/sessions/acp/acpDraftStorage.ts';
 import {
+  activeCompletionCaret,
   draftReferences,
   draftTokens,
   findFileReferences,
@@ -25,7 +26,6 @@ import {
   findTextBlockReferences,
   hasCompletionTrigger,
   mentionQuery,
-  needsCaretSync,
   slashQuery,
 } from '../../src/features/sessions/acp/composerModel.ts';
 
@@ -199,34 +199,59 @@ test('scheduleIdleDraftFlush debounces at 600ms, uses requestIdleCallback when a
   }
 });
 
-test('composerModel O(1) short-circuit skips scanning on plain text while preserving all /, @, and bracket reference parsing', () => {
+test('composerModel O(1) short-circuit and activeCompletionCaret prevent stale caret phantom menus while preserving /, @, and bracket parsing', () => {
   const plainProse = '请帮我排查这个会话输入框打字卡顿的原因，并保持中英文混排和换行正常。'.repeat(1500);
   assert.equal(hasCompletionTrigger(''), false);
   assert.equal(hasCompletionTrigger(plainProse), false);
-  assert.equal(needsCaretSync(plainProse, plainProse.length, false), false);
+  assert.equal(activeCompletionCaret(plainProse, plainProse.length), -1);
   assert.equal(slashQuery(plainProse, plainProse.length), null);
   assert.equal(mentionQuery(plainProse, plainProse.length), null);
+  assert.equal(slashQuery('/review', -1), null, 'sentinel -1 short-circuits slashQuery to null');
+  assert.equal(mentionQuery('@src/app.ts', -1), null, 'sentinel -1 short-circuits mentionQuery to null');
   assert.deepEqual(draftReferences(plainProse), []);
   assert.deepEqual(findFileReferences(plainProse, ['文件', 'File']), []);
   assert.deepEqual(findImageReferences(plainProse, ['图片', 'Image']), []);
   assert.deepEqual(findTextBlockReferences(plainProse, ['粘贴文本', 'Pasted text']), []);
   assert.deepEqual(draftTokens(plainProse, ['review', 'compact']), []);
 
-  // Caret sync skips setCaret even when draft has an earlier @reference, as long as caret is in plain prose and menu is closed.
+  // Counterexample 1: typing prose BEFORE an existing `@` reference must clear/keep caret at -1
+  // and never reopen a phantom `@` menu using an outdated caret offset.
+  let syncedCaret = activeCompletionCaret('@src/app.ts', 11);
+  assert.equal(syncedCaret, 11);
+  // Move caret to index 0 before `@src/app.ts` (onSelect)
+  syncedCaret = activeCompletionCaret('@src/app.ts', 0);
+  assert.equal(syncedCaret, -1);
+  // Type '请检查 ' before `@src/app.ts` (onChange)
+  const typedBeforeMention = '请检查 @src/app.ts';
+  syncedCaret = activeCompletionCaret(typedBeforeMention, 4);
+  assert.equal(syncedCaret, -1);
+  assert.equal(mentionQuery(typedBeforeMention, syncedCaret), null, 'no phantom @ menu when typing before existing @ reference');
+  // Contrast: if the old caret=11 had been retained, it would have falsely triggered a mention inside @src/app.ts.
+  assert.deepEqual(mentionQuery(typedBeforeMention, 11), { start: 4, query: 'src/ap' });
+  // Moving caret back into `@src/app.ts` re-activates completion at the exact live offset.
+  syncedCaret = activeCompletionCaret(typedBeforeMention, 11);
+  assert.equal(syncedCaret, 11);
+  assert.deepEqual(mentionQuery(typedBeforeMention, syncedCaret), { start: 4, query: 'src/ap' });
+
+  // Counterexample 2: pressing Esc to dismiss `/` menu, then typing a space + arguments at the end
+  // must reset caret to -1 so clearing `dismissed` onChange never reopens a phantom `/` menu or hijacks Enter.
+  syncedCaret = activeCompletionCaret('/review', 7);
+  assert.equal(syncedCaret, 7);
+  assert.equal(slashQuery('/review', syncedCaret), 'review');
+  // User dismisses with Esc, then types ' src/app.ts' at the end.
+  const typedAfterSlash = '/review src/app.ts';
+  syncedCaret = activeCompletionCaret(typedAfterSlash, typedAfterSlash.length);
+  assert.equal(syncedCaret, -1);
+  assert.equal(slashQuery(typedAfterSlash, syncedCaret), null, 'no phantom / menu after Esc + trailing input');
+  // Contrast: if stale caret=7 had survived, slashQuery would have reopened `/review` and hijacked Enter.
+  assert.equal(slashQuery(typedAfterSlash, 7), 'review');
+
+  // Typing prose AFTER a completed `@src/app.ts ` keeps caret steadily at -1 (0 state updates).
   const afterMention = '@src/app.ts 请帮我重构这段代码并补充单测';
   assert.equal(hasCompletionTrigger(afterMention), true);
-  assert.equal(needsCaretSync(afterMention, afterMention.length, false), false);
-  // Moving caret back inside `@src/app.ts` activates completion sync.
-  assert.equal(needsCaretSync(afterMention, 8, false), true);
+  assert.equal(activeCompletionCaret(afterMention, afterMention.length), -1);
+  assert.equal(activeCompletionCaret(afterMention, 8), 8);
   assert.deepEqual(mentionQuery(afterMention, 8), { start: 0, query: 'src/app' });
-  // When menu was open, leaving the token still syncs caret once so the menu closes.
-  assert.equal(needsCaretSync(afterMention, afterMention.length, true), true);
-
-  // Slash command at start syncs while caret is in command token, not after space.
-  assert.equal(slashQuery('/review src/app.ts', 7), 'review');
-  assert.equal(needsCaretSync('/review src/app.ts', 7, false), true);
-  assert.equal(slashQuery('/review src/app.ts', 18), null);
-  assert.equal(needsCaretSync('/review src/app.ts', 18, false), false);
 
   // Quoted mention with nested @, plus [文件 N], [图片 N], and [粘贴文本 N] still parse accurately.
   const rich = '/review @"docs/@team/spec v2.md" 请对照 [文件 1] 和 [图片 2] 以及 [粘贴文本 1 · 24 行]';
@@ -272,11 +297,22 @@ test('AcpComposer removes JS fitInput reflow, uses CSS Grid mirror with local la
   assert.match(suggestionsSrc, /export const AcpSuggestions = memo\(function AcpSuggestions/);
   assert.match(promptPickerSrc, /export const PromptPicker = memo\(forwardRef</);
 
-  // 4. Caret ref does not overwrite from stale caret state; onSelect/onChange/IME gate setCaret with needsCaretSync.
+  // 4. Caret ref does not overwrite from stale caret state; all caret updates sync through activeCompletionCaret (-1 when outside completion).
   assert.doesNotMatch(composerSrc, /caretRef\.current\s*=\s*caret\s*;/);
-  assert.match(composerSrc, /if\s*\(!isComposing\s*&&\s*needsCaretSync\(nextValue,\s*nextPos,\s*menuOpen\)\)/);
-  assert.match(composerSrc, /if\s*\(ime\.composingRef\.current\)\s*return;/);
-  assert.match(composerSrc, /if\s*\(needsCaretSync\(draftRef\.current,\s*nextPos,\s*menuOpen\)\)/);
+  assert.match(composerSrc, /useState\(\(\) => activeCompletionCaret\(draft, draft\.length\)\)/);
+  assert.match(composerSrc, /function syncCompletionCaret\(text: string, at: number\)\s*\{\s*const next = activeCompletionCaret\(text, at\);\s*setCaret\(\(prev\) => \(prev === next \? prev : next\)\);\s*\}/);
+  assert.match(composerSrc, /if\s*\(!isComposing\)\s*\{\s*syncCompletionCaret\(nextValue,\s*nextPos\);\s*\}/);
+  assert.match(composerSrc, /if\s*\(ime\.composingRef\.current\)\s*return;\s*syncCompletionCaret\(draftRef\.current,\s*nextPos\);/);
+  const directSetCaretCalls = composerSrc.match(/\bsetCaret\(/g) ?? [];
+  assert.equal(directSetCaretCalls.length, 1, 'only syncCompletionCaret calls setCaret directly');
+
+  // 4b. Default empty workspaces props use module-level EMPTY_WORKSPACES constants to preserve React.memo.
+  assert.doesNotMatch(composerSrc, /workspaces\s*=\s*\[\]/);
+  assert.doesNotMatch(conversationSrc, /workspaces\s*=\s*\[\]/);
+  assert.doesNotMatch(promptPickerSrc, /workspaces\s*=\s*\[\]/);
+  assert.match(composerSrc, /const EMPTY_WORKSPACES: BusinessWorkspace\[\] = \[\];/);
+  assert.match(conversationSrc, /const EMPTY_WORKSPACES: BusinessWorkspace\[\] = \[\];/);
+  assert.match(promptPickerSrc, /const EMPTY_WORKSPACES: BusinessWorkspace\[\] = \[\];/);
 
   // 5. Draft persistence uses 600ms idle scheduling and keeps synchronous flushes on switch/pagehide/beforeunload/unmount.
   assert.match(composerSrc, /scheduleIdleDraftFlush\([\s\S]*?ACP_DRAFT_DEBOUNCE_MS\)/);
