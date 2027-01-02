@@ -7,22 +7,16 @@
   height: 100%;
 }
 
-/* Lightweight floating corner bar so the full canvas height stays open for tasks. */
+/* Normal-flow header filter strip above the viewport so nodes and edges are never obscured. */
 .filterBar {
-  position: absolute;
-  top: var(--space-3);
-  left: var(--space-3);
-  z-index: 2;
-  display: inline-flex;
+  flex: none;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
-  max-width: calc(100% - var(--space-6));
-  padding: var(--space-1);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface-glass);
-  box-shadow: var(--shadow-sm);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--surface);
 }
 .filterPill {
   height: auto;

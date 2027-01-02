@@ -333,6 +333,41 @@ button.needTitle:hover:not(:disabled) { background: transparent; box-shadow: non
   font-variant-numeric: tabular-nums;
 }
 .deliveryFacts strong { color: var(--text); font-weight: var(--fw-semibold); }
+.deliveryMemberChanges {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  padding-top: var(--space-2_5);
+  border-top: 1px solid var(--line-subtle);
+}
+.deliveryMemberList {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+.deliveryMemberChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  height: auto;
+  min-height: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: none;
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.deliveryMemberChip:hover:not(:disabled) {
+  background: var(--row-hover);
+  border-color: var(--control-line-hover);
+  box-shadow: none;
+}
 .deliveryResults {
   display: flex;
   flex-direction: column;
@@ -1249,12 +1284,74 @@ button.needTitle:hover:not(:disabled) { background: transparent; box-shadow: non
   font-family: var(--font-mono);
   font-size: var(--fs-micro);
 }
+.inspectorToolItem {
+  min-width: 0;
+}
+.inspectorToolDetails {
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.inspectorToolDetails > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.inspectorToolDetails > summary::-webkit-details-marker {
+  display: none;
+}
+.inspectorToolDetails > summary:hover {
+  background: var(--row-hover);
+}
 .inspectorToolText {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.inspectorToolStatus {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font-sans);
+  font-size: var(--fs-micro);
+}
+.inspectorToolStatus[data-status='in_progress'] { color: var(--success); }
+.inspectorToolStatus[data-status='failed'] { color: var(--danger); }
+.inspectorToolStatus[data-status='paused'] { color: var(--warning); }
+.inspectorToolBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2_5) var(--space-2_5);
+  border-top: 1px solid var(--line-subtle);
+}
+.inspectorToolSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.inspectorToolSectionLabel {
+  color: var(--text-3);
+  font-family: var(--font-sans);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+}
+.inspectorToolPre {
+  max-height: 180px;
+  margin: 0;
+  padding: var(--space-1_5) var(--space-2);
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.inspectorToolPre[data-error] {
+  color: var(--danger);
 }
 .inspectorReply {
   display: flex;

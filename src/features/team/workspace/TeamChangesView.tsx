@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
@@ -9,7 +9,7 @@ import { displayPath } from '../../../lib/paths';
 import type { AcpWorktreeFileDiff } from '../../../types/acp';
 import type { TeamMemberRecord, TeamRecord } from '../../../types/team';
 import { AcpDiff } from '../../sessions/acp/AcpDiff';
-import type { TeamAggregatedChanges, TeamAggregatedFileChange } from './workspaceModel';
+import { selectPreferredChangeTarget, type TeamAggregatedChanges, type TeamAggregatedFileChange } from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
 
 type SelectedFile = { directory: string; path: string; memberId: string | null };
@@ -68,15 +68,40 @@ export function TeamChangesView({
     error: string;
   }>({ key: '', loading: false, diff: null, error: '' });
   const [twiglaneBusy, setTwiglaneBusy] = useState(false);
+  const [twiglaneError, setTwiglaneError] = useState('');
   const [diffRev, setDiffRev] = useState(0);
 
+  // Filter full-team aggregated changes locally so "All members" count & top tab badge stay exact.
+  const visibleFiles = useMemo(() => {
+    if (!memberId) return aggregated.files;
+    return aggregated.files.filter((file) => file.memberIds.includes(memberId));
+  }, [aggregated.files, memberId]);
+
+  const visibleStats = useMemo(() => {
+    if (!memberId) {
+      return {
+        files: aggregated.totalFiles,
+        additions: aggregated.totalAdditions,
+        deletions: aggregated.totalDeletions,
+      };
+    }
+    let additions = 0;
+    let deletions = 0;
+    for (const file of visibleFiles) {
+      additions += file.additions;
+      deletions += file.deletions;
+    }
+    return { files: visibleFiles.length, additions, deletions };
+  }, [memberId, aggregated.totalFiles, aggregated.totalAdditions, aggregated.totalDeletions, visibleFiles]);
+
   const activeFile = selectedFile
-    ? aggregated.files.find(
+    ? visibleFiles.find(
         (file) => file.directory === selectedFile.directory && file.path === selectedFile.path,
-      ) ?? aggregated.files[0] ?? null
-    : aggregated.files[0] ?? null;
+      ) ?? visibleFiles[0] ?? null
+    : visibleFiles[0] ?? null;
 
   const diffKey = activeFile ? `${activeFile.directory}::${activeFile.path}` : '';
+  const diffReady = diffState.key === diffKey;
 
   useEffect(() => {
     if (!activeFile || !nativeAvailable) {
@@ -110,21 +135,27 @@ export function TeamChangesView({
     setDiffRev((value) => value + 1);
   }
 
+  const preferredTarget = useMemo(() => selectPreferredChangeTarget(aggregated), [aggregated]);
   const activeDirectory = activeFile?.directory
-    ?? (memberId ? aggregated.byMember[memberId]?.directory : aggregated.targets[0]?.directory)
+    ?? (memberId ? aggregated.byMember[memberId]?.directory : preferredTarget?.directory)
     ?? team.workspaceDir;
 
   const activeDirTitle = activeFile
     ? `${team.name} · ${activeFile.memberNames.join(', ')}`
     : memberId
       ? `${team.name} · ${members.find((m) => m.id === memberId)?.name ?? ''}`
-      : team.name;
+      : preferredTarget?.memberNames.length
+        ? `${team.name} · ${preferredTarget.memberNames.join(', ')}`
+        : team.name;
 
   async function triggerTwiglane(directory: string, title?: string) {
     if (!directory || twiglaneBusy) return;
     setTwiglaneBusy(true);
+    setTwiglaneError('');
     try {
       await onReviewDirectory(directory, title);
+    } catch (reason) {
+      setTwiglaneError(formatFailure(reason, t('sessions.teamActionFailed'), ''));
     } finally {
       setTwiglaneBusy(false);
     }
@@ -167,13 +198,13 @@ export function TeamChangesView({
 
         <div className={styles.changesToolbarActions}>
           <span className={styles.changesSummaryStat}>
-            {t('sessions.teamChangesFilesCount', { count: aggregated.totalFiles })}
-            {aggregated.totalFiles > 0 && (
+            {t('sessions.teamChangesFilesCount', { count: visibleStats.files })}
+            {visibleStats.files > 0 && (
               <>
                 {' '}
-                <span className={styles.diffAdd}>+{aggregated.totalAdditions}</span>
+                <span className={styles.diffAdd}>+{visibleStats.additions}</span>
                 {' '}
-                <span className={styles.diffDel}>-{aggregated.totalDeletions}</span>
+                <span className={styles.diffDel}>-{visibleStats.deletions}</span>
               </>
             )}
           </span>
@@ -202,6 +233,12 @@ export function TeamChangesView({
         </div>
       </div>
 
+      {twiglaneError && (
+        <p className={styles.error} role="alert" data-team-changes-error="">
+          {twiglaneError}
+        </p>
+      )}
+
       {aggregated.conflictPaths.length > 0 && (
         <div className={styles.warnBanner} data-team-changes-conflicts="" role="status">
           <Icon name="alert" size={14} />
@@ -214,7 +251,7 @@ export function TeamChangesView({
         </div>
       )}
 
-      {aggregated.files.length === 0 ? (
+      {visibleFiles.length === 0 ? (
         <div className={styles.changesEmpty}>
           <p className={styles.note}>
             {loading ? t('sessions.loading') : t('sessions.teamChangesEmpty')}
@@ -224,7 +261,7 @@ export function TeamChangesView({
         <div className={styles.changesSplit}>
           <aside className={styles.changesListPane} aria-label={t('sessions.teamChangesFileList')}>
             <ul className={styles.changesFileList} data-team-changes-files="">
-              {aggregated.files.map((file) => {
+              {visibleFiles.map((file) => {
                 const selected = activeFile?.key === file.key;
                 return (
                   <li key={file.key}>
@@ -295,7 +332,7 @@ export function TeamChangesView({
                   </Button>
                 </header>
                 <div className={styles.changesDiffBody}>
-                  {diffState.loading ? (
+                  {!diffReady || diffState.loading ? (
                     <p className={styles.note} role="status">{t('sessions.loading')}</p>
                   ) : diffState.error ? (
                     <div className={styles.error} role="alert">

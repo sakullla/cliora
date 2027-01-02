@@ -17,7 +17,7 @@ import {
 } from '../../sessions/acp/composerModel';
 import { MAX_MAILBOX_BYTES, utf8ByteLength } from '../teamModel';
 import { TeamTaskPicker } from '../TeamTaskPicker';
-import { insertMention, mailRecipient, mentionAt, mentionChoices } from './mentions';
+import { activeMentionCaret, hasMentionTrigger, insertMention, mailRecipient, mentionAt, mentionChoices } from './mentions';
 import { BROADCAST, type TeamViewState } from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
 
@@ -34,18 +34,20 @@ type Props = {
   workspaceDir: string;
   members: readonly TeamMemberRecord[];
   hasTasks: boolean;
-  mail: Mail;
+  readDraft: () => Mail;
+  resetSeq: number;
   busy: boolean;
   sending: boolean;
   error: string;
-  onChange: (patch: Partial<Mail>) => void;
-  onSend: (to: string) => void;
+  onSyncDraft: (next: Mail) => void;
+  onSend: (to: string, draft: Mail) => void;
 };
 
 /**
  * Permanent bottom unified Command Composer (R2, R11):
  * - Zero-JS-reflow CSS Grid mirror auto-sizing + local `contain: layout style`
- * - `React.memo` boundary + `caretRef` + O(1) `@` short-circuit so ordinary typing & IME
+ * - Local draft state with silent memory sync so typing never re-renders TeamPage or main canvases
+ * - `React.memo` boundary + `bodyRef`/`caretRef` + O(1) `@` short-circuit so ordinary typing & IME
  *   never trigger redundant `onSelect` re-renders or regex/file scans
  * - Supports `@member` / `@everyone` / `@file`, image & file attachments, `Cmd/Ctrl+Enter` send,
  *   and lightweight secondary options (`inboxOnly`, linked task).
@@ -55,11 +57,12 @@ export const TeamCommandBar = memo(function TeamCommandBar({
   workspaceDir,
   members,
   hasTasks,
-  mail,
+  readDraft,
+  resetSeq,
   busy,
   sending,
   error,
-  onChange,
+  onSyncDraft,
   onSend,
 }: Props) {
   const { t, i18n } = useTranslation();
@@ -69,14 +72,39 @@ export const TeamCommandBar = memo(function TeamCommandBar({
   const composingRef = useRef(false);
   const nextCaretRef = useRef<number | null>(null);
 
-  // Only populated while the draft contains `@`/`＠`, keeping ordinary typing at zero state churn.
+  // Isolated draft state: keystrokes stay inside TeamCommandBar and sync silently to team memory.
+  const [mail, setMail] = useState<Mail>(() => readDraft());
+  const mailRef = useRef<Mail>(mail);
+  const bodyRef = useRef<string>(mail.body);
+  const seenResetRef = useRef(resetSeq);
+
+  function patchMail(patch: Partial<Mail>) {
+    const next: Mail = { ...mailRef.current, ...patch };
+    mailRef.current = next;
+    bodyRef.current = next.body;
+    setMail(next);
+    onSyncDraft(next);
+  }
+
+  useEffect(() => {
+    if (resetSeq === seenResetRef.current) return;
+    seenResetRef.current = resetSeq;
+    const next = readDraft();
+    mailRef.current = next;
+    bodyRef.current = next.body;
+    setMail(next);
+    setAsking(false);
+    setMentionCaret(null);
+    setDismissed(null);
+  }, [resetSeq, readDraft]);
+
+  // Only populated while the caret sits inside an active `@`/`＠` mention context.
   const [mentionCaret, setMentionCaret] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState<{ start: number; text: string } | null>(null);
   const [active, setActive] = useState(0);
   const [asking, setAsking] = useState(false);
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [attachError, setAttachError] = useState('');
-  const [userPickedTo, setUserPickedTo] = useState(false);
 
   const everyone = t('sessions.teamMailboxBroadcast');
   const lead = useMemo(() => members.find((member) => member.isLead) ?? null, [members]);
@@ -95,16 +123,16 @@ export const TeamCommandBar = memo(function TeamCommandBar({
   ], [people, i18n]);
 
   // O(1) short-circuit: skip mention regex scanning completely when the body has no `@` or `＠`.
-  const hasAtSign = mail.body.includes('@') || mail.body.includes('＠');
-  // Default target is Team Lead until the user explicitly chooses another recipient or mentions `@everyone`.
-  const effectiveTo = !userPickedTo && mail.to === BROADCAST ? defaultTo : (mail.to || defaultTo);
+  const hasAtSign = hasMentionTrigger(mail.body);
+  // Empty `mail.to` defaults to Team Lead; explicit `BROADCAST` persists in memory.state.mail.to.
+  const effectiveTo = mail.to || defaultTo;
+  const baseRecipient = targets.some((target) => target.id === effectiveTo) ? effectiveTo : defaultTo;
   const recipient = useMemo(() => {
     if (!hasAtSign) {
-      const known = targets.some((target) => target.id === effectiveTo);
-      return { to: known ? effectiveTo : defaultTo, key: '', issue: null };
+      return { to: baseRecipient, key: '', issue: null };
     }
-    return mailRecipient({ ...mail, to: effectiveTo }, targets, BROADCAST);
-  }, [hasAtSign, mail, effectiveTo, defaultTo, targets]);
+    return mailRecipient({ ...mail, to: baseRecipient }, targets, BROADCAST);
+  }, [hasAtSign, mail, baseRecipient, targets]);
 
   const nameOf = (id: string) => {
     const person = people.find((item) => item.id === id);
@@ -170,48 +198,52 @@ export const TeamCommandBar = memo(function TeamCommandBar({
 
   const attachments = mail.attachments ?? [];
 
+  function syncMentionCaret(text: string, selectionStart: number | null, selectionEnd: number | null = selectionStart) {
+    caretRef.current = selectionStart;
+    if (composingRef.current) return;
+    if (selectionStart !== selectionEnd) {
+      setMentionCaret((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const nextCaret = activeMentionCaret(text, selectionStart);
+    setMentionCaret((prev) => (prev === nextCaret ? prev : nextCaret));
+  }
+
   function choose(index: number) {
     if (!activeMention || mentionCaret === null) return;
     const picked = choices[index];
     if (!picked) return;
+    const currentBody = mailRef.current.body;
     if (picked.kind === 'member') {
-      const next = insertMention(mail.body, mentionCaret, activeMention.start, picked, targets);
-      if (next.body !== mail.body) nextCaretRef.current = next.caret;
+      const next = insertMention(currentBody, mentionCaret, activeMention.start, picked, targets);
+      if (next.body !== currentBody) nextCaretRef.current = next.caret;
       setMentionCaret(null);
       setDismissed({ start: activeMention.start, text: '@' + picked.name.trim() });
       setAsking(false);
-      onChange({ body: next.body, mention: next.mention });
+      patchMail({ body: next.body, mention: next.mention });
       return;
     }
-    const head = mail.body.slice(0, activeMention.start) + '@' + picked.path;
-    const tail = mail.body.slice(mentionCaret);
+    const head = currentBody.slice(0, activeMention.start) + '@' + picked.path;
+    const tail = currentBody.slice(mentionCaret);
     const nextBody = head + (/^\s/.test(tail) ? '' : ' ') + tail;
     nextCaretRef.current = head.length + 1;
     setMentionCaret(null);
     setDismissed({ start: activeMention.start, text: '@' + picked.path });
-    const nextAttachments = attachments.some((item) => item.type === 'file' && item.path === picked.path)
-      ? attachments
-      : [...attachments, { type: 'file', path: picked.path } as AcpAttachment];
-    onChange({ body: nextBody, attachments: nextAttachments });
+    const currentAttachments = mailRef.current.attachments ?? [];
+    const nextAttachments = currentAttachments.some((item) => item.type === 'file' && item.path === picked.path)
+      ? currentAttachments
+      : [...currentAttachments, { type: 'file', path: picked.path } as AcpAttachment];
+    patchMail({ body: nextBody, attachments: nextAttachments });
   }
 
   function handleBodyChange(nextValue: string, selectionStart: number | null) {
-    caretRef.current = selectionStart;
     setAsking(false);
-    // O(1) gate: only sync caret state when `@`/`＠` is present or popover was open.
-    if (nextValue.includes('@') || nextValue.includes('＠')) {
-      setMentionCaret(selectionStart);
-    } else if (mentionCaret !== null) {
-      setMentionCaret(null);
-    }
-    onChange({ body: nextValue });
+    patchMail({ body: nextValue });
+    syncMentionCaret(nextValue, selectionStart, selectionStart);
   }
 
   function handleSelect(selectionStart: number, selectionEnd: number) {
-    caretRef.current = selectionStart;
-    if (mentionCaret !== null && (selectionStart !== mentionCaret || selectionEnd !== mentionCaret)) {
-      setMentionCaret(null);
-    }
+    syncMentionCaret(bodyRef.current, selectionStart, selectionEnd);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -239,12 +271,13 @@ export const TeamCommandBar = memo(function TeamCommandBar({
       const selected = await openFileDialog({ multiple: true, directory: false, defaultPath: workspaceDir || undefined });
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
-      const next = [...attachments];
+      const currentAttachments = mailRef.current.attachments ?? [];
+      const next = [...currentAttachments];
       for (const path of paths) {
         if (!path || next.some((item) => item.type === 'file' && item.path === path)) continue;
         next.push({ type: 'file', path });
       }
-      onChange({ attachments: next });
+      patchMail({ attachments: next });
     } catch {
       setAttachError(t('sessions.launcherFilePickFailed'));
     }
@@ -255,10 +288,11 @@ export const TeamCommandBar = memo(function TeamCommandBar({
     if (!files.length) return;
     event.preventDefault();
     setAttachError('');
-    const currentImages = attachments.filter((item) => item.type === 'image').length;
-    const next = [...attachments];
+    const currentAttachments = mailRef.current.attachments ?? [];
+    const currentImages = currentAttachments.filter((item) => item.type === 'image').length;
+    const next = [...currentAttachments];
     for (const file of files) {
-      if (currentImages + (next.length - attachments.length) >= ACP_IMAGE_LIMIT) {
+      if (currentImages + (next.length - currentAttachments.length) >= ACP_IMAGE_LIMIT) {
         setAttachError(t('sessions.teamCommandImageLimit'));
         break;
       }
@@ -275,25 +309,25 @@ export const TeamCommandBar = memo(function TeamCommandBar({
         // Ignore unreadable image blob.
       }
     }
-    if (next.length !== attachments.length) {
-      onChange({ attachments: next });
+    if (next.length !== currentAttachments.length) {
+      patchMail({ attachments: next });
     }
   }
 
   function removeAttachment(index: number) {
-    const next = attachments.filter((_, idx) => idx !== index);
-    onChange({ attachments: next });
+    const currentAttachments = mailRef.current.attachments ?? [];
+    const next = currentAttachments.filter((_, idx) => idx !== index);
+    patchMail({ attachments: next });
   }
 
   function pick(to: string) {
     setAsking(false);
-    setUserPickedTo(true);
-    onChange(recipient.key ? { to, mention: { to, key: recipient.key } } : { to });
+    patchMail(recipient.key ? { to, mention: { to, key: recipient.key } } : { to });
   }
 
   function submit() {
     if (recipient.to === null) setAsking(true);
-    else onSend(recipient.to);
+    else onSend(recipient.to, mailRef.current);
   }
 
   const targetHasTerminal = useMemo(() => {
@@ -390,7 +424,7 @@ export const TeamCommandBar = memo(function TeamCommandBar({
                 teamId={teamId}
                 label={t('sessions.teamMailLinkTask')}
                 selected={mail.task ? [mail.task] : []}
-                onChange={([task]) => onChange({ task: task ?? null })}
+                onChange={([task]) => patchMail({ task: task ?? null })}
               />
             )}
             <label className={styles.check}>
@@ -398,7 +432,7 @@ export const TeamCommandBar = memo(function TeamCommandBar({
                 type="checkbox"
                 data-team-inbox-only=""
                 checked={mail.inboxOnly}
-                onChange={(event) => onChange({ inboxOnly: event.currentTarget.checked })}
+                onChange={(event) => patchMail({ inboxOnly: event.currentTarget.checked })}
               />
               <span>{t('sessions.teamMailboxInboxOnly')}</span>
             </label>
@@ -431,11 +465,12 @@ export const TeamCommandBar = memo(function TeamCommandBar({
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={(event) => {
               composingRef.current = false;
+              const nextValue = event.currentTarget.value;
               const pos = event.currentTarget.selectionStart;
-              caretRef.current = pos;
-              if (event.currentTarget.value.includes('@') || event.currentTarget.value.includes('＠')) {
-                setMentionCaret(pos);
+              if (nextValue !== bodyRef.current) {
+                patchMail({ body: nextValue });
               }
+              syncMentionCaret(nextValue, pos, event.currentTarget.selectionEnd);
             }}
             onPaste={(event) => void handlePaste(event)}
             onKeyDown={handleKeyDown}
@@ -460,7 +495,7 @@ export const TeamCommandBar = memo(function TeamCommandBar({
                   size="sm"
                   data-team-mail-to={to}
                   disabled={blocked}
-                  onClick={() => { setAsking(false); onSend(to); }}
+                  onClick={() => { setAsking(false); onSend(to, mailRef.current); }}
                 >
                   {t('sessions.teamMailSendTo', { name: nameOf(to) })}
                 </Button>
@@ -499,7 +534,7 @@ export const TeamCommandBar = memo(function TeamCommandBar({
             data-team-mail-options=""
             data-active={mail.inboxOnly || !!mail.task || undefined}
             icon={<Icon name="sliders" size={14} />}
-            onClick={() => onChange({ optionsOpen: !mail.optionsOpen })}
+            onClick={() => patchMail({ optionsOpen: !mailRef.current.optionsOpen })}
           />
           <Button
             size="sm"

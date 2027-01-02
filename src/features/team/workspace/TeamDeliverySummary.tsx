@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { ToolIcon } from '../../../components/ToolIcon';
 import { Button } from '../../../components/ui';
 import type { TeamMemberRecord, TeamOverview, TeamTaskRecord } from '../../../types/team';
 import { computeCoordinationOverhead, formatReportedUsd, isTeamTerminal } from '../teamModel';
@@ -23,6 +24,7 @@ type Props = {
   busy: string;
   onCompleteTeam: () => void;
   onOpenChanges: () => void;
+  onViewMemberChanges?: (memberId: string) => void;
   onReviewTwiglane?: () => void;
   onOpenCleanup: () => void;
   onOpenTask: (taskId: string) => void;
@@ -40,6 +42,7 @@ export function TeamDeliverySummary({
   busy,
   onCompleteTeam,
   onOpenChanges,
+  onViewMemberChanges,
   onReviewTwiglane,
   onOpenCleanup,
   onOpenTask,
@@ -53,6 +56,26 @@ export function TeamDeliverySummary({
 
   const hasTerminalMember = members.some((member: TeamMemberRecord) => member.launchMode === 'terminal');
   const highlights = completedTasks.filter((task) => task.resultSummary.trim().length > 0).slice(0, 6);
+  const verifiedDone = completedTasks.filter((task) => task.status === 'completed' && task.verificationGate != null);
+  const commandPassed = verifiedDone.filter((task) => task.verificationGate?.kind === 'command').length;
+  const reviewerPassed = verifiedDone.filter((task) => task.verificationGate?.kind === 'reviewer').length;
+  const pendingVerify = overview.tasks.filter((task) => task.status === 'verifying' || task.status === 'waiting_human').length;
+  const verificationText = verifiedDone.length > 0 && commandPassed > 0 && reviewerPassed > 0
+    ? t('sessions.teamDeliveryVerificationSplit', { total: verifiedDone.length, command: commandPassed, reviewer: reviewerPassed })
+    : reviewerPassed > 0
+      ? t('sessions.teamDeliveryVerificationReviewPassed', { count: reviewerPassed })
+      : verifiedDone.length > 0
+        ? t('sessions.teamDeliveryVerificationPassed', { count: verifiedDone.length })
+        : pendingVerify > 0
+          ? t('sessions.teamDeliveryVerificationPending', { count: pendingVerify })
+          : t('sessions.teamDeliveryVerificationNone');
+
+  const memberChangeEntries = members
+    .map((member) => ({ member, stats: aggregatedChanges.byMember[member.id] }))
+    .filter((entry): entry is { member: TeamMemberRecord; stats: NonNullable<typeof entry.stats> } =>
+      !!entry.stats?.available && entry.stats.changedFiles > 0,
+    );
+
   const elapsed = formatElapsed(team.createdAt, team.updatedAt, terminal);
   const heading = team.status === 'completed'
     ? t('sessions.teamDeliveryCompletedTitle')
@@ -129,6 +152,9 @@ export function TeamDeliverySummary({
 
       <div className={styles.deliveryFacts}>
         <span>{t('sessions.teamMetricProgress')}: <strong>{overhead.completedTasks}/{overhead.totalTasks}</strong></span>
+        <span data-team-delivery-verification="">
+          {t('sessions.teamDeliveryVerificationLabel')}: <strong>{verificationText}</strong>
+        </span>
         <span>
           {t('sessions.teamView_changes')}:{' '}
           <strong>
@@ -150,6 +176,29 @@ export function TeamDeliverySummary({
           {hasTerminalMember && <span className={styles.quiet}> ({t('sessions.teamTerminalExcludedShort')})</span>}
         </span>
       </div>
+
+      {memberChangeEntries.length > 0 && (
+        <div className={styles.deliveryMemberChanges} data-team-delivery-member-changes="">
+          <span className={styles.quiet}>{t('sessions.teamDeliveryMemberChangesTitle')}</span>
+          <div className={styles.deliveryMemberList}>
+            {memberChangeEntries.map(({ member, stats }) => (
+              <button
+                key={member.id}
+                type="button"
+                className={styles.deliveryMemberChip}
+                data-team-delivery-member={member.id}
+                onClick={() => (onViewMemberChanges ? onViewMemberChanges(member.id) : onOpenChanges())}
+              >
+                <ToolIcon toolId={member.toolId} size={13} />
+                <span>{member.name}</span>
+                <span className={styles.quiet}>{t('sessions.teamChangesFilesCount', { count: stats.changedFiles })}</span>
+                <span className={styles.diffAdd}>+{stats.additions}</span>
+                <span className={styles.diffDel}>-{stats.deletions}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {highlights.length > 0 && (
         <ul className={styles.deliveryResults} data-team-delivery-results="">

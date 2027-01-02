@@ -44,7 +44,8 @@ import {
 } from './useTeamWorkspace';
 import {
   BROADCAST, changeTeamView, clearSentMail, groupTasks, listQuery,
-  readWorkspaceView, rememberWorkspaceView, teamAttentionReason,
+  readWorkspaceView, rememberWorkspaceView, selectPreferredChangeTarget, teamAttentionReason,
+  writeTeamMailDraft,
   type FinishedStatus, type KanbanColumnId, type TeamInspectorState,
   type TeamViewMemory, type TeamViewState, type TeamWorkspaceView,
 } from './workspaceModel';
@@ -168,6 +169,7 @@ function TeamPage({
 
   const [recoveryNotice, setRecoveryNotice] = useState<TeamRecoveryReport | null>(null);
   const [cleanedIds, setCleanedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [mailResetSeq, setMailResetSeq] = useState(0);
 
   const root = useRef<HTMLDivElement>(null);
   const inlineThreshold = INLINE_TABS_WIDTH
@@ -302,7 +304,7 @@ function TeamPage({
 
   const dirChanges = useTeamDirectoryChanges(overview?.team, overview?.members ?? [], {
     enabled: !!overview,
-    memberId: changesShown ? view.changesMemberId : null,
+    memberId: null,
     activitySignature,
   });
 
@@ -541,14 +543,20 @@ function TeamPage({
 
   const reviewDirectory = useCallback(async (directory: string, title?: string) => {
     if (!directory) return;
-    if (onReviewDirectory) {
-      await onReviewDirectory(directory, title);
-      return;
+    try {
+      changeTeamView(memory, {}, { error: '', failed: '' });
+      if (onReviewDirectory) {
+        await onReviewDirectory(directory, title);
+        return;
+      }
+      if (nativeAvailable) {
+        await native.twiglaneStartDirectoryReview(directory, title ?? null);
+      }
+    } catch (reason) {
+      const failure = formatFailure(reason, t('sessions.teamActionFailed'), '');
+      changeTeamView(memory, {}, { error: failure, failed: 'review-directory' });
     }
-    if (nativeAvailable) {
-      await native.twiglaneStartDirectoryReview(directory, title ?? null);
-    }
-  }, [onReviewDirectory]);
+  }, [memory, onReviewDirectory, t]);
 
   const startMember = useCallback((member: TeamMemberRecord) => {
     void onLaunchMember(team, member);
@@ -596,13 +604,14 @@ function TeamPage({
     );
   }, [run, teamId, t]);
 
-  const handleCommandChange = useCallback((patch: Partial<TeamViewState['mail']>) => {
-    update({ mail: { ...memory.state.mail, ...patch } });
-  }, [memory, update]);
+  const readMailDraft = useCallback(() => memory.state.mail, [memory]);
 
-  const handleCommandSend = useCallback((to: string) => {
+  const handleSyncMailDraft = useCallback((next: TeamViewState['mail']) => {
+    writeTeamMailDraft(memory, next);
+  }, [memory]);
+
+  const handleCommandSend = useCallback((to: string, sent: TeamViewState['mail']) => {
     void run('send', async () => {
-      const sent = memory.state.mail;
       const { body, inboxOnly, task, attachments } = sent;
       const recipient = to === BROADCAST ? null : to;
       await agentTeam.sendMessage(teamId, t('sessions.teamMailboxDefaultSubject'), body.trim(), {
@@ -612,10 +621,11 @@ function TeamPage({
         kind: recipient ? 'direct' : 'broadcast',
         attachments: attachments?.length ? [...attachments] : undefined,
       });
-      update({ mail: clearSentMail(memory.state.mail, sent) });
+      writeTeamMailDraft(memory, clearSentMail(memory.state.mail, sent));
       delete memory.scroll.activity;
+      if (mounted.current) setMailResetSeq((seq) => seq + 1);
     });
-  }, [run, memory, teamId, t, update]);
+  }, [run, memory, teamId, t]);
 
   const handleSendDirectToMember = useCallback(async (memberId: string, body: string) => {
     await agentTeam.sendMessage(teamId, t('sessions.teamMailboxDefaultSubject'), body, {
@@ -629,6 +639,97 @@ function TeamPage({
     update({ workspaceView: 'changes', changesMemberId: memberId });
     rememberWorkspaceView('changes');
   }, [update]);
+
+  const handlePreviewMember = useCallback((memberId: string) => {
+    openInspector({ kind: 'member', memberId });
+  }, [openInspector]);
+
+  const handleRecoverMember = useCallback((memberId: string) => {
+    recoverTeam([memberId]);
+  }, [recoverTeam]);
+
+  const handleEditMember = useCallback((memberId: string) => {
+    openInspector({ kind: 'member-edit', memberId });
+  }, [openInspector]);
+
+  const handleAddMemberOpen = useCallback(() => {
+    openInspector({ kind: 'member-add' });
+  }, [openInspector]);
+
+  const handleOpenChangesView = useCallback(() => {
+    chooseView('changes');
+  }, [chooseView]);
+
+  const handleOpenCleanup = useCallback(() => {
+    openInspector({ kind: 'cleanup' });
+  }, [openInspector]);
+
+  const handleOpenActivity = useCallback(() => {
+    openInspector({ kind: 'activity' });
+  }, [openInspector]);
+
+  const handleFilterOverview = useCallback(
+    (patch: Partial<Pick<TeamViewState, 'search' | 'status' | 'memberId' | 'dependsOn' | 'filterPage'>>) => {
+      update({ filterPage: 0, ...patch });
+    },
+    [update],
+  );
+
+  const handleToggleFilters = useCallback(() => {
+    update({ filtersOpen: !memory.state.filtersOpen });
+  }, [memory, update]);
+
+  const handleMoreTasks = useCallback(() => {
+    update({ taskPages: memory.state.taskPages + 1 });
+  }, [memory, update]);
+
+  const handleToggleFinished = useCallback((status: FinishedStatus) => {
+    update({
+      finished: memory.state.finished?.status === status ? null : { status, page: 0 },
+    });
+  }, [memory, update]);
+
+  const handleFinishedPage = useCallback((status: FinishedStatus, page: number) => {
+    update({ finished: { status, page } });
+  }, [update]);
+
+  const handleAddTaskOpen = useCallback(() => {
+    const key = 'new';
+    const nextDraft = memory.state.drafts[key] ?? startTaskEdit(null, undefined);
+    const drafts = { ...memory.state.drafts, [key]: nextDraft };
+    update({ drafts, editing: key, inspector: { kind: 'task-edit', key }, drawer: null });
+    if (memory.action.failed !== 'save-task:' + key) clearError();
+  }, [memory, update, clearError]);
+
+  const handleReleaseTaskRow = useCallback((task: {
+    id: string;
+    title: string;
+    status: TeamTaskRow['status'];
+    startedAt?: number | null;
+    gateRetries?: number;
+  }) => {
+    release({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      startedAt: task.startedAt ?? null,
+      gateRetries: task.gateRetries ?? 0,
+    });
+  }, [release]);
+
+  const preferredReviewTarget = useMemo(
+    () => selectPreferredChangeTarget(dirChanges.aggregated),
+    [dirChanges.aggregated],
+  );
+
+  const handleReviewTwiglane = useMemo(() => {
+    if (!preferredReviewTarget?.directory) return undefined;
+    const directory = preferredReviewTarget.directory;
+    const title = preferredReviewTarget.memberNames.length
+      ? `${team.name} · ${preferredReviewTarget.memberNames.join(', ')}`
+      : team.name;
+    return () => { void reviewDirectory(directory, title); };
+  }, [preferredReviewTarget, team.name, reviewDirectory]);
 
   const handleToggleKanbanCol = useCallback((col: KanbanColumnId) => {
     const prev = memory.state.boardCollapsedColumns;
@@ -711,6 +812,7 @@ function TeamPage({
         drawerTitle = targetMember ? targetMember.name : t('sessions.teamView_members');
         drawerContent = targetMember ? (
           <TeamMemberInspector
+            key={targetMember.id}
             team={team}
             member={targetMember}
             tools={tools}
@@ -1285,38 +1387,28 @@ function TeamPage({
             selectedTaskId={inspectedTaskId}
             scrollRef={listScroll.ref}
             onScroll={listScroll.onScroll}
-            onFilter={(patch) => update({ filterPage: 0, ...patch })}
-            onToggleFilters={() => update({ filtersOpen: !view.filtersOpen })}
+            onFilter={handleFilterOverview}
+            onToggleFilters={handleToggleFilters}
             onOpenTask={openTask}
-            onAddTask={() => editTask(null)}
-            onMoreTasks={() => update({ taskPages: view.taskPages + 1 })}
-            onToggleFinished={(status: FinishedStatus) => update({
-              finished: view.finished?.status === status ? null : { status, page: 0 },
-            })}
-            onFinishedPage={(status: FinishedStatus, page: number) => update({ finished: { status, page } })}
-            onPreviewMember={(memberId) => openInspector({ kind: 'member', memberId })}
+            onAddTask={handleAddTaskOpen}
+            onMoreTasks={handleMoreTasks}
+            onToggleFinished={handleToggleFinished}
+            onFinishedPage={handleFinishedPage}
+            onPreviewMember={handlePreviewMember}
             onViewMemberChanges={handleViewMemberChanges}
             onFocusSession={onFocusSession}
             onStartMember={startMember}
-            onRecoverMember={(memberId) => recoverTeam([memberId])}
+            onRecoverMember={handleRecoverMember}
             onStopMember={stopMember}
-            onEditMember={(memberId) => openInspector({ kind: 'member-edit', memberId })}
-            onAddMember={() => openInspector({ kind: 'member-add' })}
+            onEditMember={handleEditMember}
+            onAddMember={handleAddMemberOpen}
             onRetryTask={retry}
-            onReleaseTask={(task) => release({
-              id: task.id,
-              title: task.title,
-              status: task.status,
-              startedAt: task.startedAt ?? null,
-              gateRetries: task.gateRetries ?? 0,
-            })}
+            onReleaseTask={handleReleaseTaskRow}
             onCompleteTeam={completeTeam}
-            onOpenChanges={() => chooseView('changes')}
-            onReviewTwiglane={dirChanges.aggregated.targets[0]?.directory
-              ? () => void reviewDirectory(dirChanges.aggregated.targets[0].directory, team.name)
-              : undefined}
-            onOpenCleanup={() => openInspector({ kind: 'cleanup' })}
-            onOpenActivity={() => openInspector({ kind: 'activity' })}
+            onOpenChanges={handleOpenChangesView}
+            onReviewTwiglane={handleReviewTwiglane}
+            onOpenCleanup={handleOpenCleanup}
+            onOpenActivity={handleOpenActivity}
           />
         )}
       </div>
@@ -1327,11 +1419,12 @@ function TeamPage({
           workspaceDir={team.workspaceDir}
           members={overview.members}
           hasTasks={overview.metrics.totalTasks > 0}
-          mail={view.mail}
+          readDraft={readMailDraft}
+          resetSeq={mailResetSeq}
           busy={!!busy}
           sending={busy === 'send'}
           error={sendFailed ? error : ''}
-          onChange={handleCommandChange}
+          onSyncDraft={handleSyncMailDraft}
           onSend={handleCommandSend}
         />
       )}

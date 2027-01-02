@@ -176,6 +176,7 @@ export function TeamOverviewCanvas({
           busy={busy}
           onCompleteTeam={onCompleteTeam}
           onOpenChanges={onOpenChanges}
+          onViewMemberChanges={onViewMemberChanges}
           onReviewTwiglane={onReviewTwiglane}
           onOpenCleanup={onOpenCleanup}
           onOpenTask={onOpenTask}

@@ -80,7 +80,8 @@ export type TeamViewState = {
 };
 
 export const BROADCAST = '__broadcast__';
-export const EMPTY_MAIL: TeamViewState['mail'] = { to: BROADCAST, mention: null, subject: '', body: '', inboxOnly: false, task: null, optionsOpen: false };
+/** Empty `to` means unspecified (UI defaults to Team Lead); explicit Everyone stores `BROADCAST`. */
+export const EMPTY_MAIL: TeamViewState['mail'] = { to: '', mention: null, subject: '', body: '', inboxOnly: false, task: null, optionsOpen: false };
 
 /** The one write under way for a team, and how the last one ended. */
 export type TeamAction = {
@@ -138,6 +139,14 @@ export function changeTeamView(memory: TeamViewMemory, state: Partial<TeamViewSt
   memory.state = { ...memory.state, ...state };
   if (action) memory.action = { ...memory.action, ...action };
   for (const listener of memory.listeners) listener();
+}
+
+/**
+ * Persists command-bar mail draft edits into `memory.state.mail` without notifying
+ * `memory.listeners`, keeping keystroke hot paths isolated from full-workspace re-renders (R11).
+ */
+export function writeTeamMailDraft(memory: TeamViewMemory, mail: TeamViewState['mail']) {
+  memory.state = { ...memory.state, mail };
 }
 
 /** Clears what was sent, and only that: words typed meanwhile are the next message. */
@@ -673,6 +682,32 @@ export function aggregateTeamChanges(
     totalAdditions,
     totalDeletions,
   };
+}
+
+/**
+ * Picks the best directory target for external diff review (Twiglane): prefers a directory that
+ * actually has changed files (choosing the one with the most changes on ties/multi-worktree),
+ * falling back to the first known target only when no directory currently has edits (R4).
+ */
+export function selectPreferredChangeTarget(
+  aggregated: Pick<TeamAggregatedChanges, 'targets' | 'files'>,
+): TeamMemberDirectoryTarget | null {
+  if (!aggregated.targets.length) return null;
+  if (!aggregated.files.length) return aggregated.targets[0];
+  const counts = new Map<string, number>();
+  for (const file of aggregated.files) {
+    counts.set(file.directory, (counts.get(file.directory) ?? 0) + 1);
+  }
+  let best: TeamMemberDirectoryTarget | null = null;
+  let bestCount = 0;
+  for (const target of aggregated.targets) {
+    const count = counts.get(target.directory) ?? 0;
+    if (count > bestCount) {
+      best = target;
+      bestCount = count;
+    }
+  }
+  return best ?? aggregated.targets[0];
 }
 
 export type DirectoryChangesRuntime = {

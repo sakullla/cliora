@@ -45,7 +45,11 @@ function startsAt(text: string, at: number) {
 }
 
 /** Every @name in the text. The longest name wins; without `ids` nobody has that name. */
-export function findMentions(text: string, targets: readonly MentionTarget[]): Mention[] {
+export function findMentions(
+  text: string,
+  targets: readonly MentionTarget[],
+  ignoredFiles?: readonly string[],
+): Mention[] {
   const found: Mention[] = [];
   let end = -1;
   for (const { index: at } of text.matchAll(/[@＠]/g)) {
@@ -53,6 +57,21 @@ export function findMentions(text: string, targets: readonly MentionTarget[]): M
     const joined = end >= 0 && (at === end || (at === end + 1 && text[end] === '/'));
     if (!joined && !startsAt(text, at)) continue;
     const rest = text.slice(at + 1);
+    if (ignoredFiles?.length) {
+      let matchedFile = '';
+      for (const rawFile of ignoredFiles) {
+        const file = rawFile.trim();
+        if (!file || file.length <= matchedFile.length || !rest.startsWith(file)) continue;
+        const after = rest.slice(file.length);
+        if (!SPACED_START.test(after) && !/^[-/\\]/.test(after)) {
+          matchedFile = file;
+        }
+      }
+      if (matchedFile) {
+        end = at + 1 + matchedFile.length;
+        continue;
+      }
+    }
     let mention: Mention = { text: '', ids: [] };
     for (const { id, name: raw } of targets) {
       const name = raw.trim();
@@ -92,10 +111,17 @@ export type MailRecipient = {
  * Who gets the message: a name in the text goes before the recipient chosen for the conversation.
  * A message has one recipient or goes to everyone, so several names are a question, never a guess.
  */
-export function mailRecipient(mail: Pick<Mail, 'to' | 'body' | 'mention'>, targets: readonly MentionTarget[], everyone: string): MailRecipient {
+export function mailRecipient(
+  mail: Pick<Mail, 'to' | 'body' | 'mention' | 'attachments'>,
+  targets: readonly MentionTarget[],
+  everyone: string,
+): MailRecipient {
   const known = (id: string) => targets.some((target) => target.id === id);
   const base = known(mail.to) ? mail.to : everyone;
-  const found = findMentions(mail.body, targets);
+  const attachedFiles = mail.attachments?.length
+    ? mail.attachments.flatMap((item) => (item.type === 'file' && item.path.trim() ? [item.path.trim()] : []))
+    : undefined;
+  const found = findMentions(mail.body, targets, attachedFiles);
   const keys = mentionKeys(found);
   const key = keys.join('|');
   if (!found.length) return { to: base, key, issue: null };
@@ -114,12 +140,27 @@ export function mailRecipient(mail: Pick<Mail, 'to' | 'body' | 'mention'>, targe
   };
 }
 
+/** O(1) guard to skip mention scanning completely during plain prose typing. */
+export function hasMentionTrigger(text: string): boolean {
+  return text.includes('@') || text.includes('＠');
+}
+
 /** The name being typed at the caret. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret);
   const start = Math.max(before.lastIndexOf('@'), before.lastIndexOf('＠'));
   const query = before.slice(start + 1);
   return start < 0 || query.includes('\n') || !startsAt(text, start) ? null : { start, query };
+}
+
+/**
+ * Returns the live caret offset only when it sits inside an active `@` mention context;
+ * otherwise returns null so plain typing/IME and cursor moves outside `@` never churn state.
+ */
+export function activeMentionCaret(text: string, caret: number | null): number | null {
+  if (caret === null || caret <= 0 || !hasMentionTrigger(text)) return null;
+  const clamped = Math.min(caret, text.length);
+  return mentionAt(text, clamped) !== null ? clamped : null;
 }
 
 export function mentionChoices<T extends MentionTarget>(query: string, targets: readonly T[]): T[] {

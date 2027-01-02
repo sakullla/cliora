@@ -40,7 +40,6 @@ type Props = {
  */
 export function TeamMemberEditor({
   member,
-  members,
   tasks,
   tools,
   busy,
@@ -149,15 +148,25 @@ export function TeamMemberEditor({
       (task.status === 'in_progress' || task.status === 'verifying')
       && (task.claimedByMemberId === member.id || task.assignedMemberId === member.id),
   );
-  const leadCount = members.filter((item) => item.isLead).length;
-  const canRemove = !isAdd && !!onRemove && !hasActiveTask && (!member.isLead || leadCount > 1);
+  const isActiveReviewer = !isAdd && tasks.some(
+    (task) =>
+      task.status !== 'completed'
+      && task.status !== 'failed'
+      && task.status !== 'cancelled'
+      && task.reviewerMemberId === member.id,
+  );
+  const canRemove = !isAdd && !!onRemove && !member.isLead && !member.sessionId && !hasActiveTask && !isActiveReviewer;
   const removeDisabledReason = isAdd
     ? ''
-    : member.isLead && leadCount <= 1
+    : member.isLead
       ? t('sessions.teamMemberCannotRemoveLead')
-      : hasActiveTask
-        ? t('sessions.teamMemberCannotRemoveBusy')
-        : '';
+      : member.sessionId
+        ? t('sessions.teamMemberCannotRemoveRunning')
+        : hasActiveTask
+          ? t('sessions.teamMemberCannotRemoveBusy')
+          : isActiveReviewer
+            ? t('sessions.teamMemberCannotRemoveReviewer')
+            : '';
 
   function submitAdd(startImmediately: boolean) {
     if (validationError) return;
@@ -352,6 +361,10 @@ export function TeamMemberEditor({
 
       {validationError && (
         <p className={styles.error} role="alert">{validationError}</p>
+      )}
+
+      {!isAdd && onRemove && !canRemove && removeDisabledReason && (
+        <p className={styles.quiet} data-team-member-remove-reason="">{removeDisabledReason}</p>
       )}
 
       <div className={styles.inlineFormActions}>

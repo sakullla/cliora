@@ -6,7 +6,7 @@ import { Button } from '../../../components/ui';
 import { formatFailure } from '../../../lib/feedback';
 import { agentTeam } from '../../../lib/native';
 import { displayPath } from '../../../lib/paths';
-import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
+import type { AcpSessionSnapshot, AcpTimelineItem, AcpToolCall, AcpToolContent } from '../../../types/acp';
 import type { WorkbenchSession } from '../../../types/launch';
 import type { AdapterDescriptor } from '../../../types/native';
 import type { TeamMemberRecord, TeamRecord, TeamTaskRow } from '../../../types/team';
@@ -18,12 +18,58 @@ import type { SessionsRead } from '../../sessions/compare/compareWorkspaceModel'
 import { inlineActions, jumpReason, requestKindLabel } from '../../sessions/inboxDecision';
 import { TeamMemberStats } from '../TeamCoordination';
 import { TeamTerminalHelp } from '../TeamTerminalHelp';
-import { isTeamRestartInterrupted, resolveMemberDisplayState } from '../teamModel';
+import { isTeamRestartInterrupted, MAX_MAILBOX_BYTES, resolveMemberDisplayState, utf8ByteLength } from '../teamModel';
 import type { TeamStarts } from './TeamMembers';
 import { resolveTeamMemberDirectory } from './workspaceModel';
 import styles from '../TeamWorkspace.module.css';
 
 const MAX_TIMELINE_ENTRIES = 40;
+const MAX_TOOL_PREVIEW_CHARS = 4000;
+
+function inspectorToolStatusKey(status: AcpToolCall['status']): string {
+  switch (status) {
+    case 'in_progress': return 'sessions.acpToolRunning';
+    case 'completed': return 'sessions.acpToolDone';
+    case 'failed': return 'sessions.acpToolFailed';
+    case 'paused': return 'sessions.teamInspectorToolPaused';
+    case 'cancelled': return 'sessions.teamInspectorToolCancelled';
+    default: return 'sessions.acpToolPending';
+  }
+}
+
+function clampPreview(text: string): string {
+  return text.length > MAX_TOOL_PREVIEW_CHARS ? `${text.slice(0, MAX_TOOL_PREVIEW_CHARS)}…` : text;
+}
+
+function formatRawInput(rawInput: string | null): string {
+  const trimmed = rawInput?.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return clampPreview(hideSecrets(JSON.stringify(parsed, null, 2)).text);
+  } catch {
+    return clampPreview(hideSecrets(trimmed).text);
+  }
+}
+
+function formatToolContent(blocks: readonly AcpToolContent[]): string {
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (block.type === 'text') {
+      const text = block.text.trim();
+      if (text) parts.push(hideSecrets(text).text);
+    } else if (block.type === 'diff') {
+      const header = block.oldPath ? `${block.oldPath} -> ${block.path}` : block.path;
+      const body = block.isBinary ? '' : block.newText.trim();
+      parts.push(hideSecrets(body ? `${header}\n${body}` : header).text);
+    } else if (block.type === 'image') {
+      parts.push(`[${block.mimeType}]`);
+    } else if (block.type === 'audio') {
+      parts.push(`[${block.mimeType}]`);
+    }
+  }
+  return parts.length ? clampPreview(parts.join('\n\n')) : '';
+}
 
 type Props = {
   team: TeamRecord;
@@ -65,13 +111,55 @@ function renderTimelineEntry(item: AcpTimelineItem, t: ReturnType<typeof useTran
   }
   if (item.kind === 'tool') {
     const detail = toolDetail(item);
+    const titleText = hideSecrets(detail.text || item.title || item.toolKind).text;
+    const statusLabel = t(inspectorToolStatusKey(item.status));
+    const rawInputText = formatRawInput(item.rawInput);
+    const outputText = item.output?.text?.trim() ? clampPreview(hideSecrets(item.output.text).text) : '';
+    const contentText = item.content.length ? formatToolContent(item.content) : '';
+    const hasDetails = !!(rawInputText || outputText || contentText);
+
+    if (!hasDetails) {
+      return (
+        <li key={item.id} className={styles.inspectorTool} data-status={item.status} data-team-inspector-tool={item.id}>
+          <Icon name={item.toolKind === 'execute' ? 'terminal' : 'tool'} size={13} />
+          <span className={styles.inspectorToolText} title={titleText}>{titleText}</span>
+          <span className={styles.inspectorToolStatus} data-status={item.status}>{statusLabel}</span>
+        </li>
+      );
+    }
+
     return (
-      <li key={item.id} className={styles.inspectorTool} data-status={item.status}>
-        <Icon name={item.toolKind === 'execute' ? 'terminal' : 'tool'} size={13} />
-        <span className={styles.inspectorToolText} title={hideSecrets(detail.text).text}>
-          {hideSecrets(detail.text || item.title || item.toolKind).text}
-        </span>
-        <span className={styles.quiet}>{item.status}</span>
+      <li key={item.id} className={styles.inspectorToolItem} data-status={item.status} data-team-inspector-tool={item.id}>
+        <details className={styles.inspectorToolDetails}>
+          <summary className={styles.inspectorTool}>
+            <Icon name={item.toolKind === 'execute' ? 'terminal' : 'tool'} size={13} />
+            <span className={styles.inspectorToolText} title={titleText}>{titleText}</span>
+            <span className={styles.inspectorToolStatus} data-status={item.status}>{statusLabel}</span>
+          </summary>
+          <div className={styles.inspectorToolBody}>
+            {rawInputText && (
+              <div className={styles.inspectorToolSection}>
+                <span className={styles.inspectorToolSectionLabel}>{t('sessions.acpToolInput')}</span>
+                <pre className={styles.inspectorToolPre}>{rawInputText}</pre>
+              </div>
+            )}
+            {outputText && (
+              <div className={styles.inspectorToolSection}>
+                <span className={styles.inspectorToolSectionLabel}>
+                  {t(item.output?.error ? 'sessions.acpToolOutputError' : 'sessions.acpToolOutput')}
+                </span>
+                <pre className={styles.inspectorToolPre} data-error={item.output?.error || undefined}>{outputText}</pre>
+                {item.output?.truncated && <span className={styles.quiet}>{t('sessions.acpToolOutputTruncated')}</span>}
+              </div>
+            )}
+            {contentText && (
+              <div className={styles.inspectorToolSection}>
+                <span className={styles.inspectorToolSectionLabel}>{t('sessions.teamInspectorToolContent')}</span>
+                <pre className={styles.inspectorToolPre}>{contentText}</pre>
+              </div>
+            )}
+          </div>
+        </details>
       </li>
     );
   }
@@ -109,6 +197,7 @@ export function TeamMemberInspector({
 }: Props) {
   const { t } = useTranslation();
   const [replyText, setReplyText] = useState('');
+  const [replyError, setReplyError] = useState('');
   const [sending, setSending] = useState(false);
   const [nudging, setNudging] = useState(false);
   const [nudgeFeedback, setNudgeFeedback] = useState('');
@@ -145,13 +234,23 @@ export function TeamMemberInspector({
     [approvals, member.sessionId],
   );
 
+  const replyBytes = utf8ByteLength(replyText);
+  const replyTooLong = replyBytes > MAX_MAILBOX_BYTES;
+
   async function submitDirectMessage() {
     const trimmed = replyText.trim();
-    if (!trimmed || sending || readOnly) return;
+    if (!trimmed || sending || readOnly || !!busy) return;
+    if (utf8ByteLength(trimmed) > MAX_MAILBOX_BYTES) {
+      setReplyError(t('sessions.teamMailboxTooLarge'));
+      return;
+    }
     setSending(true);
+    setReplyError('');
     try {
       await onSendMessage(member.id, trimmed);
       setReplyText('');
+    } catch (reason) {
+      setReplyError(formatFailure(reason, t('sessions.teamMailNotSent'), ''));
     } finally {
       setSending(false);
     }
@@ -314,19 +413,33 @@ export function TeamMemberInspector({
           )}
           {!readOnly && (
             <div className={styles.inspectorReply}>
+              {replyError && (
+                <p className={styles.error} role="alert" data-team-inspector-reply-error="">
+                  {replyError}
+                </p>
+              )}
               <textarea
                 rows={2}
                 value={replyText}
+                disabled={sending || !!busy}
                 aria-label={t('sessions.teamInspectorReplyPlaceholder', { name: member.name })}
                 placeholder={t('sessions.teamInspectorReplyPlaceholder', { name: member.name })}
                 data-team-inspector-reply=""
-                onChange={(event) => setReplyText(event.currentTarget.value)}
+                onChange={(event) => {
+                  setReplyText(event.currentTarget.value);
+                  if (replyError) setReplyError('');
+                }}
                 onKeyDown={handleKeyDown}
               />
+              {replyBytes > MAX_MAILBOX_BYTES * 0.75 && (
+                <span className={styles.quiet} data-over={replyTooLong || undefined} role={replyTooLong ? 'alert' : undefined}>
+                  {replyTooLong ? t('sessions.teamMailboxTooLarge') : `${replyBytes} / ${MAX_MAILBOX_BYTES} B`}
+                </span>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={!replyText.trim() || sending || !!busy}
+                disabled={!replyText.trim() || replyTooLong || sending || !!busy}
                 loading={sending}
                 data-team-inspector-send=""
                 onClick={() => void submitDirectMessage()}
