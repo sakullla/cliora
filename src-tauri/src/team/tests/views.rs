@@ -54,7 +54,16 @@ fn the_team_list_names_each_member_and_session_once() {
     assert_eq!(value["goal"], "Ship feature with independent review");
     assert_eq!(
         value["members"][1],
-        json!({"id": "worker-a", "name": "Worker A", "isLead": false, "toolId": "codex", "sessionId": "s1", "status": "busy"})
+        json!({
+            "id": "worker-a",
+            "name": "Worker A",
+            "isLead": false,
+            "toolId": "codex",
+            "sessionId": "s1",
+            "lastSessionId": "s1",
+            "nativeSessionId": null,
+            "status": "busy"
+        })
     );
     assert_eq!(value["members"][0]["isLead"], true);
     let other = list.iter().find(|t| t.team.id == second).unwrap();

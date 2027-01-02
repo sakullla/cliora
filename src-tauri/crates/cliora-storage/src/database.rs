@@ -28,7 +28,7 @@ pub const WRITE_SLICE: Duration = Duration::from_millis(50);
 /// Background work goes on after this long even when requests keep arriving.
 const YIELD_LIMIT: Duration = Duration::from_millis(250);
 
-pub const LATEST_VERSION: u32 = 48;
+pub const LATEST_VERSION: u32 = 49;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -1431,6 +1431,43 @@ impl Database {
             )?;
             tx.commit()?;
         }
+        if version < 49 {
+            // Strictly local-only v49 evolution: Agent Team restart-recovery anchors
+            // on agent_team_members and skip-bypass flag on agent_team_tasks.
+            // Zero sync_outbox triggers are attached to any agent_team* table.
+            let tx = connection.transaction()?;
+            let existing_member_cols = {
+                let mut statement = tx.prepare("PRAGMA table_info(agent_team_members)")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<Result<std::collections::HashSet<_>, _>>()?
+            };
+            for (name, definition) in [
+                ("native_session_id", "TEXT"),
+                ("last_session_id", "TEXT"),
+                ("resume_account_id", "TEXT"),
+                ("resume_context_id", "TEXT"),
+                ("resume_protocol", "TEXT"),
+                ("cost_watermark_usd", "REAL NOT NULL DEFAULT 0.0"),
+            ] {
+                if !existing_member_cols.contains(name) {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE agent_team_members ADD COLUMN {name} {definition};"
+                    ))?;
+                }
+            }
+            let existing_task_cols = {
+                let mut statement = tx.prepare("PRAGMA table_info(agent_team_tasks)")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<Result<std::collections::HashSet<_>, _>>()?
+            };
+            if !existing_task_cols.contains("skip_unblocks_downstream") {
+                tx.execute_batch(
+                    "ALTER TABLE agent_team_tasks ADD COLUMN skip_unblocks_downstream INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 49;")?;
+            tx.commit()?;
+        }
         let now = timestamp_secs();
         prune_secret_audit(&connection, now)?;
         prune_mobile_remote_audit(&connection, i64::try_from(now).unwrap_or(0))?;
@@ -1586,6 +1623,16 @@ impl Database {
         .map(|enabled| enabled.unwrap_or(false))
         .map_err(|_| "无法读取本机设置".into())
     }
+
+    pub fn agent_teams_auto_resume(conn: &Connection) -> Result<bool, String> {
+        conn.prepare_cached(
+            "SELECT COALESCE(json_extract(value, '$.agent_teams_auto_resume'), 0)
+             FROM app_settings WHERE key = 'preferences'",
+        )
+        .and_then(|mut stmt| stmt.query_row([], |row| row.get(0)).optional())
+        .map(|enabled| enabled.unwrap_or(false))
+        .map_err(|_| "无法读取本机设置".into())
+    }
 }
 
 #[cfg(test)]
@@ -1706,6 +1753,17 @@ pub fn prune_mobile_remote_audit(conn: &Connection, now: i64) -> rusqlite::Resul
 }
 
 pub fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if (47..49).contains(&target_version) {
+        conn.execute_batch(
+            "ALTER TABLE agent_team_tasks DROP COLUMN skip_unblocks_downstream;
+             ALTER TABLE agent_team_members DROP COLUMN native_session_id;
+             ALTER TABLE agent_team_members DROP COLUMN last_session_id;
+             ALTER TABLE agent_team_members DROP COLUMN resume_account_id;
+             ALTER TABLE agent_team_members DROP COLUMN resume_context_id;
+             ALTER TABLE agent_team_members DROP COLUMN resume_protocol;
+             ALTER TABLE agent_team_members DROP COLUMN cost_watermark_usd;",
+        )?;
+    }
     if target_version < 48 {
         conn.execute_batch(
             "DROP TRIGGER IF EXISTS history_fts_enqueue_insert;
@@ -1940,7 +1998,8 @@ mod tests {
         drop(db);
         let db = Database::open(&path).unwrap();
         assert!(!read(&db));
-        assert_eq!((version(&db), before), (48, 48));
+        assert!(!db.preferences().unwrap().agent_teams_auto_resume);
+        assert_eq!((version(&db), before), (LATEST_VERSION as i64, LATEST_VERSION as i64));
         db.update_preferences(|p| p.agent_teams_enabled = true).unwrap();
         assert!(read(&db));
         // Neither a failed change nor a failed last step may save anything.
@@ -1952,6 +2011,91 @@ mod tests {
         assert!(read(&db));
         drop(db);
         assert!(read(&Database::open(&path).unwrap()));
+    }
+
+    #[test]
+    fn migration_v48_to_v49_is_idempotent_and_local_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("v48_to_v49.db");
+        let db = Database::open_uncached(&path).unwrap();
+        db.with_connection(|conn| {
+            remove_later_fixture_tables(conn, 48).map_err(|e| e.to_string())?;
+            conn.execute_batch("PRAGMA user_version = 48;").map_err(|e| e.to_string())?;
+            conn.execute_batch(
+                "INSERT INTO agent_teams(id, name, created_at, updated_at) VALUES ('t1', 'Team', 1, 1);
+                 INSERT INTO agent_team_members(id, team_id, name, tool_id, created_at, updated_at)
+                   VALUES ('m1', 't1', 'Lead', 'codex', 1, 1);
+                 INSERT INTO agent_team_tasks(id, team_id, title, created_at, updated_at)
+                   VALUES ('k1', 't1', 'Task', 1, 1);",
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+
+        let migrated = Database::open_uncached(&path).unwrap();
+        migrated
+            .with_connection(|conn| {
+                let ver: u32 = conn
+                    .query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(ver, LATEST_VERSION);
+                type MemberAnchorRow = (
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    f64,
+                );
+                let (native_id, last_id, acc_id, ctx_id, proto, watermark): MemberAnchorRow = conn
+                    .query_row(
+                        "SELECT native_session_id, last_session_id, resume_account_id,
+                                resume_context_id, resume_protocol, cost_watermark_usd
+                         FROM agent_team_members WHERE id = 'm1'",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    )
+                    .map_err(|e| e.to_string())?;
+                assert_eq!((native_id, last_id, acc_id, ctx_id, proto), (None, None, None, None, None));
+                assert_eq!(watermark, 0.0);
+                let skip_unblocks: i64 = conn
+                    .query_row(
+                        "SELECT skip_unblocks_downstream FROM agent_team_tasks WHERE id = 'k1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(skip_unblocks, 0);
+                let sync_triggers: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master
+                         WHERE type = 'trigger' AND tbl_name LIKE 'agent_team%' AND sql LIKE '%sync_outbox%'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(sync_triggers, 0, "all agent_team* tables must remain local-only");
+                Ok(())
+            })
+            .unwrap();
+
+        // Re-running v49 migration against already-added columns must be idempotent.
+        migrated
+            .with_connection(|conn| {
+                conn.execute_batch("PRAGMA user_version = 48;").map_err(|e| e.to_string())
+            })
+            .unwrap();
+        drop(migrated);
+        let reopened = Database::open_uncached(&path).unwrap();
+        let ver: u32 = reopened
+            .with_connection(|conn| {
+                conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(ver, LATEST_VERSION);
     }
 
     #[test]

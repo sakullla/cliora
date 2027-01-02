@@ -21,6 +21,8 @@ pub struct TeamMemberSummary {
     pub is_lead: bool,
     pub tool_id: String,
     pub session_id: Option<String>,
+    pub last_session_id: Option<String>,
+    pub native_session_id: Option<String>,
     pub status: MemberStatus,
 }
 
@@ -37,7 +39,7 @@ pub fn list(db: &Database) -> Result<Vec<TeamListItem>, String> {
         let teams = list_teams_conn(conn)?;
         let mut stmt = conn
             .prepare(
-                "SELECT team_id, id, name, is_lead, tool_id, session_id, status
+                "SELECT team_id, id, name, is_lead, tool_id, session_id, status, last_session_id, native_session_id
                  FROM agent_team_members ORDER BY team_id, is_lead DESC, created_at, rowid",
             )
             .map_err(|e| e.to_string())?;
@@ -49,6 +51,8 @@ pub fn list(db: &Database) -> Result<Vec<TeamListItem>, String> {
                     is_lead: r.get(3)?,
                     tool_id: r.get(4)?,
                     session_id: r.get(5)?,
+                    last_session_id: r.get(7)?,
+                    native_session_id: r.get(8)?,
                     status: MemberStatus::Idle,
                 };
                 Ok((r.get::<_, String>(0)?, member, r.get::<_, String>(6)?))
@@ -192,6 +196,7 @@ pub struct TeamTaskRow {
     pub gate_kind: Option<String>,
     pub reviewer_member_id: Option<String>,
     pub status_reason: Option<String>,
+    pub last_gate_diagnostic: Option<String>,
     pub gate_retries: u32,
     pub max_retries: u32,
     pub started_at: Option<i64>,
@@ -213,6 +218,8 @@ pub struct TeamOverview {
     pub offset: usize,
     /// Unfinished tasks after this page. Continue at `offset + tasks.len()`.
     pub remaining: usize,
+    /// Advisory IDs of `in_progress` tasks exceeding `config.stalledTaskMinutes`.
+    pub stalled_task_ids: Vec<String>,
 }
 
 pub fn overview(db: &Database, team_id: &str, offset: usize) -> Result<TeamOverview, String> {
@@ -220,12 +227,25 @@ pub fn overview(db: &Database, team_id: &str, offset: usize) -> Result<TeamOverv
         let team = load_team_conn(conn, team_id)?;
         let members = list_members_conn(conn, team_id)?;
         let total_tokens = members.iter().map(|m| m.tokens_used).sum();
-        let (metrics, counts) = board::metrics(conn, &team, total_tokens)?;
+        let interrupted_members = members
+            .iter()
+            .filter(|m| m.status == MemberStatus::Paused && m.session_id.is_none())
+            .count();
+        let (metrics, counts) = board::metrics(conn, &team, total_tokens, interrupted_members)?;
         let mut leases = LeaseIndex::default();
         if metrics.active_leases > 0 {
             leases.extend(list_active_leases_conn(conn, team_id)?);
         }
         let mut open = candidates(conn, team_id, false, !leases.is_empty())?;
+        let stalled_task_ids = if let Some(minutes) = team.stalled_task_minutes() {
+            let cutoff = now_ms().saturating_sub(i64::from(minutes) * 60_000);
+            open.iter()
+                .filter(|t| t.status == TaskStatus::InProgress && t.updated_at < cutoff)
+                .map(|t| t.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut conflicts = HashMap::new();
         for task in &open {
             if task.paths_json == "[]" {
@@ -249,6 +269,7 @@ pub fn overview(db: &Database, team_id: &str, offset: usize) -> Result<TeamOverv
             remaining: total.saturating_sub(offset.saturating_add(tasks.len())),
             tasks,
             offset,
+            stalled_task_ids,
         })
     })
 }
@@ -269,7 +290,9 @@ fn rows(
                     t.status_reason, t.gate_retries, t.max_retries, t.started_at, t.updated_at,
                     (SELECT COUNT(*) FROM agent_team_task_deps d
                      JOIN agent_team_tasks u ON u.id = d.depends_on_task_id
-                     WHERE d.task_id = t.id AND u.status <> 'completed')
+                     WHERE d.task_id = t.id
+                       AND NOT (u.status = 'completed' OR (u.status = 'cancelled' AND u.skip_unblocks_downstream = 1))),
+                    t.last_gate_diagnostic
              FROM json_each(?1) page JOIN agent_team_tasks t ON t.id = page.value ORDER BY page.key",
         )
         .map_err(|e| e.to_string())?;
@@ -287,6 +310,7 @@ fn rows(
                 gate_kind: r.get(6)?,
                 reviewer_member_id: r.get(7)?,
                 status_reason: r.get::<_, Option<String>>(8)?.map(|text| clip(&text, REASON_BYTES)),
+                last_gate_diagnostic: r.get::<_, Option<String>>(14)?.map(|text| clip(&text, REASON_BYTES)),
                 gate_retries: r.get::<_, i64>(9)?.max(0) as u32,
                 max_retries: r.get::<_, i64>(10)?.max(0) as u32,
                 started_at: r.get(11)?,

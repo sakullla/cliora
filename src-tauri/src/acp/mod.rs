@@ -1544,6 +1544,11 @@ impl Session {
         *guard(&self.native_session_id) = native.clone();
         if let Some(native_id) = native.as_deref() {
             self.on_native_session_bound_checkpoints(native_id);
+            let proto = match guard(&self.connection).preference {
+                ProtocolPreference::Auto => "auto",
+                ProtocolPreference::V1Only => "v1",
+            };
+            crate::team::on_session_native_id_ready(&self.id, native_id, proto);
         }
         let bind = self.bind.lock().unwrap_or_else(|error| error.into_inner()).clone();
         if let Some(bind) = bind {
@@ -1561,6 +1566,7 @@ impl Session {
         shutdown: Option<Box<dyn FnMut() + Send>>,
         secret_session: Option<crate::secrets::session::LocalSession>,
         session_transport: SessionTransport,
+        initial_team_cost_watermark_usd: f64,
     ) -> Self {
         let target = spec.target();
         let ConnectionStart { version, generation, downgrade } = start;
@@ -1644,7 +1650,13 @@ impl Session {
             prompt_echo: Mutex::new(None),
             prompt_echo_aliases: Mutex::new(HashMap::new()),
             compaction_baseline_used: Mutex::new(None),
-            team_cost_watermark_usd: Mutex::new(0.0),
+            team_cost_watermark_usd: Mutex::new(
+                if initial_team_cost_watermark_usd.is_finite() && initial_team_cost_watermark_usd > 0.0 {
+                    initial_team_cost_watermark_usd
+                } else {
+                    0.0
+                },
+            ),
             timeout: spec.timeout,
             secret_session: Mutex::new(secret_session),
             permission_profile: AtomicU8::new(
@@ -2963,19 +2975,25 @@ impl Session {
                     .get(&self.tool_id)
                     .and_then(|adapter| adapter.acp_extract_usage_meta(&update));
                 usage.meta = capabilities::merge_usage_meta(usage.meta, extra_meta);
-                let (info, prev_used, cost_usd) = {
+                let (info, prev_used, cost_usd, watermark_usd) = {
                     let mut info = guard(&self.info);
                     let prev_used = info.usage.as_ref().map(|prev| prev.used);
-                    let cost = team_usage::cost_delta_usd(&usage, &mut guard(&self.team_cost_watermark_usd));
+                    let mut watermark = guard(&self.team_cost_watermark_usd);
+                    let cost = team_usage::cost_delta_usd(&usage, &mut watermark);
+                    let current_watermark = *watermark;
+                    drop(watermark);
                     info.usage = Some(usage.clone());
-                    (info.clone(), prev_used, cost)
+                    (info.clone(), prev_used, cost, current_watermark)
                 };
-                let delta = {
+                let mut delta = {
                     let mut turn = guard(&self.turn);
                     let pending = turn.as_mut().filter(|t| t.phase != TurnPhase::Preparing)
                         .map(|t| &mut t.pending_usage);
                     team_usage::accumulate(pending, &usage, prev_used, cost_usd)
                 };
+                if cost_usd > 0.0 && watermark_usd > 0.0 {
+                    delta.cost_watermark_usd = Some(watermark_usd);
+                }
                 crate::team::on_session_usage(&self.id, delta);
                 self.emit_update(AcpUpdate::Info { info });
                 if guard(&self.timeline).has_running_compaction(None) {
@@ -8024,6 +8042,17 @@ pub fn native_session_id(id: &str) -> Option<String> {
     sessions().get(id).and_then(|session| guard(&session.native_session_id).clone())
 }
 
+pub(crate) fn team_cost_watermark(id: &str) -> Option<f64> {
+    sessions().get(id).map(|session| *guard(&session.team_cost_watermark_usd))
+}
+
+pub(crate) fn session_protocol_str(id: &str) -> Option<&'static str> {
+    sessions().get(id).map(|session| match guard(&session.connection).preference {
+        ProtocolPreference::Auto => "auto",
+        ProtocolPreference::V1Only => "v1",
+    })
+}
+
 /// The ids of every conversation the host still holds, live or ended.
 pub fn list_ids() -> Vec<String> {
     let mut ids: Vec<String> = sessions().keys().cloned().collect();
@@ -8889,10 +8918,28 @@ pub(crate) fn start_with_options(
     credential: Option<(String, String)>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
+    start_with_options_and_watermark(spec, initial_attachments, fork_source, credential, restored, 0.0)
+}
+
+pub(crate) fn start_with_options_and_watermark(
+    spec: AcpStart,
+    initial_attachments: Vec<AcpAttachment>,
+    fork_source: Option<AcpForkSource>,
+    credential: Option<(String, String)>,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+    initial_team_cost_watermark_usd: f64,
+) -> Result<AcpSessionSnapshot, String> {
     let mut spec = spec;
     spec.credential = credential;
     let mut connect = |generation: u64| spawn_connected(&spec, generation);
-    open_negotiating_with_options(&spec, &initial_attachments, fork_source.as_ref(), &mut connect, restored)
+    open_negotiating_with_options(
+        &spec,
+        &initial_attachments,
+        fork_source.as_ref(),
+        &mut connect,
+        restored,
+        initial_team_cost_watermark_usd,
+    )
 }
 
 /// Start a conversation over a configured HTTP or WebSocket endpoint. Nothing
@@ -8959,7 +9006,7 @@ fn open_negotiating(
     connect: &mut Connector<'_>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
-    open_negotiating_with_options(spec, &[], None, connect, restored)
+    open_negotiating_with_options(spec, &[], None, connect, restored, 0.0)
 }
 
 fn open_negotiating_with_options(
@@ -8968,6 +9015,7 @@ fn open_negotiating_with_options(
     fork_source: Option<&AcpForkSource>,
     connect: &mut Connector<'_>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+    initial_team_cost_watermark_usd: f64,
 ) -> Result<AcpSessionSnapshot, String> {
     let requested = WireVersion::requested(spec.protocol);
     // The attempt's session takes a fork's staged attachments; a retried attempt
@@ -8977,7 +9025,7 @@ fn open_negotiating_with_options(
         .or(spec.resume_native_id.as_deref());
     let staged = fork_attachment_key.and_then(|key| guard(&FORK_ATTACHMENTS).get(key).cloned());
     let first = connect(1)?;
-    match open_attempt(spec, initial_attachments, fork_source.cloned(), first, restored.clone(), requested, 1, None) {
+    match open_attempt(spec, initial_attachments, fork_source.cloned(), first, restored.clone(), requested, 1, None, initial_team_cost_watermark_usd) {
         Ok(snapshot) => Ok(snapshot),
         Err(OpenFailure::Retry(rejection)) => {
             if spec.protocol != ProtocolPreference::Auto || requested != WireVersion::V2 || !may_retry_v1(&rejection) {
@@ -8989,7 +9037,7 @@ fn open_negotiating_with_options(
             // A fresh transport and process: the failed attempt is gone and
             // nothing was created on it.
             let second = connect(2)?;
-            match open_attempt(spec, initial_attachments, fork_source.cloned(), second, restored, WireVersion::V1, 2, Some(rejection.reason())) {
+            match open_attempt(spec, initial_attachments, fork_source.cloned(), second, restored, WireVersion::V1, 2, Some(rejection.reason()), initial_team_cost_watermark_usd) {
                 Ok(snapshot) => Ok(snapshot),
                 Err(OpenFailure::Retry(rejection)) => Err(no_common_version_message(&rejection)),
                 Err(OpenFailure::Failed(message)) => Err(message),
@@ -9032,6 +9080,7 @@ fn open_attempt(
     requested: WireVersion,
     generation: u64,
     downgrade: Option<AcpDowngradeReason>,
+    initial_team_cost_watermark_usd: f64,
 ) -> Result<AcpSessionSnapshot, OpenFailure> {
     let Connected { io, secret_session, transport: mut session_transport } = connected;
     let local = spec.target() == services::TargetKind::Local;
@@ -9069,6 +9118,7 @@ fn open_attempt(
         shutdown,
         secret_session,
         session_transport,
+        initial_team_cost_watermark_usd,
     ));
     if !initial_attachments.is_empty() {
         *guard(&session.initial_attachments) = initial_attachments.to_vec();
@@ -12862,6 +12912,8 @@ mod refinement_tests {
                 max_gate_retries: Some(1),
                 cost_budget_usd: None,
                 config: None,
+                base_ref: None,
+                initial_attachments: Vec::new(),
                 members: vec![crate::team::store::CreateTeamMemberInput {
                     id: Some("acp-worker".into()),
                     name: "ACP Worker".into(),
@@ -13025,6 +13077,8 @@ mod refinement_tests {
                 max_gate_retries: Some(1),
                 cost_budget_usd: None,
                 config: None,
+                base_ref: None,
+                initial_attachments: Vec::new(),
                 members: vec![crate::team::store::CreateTeamMemberInput {
                     id: Some("worker-1".into()),
                     name: "Rust Worker".into(),
@@ -13198,6 +13252,8 @@ mod refinement_tests {
                 max_gate_retries: Some(1),
                 cost_budget_usd: None,
                 config: None,
+                base_ref: None,
+                initial_attachments: Vec::new(),
                 members: vec![
                     crate::team::store::CreateTeamMemberInput {
                         id: Some("lead-1".into()),
@@ -13342,6 +13398,8 @@ mod refinement_tests {
                 max_gate_retries: Some(1),
                 cost_budget_usd: Some(0.25),
                 config: None,
+                base_ref: None,
+                initial_attachments: Vec::new(),
                 members: vec![crate::team::store::CreateTeamMemberInput {
                     id: Some("worker-1".into()),
                     name: "Cost Worker".into(),
@@ -13506,6 +13564,8 @@ mod refinement_tests {
         assert_eq!(detail.members[0].reported_output_tokens, Some(200));
         assert_eq!(detail.members[0].reported_turns, 1);
         assert!((detail.members[0].estimated_cost_usd - 0.30).abs() < 1e-6);
+        assert!((detail.members[0].cost_watermark_usd - 0.30).abs() < 1e-6);
+        assert_eq!(detail.members[0].native_session_id.as_deref(), Some("native-usage-1"));
         assert!((detail.team.estimated_cost_usd - 0.30).abs() < 1e-6);
         assert_eq!(detail.team.status, crate::team::dag::TeamStatus::WaitingHuman);
         assert!(detail
@@ -13520,6 +13580,131 @@ mod refinement_tests {
 
         close(&snap.id).unwrap();
         worker.join().unwrap();
+
+        // Simulate restart & native session resume seeded with persisted watermark (0.30):
+        // Replayed cumulative cost $0.30 must produce $0.00 delta, and new cumulative $0.45
+        // must add only $0.15 (team total $0.45, never double-charged $0.75).
+        let saved_watermark = crate::team::store::get_member(&db, "worker-1")
+            .unwrap()
+            .cost_watermark_usd;
+        assert!((saved_watermark - 0.30).abs() < 1e-6);
+        crate::team::store::update_limits(
+            &db,
+            &team_id,
+            crate::team::store::TeamLimits {
+                max_concurrency: 2,
+                max_auto_rounds: 4,
+                cost_budget_usd: Some(1.0),
+                max_total_wakes: None,
+                orchestration_mode: None,
+                stalled_task_minutes: None,
+            },
+        )
+        .unwrap();
+        crate::team::store::update_team_status(
+            &db,
+            &team_id,
+            crate::team::dag::TeamStatus::Active,
+            None,
+        )
+        .unwrap();
+
+        let resume_ctx = crate::team::prepare_member_launch(&db, &team_id, "worker-1").unwrap();
+        let (io2, mut agent2) = pair();
+        let worker2 = std::thread::spawn(move || {
+            let init = agent2.next_line();
+            reply(
+                &agent2,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": { "close": {} }
+                    }
+                }),
+            );
+            let loaded = agent2.next_line();
+            assert_eq!(loaded["method"], "session/load");
+            // Replay historical cumulative usage $0.30 during session/load.
+            agent2.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-usage-1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 900,
+                        "size": 100000,
+                        "cost": { "amount": 0.30, "currency": "USD" }
+                    }
+                }
+            }));
+            reply(&agent2, &loaded, json!({}));
+
+            let prompt2 = agent2.next_line();
+            assert_eq!(prompt2["method"], "session/prompt");
+            // New turn brings cumulative session cost from $0.30 -> $0.45 (+$0.15).
+            agent2.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "native-usage-1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 1100,
+                        "size": 100000,
+                        "cost": { "amount": 0.45, "currency": "USD" }
+                    }
+                }
+            }));
+            reply(&agent2, &prompt2, json!({ "stopReason": "end_turn" }));
+            agent2.stay_connected();
+        });
+
+        let mut resumed_spec = spec(directory.path());
+        resumed_spec.resume_native_id = Some("native-usage-1".into());
+        let remote = remote_project(resumed_spec.project_id.as_deref());
+        let mut slot = Some(Connected {
+            io: io2,
+            secret_session: None,
+            transport: SessionTransport::for_local(remote, 1),
+        });
+        let mut connect = move |_generation: u64| {
+            slot.take()
+                .ok_or_else(|| "test connection exhausted".to_owned())
+        };
+        let snap2 = open_negotiating_with_options(
+            &resumed_spec,
+            &[],
+            None,
+            &mut connect,
+            None,
+            saved_watermark,
+        )
+        .unwrap();
+        crate::team::bind_member_session(
+            &db,
+            &team_id,
+            "worker-1",
+            &snap2.id,
+            Some(&resume_ctx.token),
+            None,
+        )
+        .unwrap();
+
+        wait_for(
+            || {
+                let d = crate::team::get_team_detail(&db, &team_id).ok()?;
+                ((d.team.estimated_cost_usd - 0.45).abs() < 1e-6
+                    && (d.members[0].cost_watermark_usd - 0.45).abs() < 1e-6)
+                    .then_some(())
+            },
+            "resumed ACP session added only +$0.15 above saved $0.30 watermark",
+        );
+
+        close(&snap2.id).unwrap();
+        worker2.join().unwrap();
         crate::team::disband_team(&db, &team_id).unwrap();
         crate::team::shutdown();
     }
@@ -13564,6 +13749,8 @@ mod refinement_tests {
             socket_address: "/tmp/team.sock".into(),
             token: "secret-ephemeral-token".into(),
             helper_executable: "/usr/local/bin/cliora".into(),
+            model: None,
+            initial_cost_watermark_usd: 0.0,
         }
         .mcp_server_spec();
 

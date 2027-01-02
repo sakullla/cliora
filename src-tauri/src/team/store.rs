@@ -16,8 +16,8 @@ use uuid::Uuid;
 use crate::database::Database;
 use crate::team::dag::{
     self, ActiveLease, DeliveryState, LeaseAccessMode, LeaseConflict, MailboxKind,
-    MemberLaunchMode, MemberStatus, TaskContract, TaskStatus, TeamStatus, TransportMode,
-    VerificationGate, MAX_MAILBOX_BODY_BYTES,
+    MemberLaunchMode, MemberStatus, SkipTaskMode, TaskContract, TaskStatus, TeamStatus,
+    TransportMode, VerificationGate, MAX_MAILBOX_BODY_BYTES,
 };
 
 pub const DEFAULT_MAX_CONCURRENCY: u32 = 4;
@@ -244,6 +244,12 @@ pub struct TeamMemberRecord {
     pub model: Option<String>,
     pub permission_profile: String,
     pub session_id: Option<String>,
+    pub native_session_id: Option<String>,
+    pub last_session_id: Option<String>,
+    pub resume_account_id: Option<String>,
+    pub resume_context_id: Option<String>,
+    pub resume_protocol: Option<String>,
+    pub cost_watermark_usd: f64,
     pub worktree_path: Option<String>,
     pub shared_directory: bool,
     pub status: MemberStatus,
@@ -288,6 +294,7 @@ pub struct TeamTaskRecord {
     pub auto_rounds: u32,
     pub gate_retries: u32,
     pub max_retries: u32,
+    pub skip_unblocks_downstream: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub started_at: Option<i64>,
@@ -352,9 +359,13 @@ pub struct TeamMetrics {
     pub blocked_tasks: usize,
     pub active_tasks: usize,
     pub waiting_human_tasks: usize,
+    pub paused_tasks: usize,
     pub completed_tasks: usize,
     pub failed_tasks: usize,
+    pub cancelled_tasks: usize,
     pub active_leases: usize,
+    pub all_tasks_completed: bool,
+    pub interrupted_members: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -447,9 +458,32 @@ pub struct CreateTeamInput {
     #[serde(default)]
     pub config: Option<serde_json::Value>,
     #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub initial_attachments: Vec<crate::acp::AcpAttachment>,
+    #[serde(default)]
     pub members: Vec<CreateTeamMemberInput>,
     #[serde(default)]
     pub tasks: Vec<CreateTeamTaskInput>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTeamMemberInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub role_prompt: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub permission_profile: Option<String>,
+    #[serde(default)]
+    pub shared_directory: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub worktree_path: Option<Option<String>>,
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -533,6 +567,10 @@ pub struct StartupRecoveryReport {
     pub paused_tasks: usize,
     pub released_leases: usize,
     pub paused_members: usize,
+    #[serde(default)]
+    pub paused_teams: usize,
+    #[serde(skip)]
+    pub affected_team_ids: Vec<String>,
 }
 
 mod contracts;
@@ -585,10 +623,22 @@ pub fn create_team(db: &Database, input: CreateTeamInput) -> Result<TeamDetail, 
     validate_team_limits(max_concurrency, max_auto_rounds, max_gate_retries, input.cost_budget_usd)?;
 
     let mut config_val = input.config.unwrap_or_else(|| serde_json::json!({}));
+    if let Some(base_ref) = input.base_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !config_val.is_object() {
+            config_val = serde_json::json!({});
+        }
+        if let Some(config) = config_val.as_object_mut() {
+            config.insert(
+                limits::CONFIG_BASE_REF.to_owned(),
+                serde_json::Value::String(base_ref.to_owned()),
+            );
+        }
+    }
     limits::validate_config(&config_val)?;
     if let Some(config) = config_val.as_object_mut() {
         config.remove(CONFIG_WAKE_CYCLE_BASE);
         config.remove(CONFIG_LEAD_KICKOFF_SENT);
+        config.remove(limits::CONFIG_PRE_RESTART_ACTIVE);
     }
     let config_json = serde_json::to_string(&config_val).map_err(|e| format!("无法序列化团队配置：{e}"))?;
     let team_id = Uuid::new_v4().to_string();
@@ -724,6 +774,157 @@ pub fn add_member(
     get_member(db, &member_id)
 }
 
+pub fn update_member(
+    db: &Database,
+    team_id: &str,
+    member_id: &str,
+    patch: UpdateTeamMemberInput,
+) -> Result<TeamMemberRecord, String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("无法开启事务：{e}"))?;
+        crate::team::feature::require_conn(&tx)?;
+        load_live_team_conn(&tx, team_id)?;
+        let existing = load_member_conn(&tx, member_id)?;
+        if existing.team_id != team_id {
+            return Err("成员不属于指定团队".into());
+        }
+        let next_name = match patch.name {
+            Some(raw) => {
+                let cleaned = clean_text(&raw, 120);
+                if cleaned.is_empty() {
+                    return Err("团队成员名称不能为空".into());
+                }
+                cleaned
+            }
+            None => existing.name.clone(),
+        };
+        let next_role = match patch.role {
+            Some(raw) => {
+                let cleaned = clean_text(&raw, 64);
+                if cleaned.is_empty() { "worker".to_owned() } else { cleaned }
+            }
+            None => existing.role.clone(),
+        };
+        let next_role_prompt = match patch.role_prompt {
+            Some(raw) => clean_text(&raw, 4096),
+            None => existing.role_prompt.clone(),
+        };
+        let next_model = match patch.model {
+            Some(opt) => opt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+            None => existing.model.clone(),
+        };
+        let next_profile = match patch.permission_profile {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                crate::acp::AcpPermissionProfile::parse(trimmed).ok_or("成员权限档位无效")?;
+                trimmed.to_owned()
+            }
+            None => existing.permission_profile.clone(),
+        };
+        let next_shared = patch.shared_directory.unwrap_or(existing.shared_directory);
+        let next_worktree = match patch.worktree_path {
+            Some(opt) => opt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+            None => {
+                if next_shared != existing.shared_directory {
+                    None
+                } else {
+                    existing.worktree_path.clone()
+                }
+            }
+        };
+        tx.execute(
+            "UPDATE agent_team_members
+             SET name = ?1, role = ?2, role_prompt = ?3, model = ?4,
+                 permission_profile = ?5, shared_directory = ?6, worktree_path = ?7,
+                 updated_at = ?8
+             WHERE id = ?9 AND team_id = ?10",
+            params![
+                next_name,
+                next_role,
+                next_role_prompt,
+                next_model,
+                next_profile,
+                if next_shared { 1 } else { 0 },
+                next_worktree,
+                now,
+                member_id,
+                team_id,
+            ],
+        )
+        .map_err(|e| format!("更新成员「{next_name}」失败：{e}"))?;
+        tx.execute("UPDATE agent_teams SET updated_at = ?1 WHERE id = ?2", params![now, team_id])
+            .map_err(|e| e.to_string())?;
+        let updated = load_member_conn(&tx, member_id)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    })
+}
+
+pub fn remove_member(db: &Database, team_id: &str, member_id: &str) -> Result<(), String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("无法开启事务：{e}"))?;
+        crate::team::feature::require_conn(&tx)?;
+        load_live_team_conn(&tx, team_id)?;
+        let member = load_member_conn(&tx, member_id)?;
+        if member.team_id != team_id {
+            return Err("成员不属于指定团队".into());
+        }
+        if member.is_lead {
+            return Err("不能移除团队负责人".into());
+        }
+        if member.session_id.is_some() {
+            return Err("请先停止该成员的会话再移除".into());
+        }
+        let has_active_task: bool = tx
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM agent_team_tasks
+                    WHERE team_id = ?1
+                      AND status IN ('in_progress', 'verifying')
+                      AND (claimed_by_member_id = ?2
+                           OR json_extract(verification_gate_json, '$.reviewerMemberId') = ?2)
+                )",
+                params![team_id, member_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if has_active_task {
+            return Err("该成员当前关联进行中或待复核任务，请先改派或完成后再移除".into());
+        }
+        tx.execute(
+            "DELETE FROM agent_team_members WHERE id = ?1 AND team_id = ?2",
+            params![member_id, team_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("UPDATE agent_teams SET updated_at = ?1 WHERE id = ?2", params![now, team_id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn delete_team(db: &Database, team_id: &str) -> Result<(), String> {
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("无法开启事务：{e}"))?;
+        let team = load_team_conn(&tx, team_id)?;
+        if team.status.is_live() {
+            return Err("仅可删除已完成、失败或已解散的历史团队；请先验收完成或解散团队".into());
+        }
+        tx.execute("DELETE FROM agent_teams WHERE id = ?1", [team_id])
+            .map_err(|e| format!("删除历史团队失败：{e}"))?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 pub fn list_teams(db: &Database) -> Result<Vec<TeamRecord>, String> {
     db.with_read_connection(list_teams_conn)
@@ -820,15 +1021,19 @@ fn member_is_lead(conn: &Connection, team_id: &str, member_id: &str) -> Result<b
         .ok_or_else(|| "成员不属于当前团队".to_owned())
 }
 
-fn load_member_conn(conn: &Connection, member_id: &str) -> Result<TeamMemberRecord, String> {
-    conn.query_row(
-        "SELECT id, team_id, name, role, role_prompt, is_lead, tool_id, launch_mode,
+const SELECT_MEMBER: &str = "SELECT id, team_id, name, role, role_prompt, is_lead, tool_id, launch_mode,
                 model, permission_profile, session_id, worktree_path, shared_directory,
                 status, transport_mode, auto_wake_count, tokens_used, estimated_cost_usd,
                 last_active_at, created_at, updated_at,
                 wake_prompt_bytes, mailbox_wakes, mailbox_deliveries, messages_sent, gate_failures,
-                reported_input_tokens, reported_output_tokens, reported_turns
-         FROM agent_team_members WHERE id = ?1",
+                reported_input_tokens, reported_output_tokens, reported_turns,
+                native_session_id, last_session_id, resume_account_id, resume_context_id,
+                resume_protocol, cost_watermark_usd
+         FROM agent_team_members";
+
+fn load_member_conn(conn: &Connection, member_id: &str) -> Result<TeamMemberRecord, String> {
+    conn.query_row(
+        &format!("{SELECT_MEMBER} WHERE id = ?1"),
         [member_id],
         map_member_row,
     )
@@ -860,17 +1065,9 @@ pub(super) fn delivery_targets(
 
 fn list_members_conn(conn: &Connection, team_id: &str) -> Result<Vec<TeamMemberRecord>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT id, team_id, name, role, role_prompt, is_lead, tool_id, launch_mode,
-                    model, permission_profile, session_id, worktree_path, shared_directory,
-                    status, transport_mode, auto_wake_count, tokens_used, estimated_cost_usd,
-                    last_active_at, created_at, updated_at,
-                    wake_prompt_bytes, mailbox_wakes, mailbox_deliveries, messages_sent, gate_failures,
-                    reported_input_tokens, reported_output_tokens, reported_turns
-             FROM agent_team_members
-             WHERE team_id = ?1
-             ORDER BY is_lead DESC, created_at ASC",
-        )
+        .prepare(&format!(
+            "{SELECT_MEMBER} WHERE team_id = ?1 ORDER BY is_lead DESC, created_at ASC"
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([team_id], map_member_row)
@@ -899,6 +1096,12 @@ fn map_member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<TeamMember
             model: row.get(8).map_err(|e| e.to_string())?,
             permission_profile: row.get(9).map_err(|e| e.to_string())?,
             session_id: row.get(10).map_err(|e| e.to_string())?,
+            native_session_id: row.get(29).map_err(|e| e.to_string())?,
+            last_session_id: row.get(30).map_err(|e| e.to_string())?,
+            resume_account_id: row.get(31).map_err(|e| e.to_string())?,
+            resume_context_id: row.get(32).map_err(|e| e.to_string())?,
+            resume_protocol: row.get(33).map_err(|e| e.to_string())?,
+            cost_watermark_usd: row.get::<_, f64>(34).map_err(|e| e.to_string())?.max(0.0),
             worktree_path: row.get(11).map_err(|e| e.to_string())?,
             shared_directory: row.get::<_, i64>(12).map_err(|e| e.to_string())? != 0,
             status: MemberStatus::parse(&status_raw)?,
@@ -944,7 +1147,8 @@ const SELECT_TASK: &str = "SELECT id, team_id, title, goal, status, priority, as
                     claimed_by_member_id, owned_paths_json, acceptance_criteria_json,
                     verification_gate_json, upstream_summary, result_summary,
                     last_gate_diagnostic, status_reason, auto_rounds, gate_retries,
-                    max_retries, created_at, updated_at, started_at, completed_at, execution_root
+                    max_retries, created_at, updated_at, started_at, completed_at, execution_root,
+                    skip_unblocks_downstream
              FROM agent_team_tasks";
 
 fn load_task_conn(conn: &Connection, task_id: &str) -> Result<TeamTaskRecord, String> {
@@ -1031,6 +1235,7 @@ fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<TeamTaskReco
             auto_rounds: row.get::<_, i64>(15).map_err(|e| e.to_string())?.max(0) as u32,
             gate_retries: row.get::<_, i64>(16).map_err(|e| e.to_string())?.max(0) as u32,
             max_retries: row.get::<_, i64>(17).map_err(|e| e.to_string())?.max(0) as u32,
+            skip_unblocks_downstream: row.get::<_, i64>(23).map_err(|e| e.to_string())? != 0,
             created_at: row.get(18).map_err(|e| e.to_string())?,
             updated_at: row.get(19).map_err(|e| e.to_string())?,
             started_at: row.get(20).map_err(|e| e.to_string())?,
@@ -1127,6 +1332,12 @@ pub fn get_team_detail(db: &Database, team_id: &str) -> Result<TeamDetail, Strin
         let active_leases = list_active_leases_conn(conn, team_id)?;
         let mailbox = list_mailbox_conn(conn, team_id, 200, 0)?;
         let total_tokens: u64 = members.iter().map(|m| m.tokens_used).sum();
+        let completed_tasks = tasks.iter().filter(|t| t.status == TaskStatus::Completed).count();
+        let cancelled_tasks = tasks.iter().filter(|t| t.status == TaskStatus::Cancelled).count();
+        let interrupted_members = members
+            .iter()
+            .filter(|m| m.status == MemberStatus::Paused && m.session_id.is_none())
+            .count();
         let metrics = TeamMetrics {
             auto_wake_count: team.auto_wake_count,
             mailbox_count: team.mailbox_count,
@@ -1138,9 +1349,15 @@ pub fn get_team_detail(db: &Database, team_id: &str) -> Result<TeamDetail, Strin
             blocked_tasks: tasks.iter().filter(|t| t.status == TaskStatus::Blocked).count(),
             active_tasks: tasks.iter().filter(|t| t.status.is_active_execution()).count(),
             waiting_human_tasks: tasks.iter().filter(|t| t.status == TaskStatus::WaitingHuman).count(),
-            completed_tasks: tasks.iter().filter(|t| t.status == TaskStatus::Completed).count(),
+            paused_tasks: tasks.iter().filter(|t| t.status == TaskStatus::Paused).count(),
+            completed_tasks,
             failed_tasks: tasks.iter().filter(|t| t.status == TaskStatus::Failed).count(),
+            cancelled_tasks,
             active_leases: active_leases.len(),
+            all_tasks_completed: !tasks.is_empty()
+                && completed_tasks > 0
+                && completed_tasks + cancelled_tasks == tasks.len(),
+            interrupted_members,
         };
 
         Ok(TeamDetail {
@@ -1358,7 +1575,13 @@ pub fn bind_member_session(
         };
         tx.execute(
             "UPDATE agent_team_members
-             SET session_id = ?1, transport_mode = ?2, status = ?3, worktree_path = ?4, last_active_at = ?5, updated_at = ?5
+             SET session_id = ?1,
+                 last_session_id = COALESCE(?1, last_session_id),
+                 transport_mode = ?2,
+                 status = ?3,
+                 worktree_path = ?4,
+                 last_active_at = ?5,
+                 updated_at = ?5
              WHERE id = ?6 AND team_id = ?7",
             params![
                 session_id,
@@ -1405,25 +1628,280 @@ pub fn mark_session_disconnected(db: &Database, session_id: &str) -> Result<Opti
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let found: Option<(String, String)> = tx
+        let found: Option<(String, String, bool)> = tx
             .query_row(
-                "SELECT team_id, id FROM agent_team_members WHERE session_id = ?1",
+                "SELECT team_id, id, is_lead FROM agent_team_members WHERE session_id = ?1",
                 [session_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((team_id, member_id)) = found else {
+        let Some((team_id, member_id, is_lead)) = found else {
             return Ok(None);
         };
         tx.execute(
-            "UPDATE agent_team_members SET status = 'stopped', session_id = NULL, updated_at = ?1 WHERE id = ?2",
+            "UPDATE agent_team_members
+             SET status = 'stopped',
+                 last_session_id = COALESCE(session_id, last_session_id),
+                 session_id = NULL,
+                 updated_at = ?1
+             WHERE id = ?2",
             params![now, member_id],
         )
         .map_err(|e| e.to_string())?;
         interrupt::release_interrupted_tasks(&tx, &team_id, &member_id, now, true)?;
+        if is_lead {
+            tx.execute(
+                "UPDATE agent_teams
+                 SET config_json = json_remove(config_json, '$.leadKickoffSent'), updated_at = ?1
+                 WHERE id = ?2
+                   AND json_extract(config_json, '$.leadKickoffSent') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM agent_team_tasks WHERE team_id = ?2)",
+                params![now, team_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Some((team_id, member_id)))
+    })
+}
+
+/// Persist durable session recovery anchors for a member currently bound to `session_id`.
+/// Non-None fields overwrite existing anchors; `cost_watermark_usd` is updated monotonically.
+pub fn update_member_recovery_anchor_by_session(
+    db: &Database,
+    session_id: &str,
+    native_session_id: Option<&str>,
+    account_id: Option<&str>,
+    context_id: Option<&str>,
+    protocol: Option<&str>,
+    cost_watermark_usd: Option<f64>,
+) -> Result<bool, String> {
+    let now = now_ms();
+    let watermark = cost_watermark_usd.filter(|v| v.is_finite() && *v >= 0.0);
+    db.with_connection(|conn| {
+        let changed = conn
+            .execute(
+                "UPDATE agent_team_members
+                 SET last_session_id = COALESCE(session_id, last_session_id),
+                     native_session_id = COALESCE(?2, native_session_id),
+                     resume_account_id = COALESCE(?3, resume_account_id),
+                     resume_context_id = COALESCE(?4, resume_context_id),
+                     resume_protocol = COALESCE(?5, resume_protocol),
+                     cost_watermark_usd = CASE
+                         WHEN ?6 IS NULL THEN cost_watermark_usd
+                         ELSE MAX(cost_watermark_usd, ?6)
+                     END,
+                     updated_at = ?7
+                 WHERE session_id = ?1",
+                params![
+                    session_id,
+                    native_session_id.map(str::trim).filter(|s| !s.is_empty()),
+                    account_id.map(str::trim).filter(|s| !s.is_empty()),
+                    context_id.map(str::trim).filter(|s| !s.is_empty()),
+                    protocol.map(str::trim).filter(|s| !s.is_empty()),
+                    watermark,
+                    now,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(changed > 0)
+    })
+}
+
+/// Explicitly record or replace a member's recovery anchors after launch or recovery.
+#[allow(clippy::too_many_arguments)]
+pub fn set_member_recovery_anchor(
+    db: &Database,
+    team_id: &str,
+    member_id: &str,
+    last_session_id: Option<&str>,
+    native_session_id: Option<&str>,
+    account_id: Option<&str>,
+    context_id: Option<&str>,
+    protocol: Option<&str>,
+    reset_cost_watermark: bool,
+) -> Result<(), String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE agent_team_members
+             SET last_session_id = COALESCE(?1, last_session_id),
+                 native_session_id = CASE WHEN ?2 IS NOT NULL THEN ?2 ELSE native_session_id END,
+                 resume_account_id = COALESCE(?3, resume_account_id),
+                 resume_context_id = COALESCE(?4, resume_context_id),
+                 resume_protocol = COALESCE(?5, resume_protocol),
+                 cost_watermark_usd = CASE WHEN ?6 THEN 0.0 ELSE cost_watermark_usd END,
+                 updated_at = ?7
+             WHERE id = ?8 AND team_id = ?9",
+            params![
+                last_session_id.map(str::trim).filter(|s| !s.is_empty()),
+                native_session_id.map(str::trim).filter(|s| !s.is_empty()),
+                account_id.map(str::trim).filter(|s| !s.is_empty()),
+                context_id.map(str::trim).filter(|s| !s.is_empty()),
+                protocol.map(str::trim).filter(|s| !s.is_empty()),
+                reset_cost_watermark,
+                now,
+                member_id,
+                team_id,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// List all live bound members (`session_id IS NOT NULL`) so exit checkpoint can flush
+/// their latest native session IDs and cost watermarks before shutdown.
+pub fn list_live_bound_members(db: &Database) -> Result<Vec<TeamMemberRecord>, String> {
+    db.with_read_connection(|conn| {
+        let mut stmt = conn
+            .prepare(&format!("{SELECT_MEMBER} WHERE session_id IS NOT NULL"))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], map_member_row)
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())??);
+        }
+        Ok(out)
+    })
+}
+
+/// List live paused/waiting teams flagged by `recover_on_startup` as active before restart.
+pub fn list_pre_restart_active_team_ids(db: &Database) -> Result<Vec<String>, String> {
+    db.with_read_connection(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM agent_teams
+                 WHERE status IN ('paused', 'waiting_human')
+                   AND json_extract(config_json, '$.preRestartActive') = 1
+                 ORDER BY updated_at DESC, created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    })
+}
+
+/// Finalize team recovery after one or more interrupted members have been rebound:
+/// clears `preRestartActive`, restores restart-paused tasks back into executable flow
+/// (preferring their original worker unless that worker is the task's reviewer), and
+/// transitions the team back to `active`.
+pub fn finalize_team_recovery(
+    db: &Database,
+    team_id: &str,
+    recovered_member_ids: &[String],
+) -> Result<Vec<String>, String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        crate::team::feature::require_conn(&tx)?;
+        let team = load_live_team_conn(&tx, team_id)?;
+        struct PausedTaskRow {
+            id: String,
+            assigned: Option<String>,
+            claimed: Option<String>,
+            reviewer: Option<String>,
+        }
+        let paused_task_ids: Vec<PausedTaskRow> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, assigned_member_id, claimed_by_member_id,
+                            json_extract(verification_gate_json, '$.reviewerMemberId')
+                     FROM agent_team_tasks
+                     WHERE team_id = ?1 AND status = 'paused'
+                       AND (status_reason LIKE '%应用重启%'
+                            OR claimed_by_member_id IN (SELECT value FROM json_each(?2)))",
+                )
+                .map_err(|e| e.to_string())?;
+            let ids_json = serde_json::to_string(recovered_member_ids).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![team_id, ids_json], |r| {
+                    Ok(PausedTaskRow {
+                        id: r.get(0)?,
+                        assigned: r.get(1)?,
+                        claimed: r.get(2)?,
+                        reviewer: r.get(3)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let mut resumed_tasks = Vec::new();
+        for PausedTaskRow { id: task_id, assigned, claimed, reviewer } in paused_task_ids {
+            let (resolved, upstream_summary) = resolve_task_readiness_conn(&tx, &task_id)?;
+            let preferred_assignee = assigned.or_else(|| {
+                claimed.filter(|id| reviewer.as_deref() != Some(id.as_str()))
+            });
+            tx.execute(
+                "UPDATE agent_team_tasks
+                 SET status = ?1,
+                     assigned_member_id = ?2,
+                     claimed_by_member_id = NULL,
+                     upstream_summary = ?3,
+                     status_reason = NULL,
+                     updated_at = MAX(updated_at + 1, ?4)
+                 WHERE id = ?5 AND team_id = ?6",
+                params![
+                    resolved.as_str(),
+                    preferred_assignee,
+                    upstream_summary,
+                    now,
+                    task_id,
+                    team_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            resumed_tasks.push(task_id);
+        }
+
+        let mut config_val = team.config.clone();
+        if !config_val.is_object() {
+            config_val = serde_json::json!({});
+        }
+        if let Some(obj) = config_val.as_object_mut() {
+            obj.remove(limits::CONFIG_PRE_RESTART_ACTIVE);
+            obj.insert(
+                CONFIG_WAKE_CYCLE_BASE.to_owned(),
+                serde_json::json!(team.auto_wake_count),
+            );
+        }
+        let config_json = serde_json::to_string(&config_val).map_err(|e| e.to_string())?;
+        let next_status = if team.exhausted_budget().is_some() {
+            team.status
+        } else {
+            TeamStatus::Active
+        };
+        let next_reason = if next_status == TeamStatus::Active {
+            None
+        } else {
+            team.pause_reason.as_deref()
+        };
+        tx.execute(
+            "UPDATE agent_teams
+             SET status = ?1, pause_reason = ?2, config_json = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![next_status.as_str(), next_reason, config_json, now, team_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Ensure online paused members become idle/busy appropriately.
+        tx.execute(
+            "UPDATE agent_team_members
+             SET status = 'idle', updated_at = ?1
+             WHERE team_id = ?2 AND status = 'paused' AND session_id IS NOT NULL",
+            params![now, team_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(resumed_tasks)
     })
 }
 
@@ -1590,9 +2068,9 @@ fn insert_tasks_batch_tx(
 ) -> Result<Vec<String>, String> {
     // Existing nodes cannot point to the fresh IDs in this batch. Check
     // the new subgraph and only load the older nodes it directly references.
-    let mut existing_statuses = HashMap::new();
+    let mut existing_statuses: HashMap<String, (TaskStatus, bool)> = HashMap::new();
     let mut dependency = tx.prepare_cached(
-        "SELECT status FROM agent_team_tasks WHERE team_id = ?1 AND id = ?2",
+        "SELECT status, skip_unblocks_downstream FROM agent_team_tasks WHERE team_id = ?1 AND id = ?2",
     ).map_err(|e| e.to_string())?;
 
     // Load valid member IDs for assignment validation.
@@ -1672,10 +2150,11 @@ fn insert_tasks_batch_tx(
                 continue;
             }
             if !valid_task_ids.contains(dep_id) {
-                let status: String = dependency.query_row(params![team_id, dep_id], |row| row.get(0))
+                let (status, skip_unblocks): (String, i64) = dependency
+                    .query_row(params![team_id, dep_id], |row| Ok((row.get(0)?, row.get(1)?)))
                     .optional().map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("前置依赖任务不存在或不属于当前团队：{dep_id}"))?;
-                existing_statuses.insert(dep_id.to_owned(), TaskStatus::parse(&status)?);
+                existing_statuses.insert(dep_id.to_owned(), (TaskStatus::parse(&status)?, skip_unblocks != 0));
                 valid_task_ids.insert(dep_id.to_owned());
             }
             proposed_edges.push((task_id.clone(), dep_id.to_owned()));
@@ -1711,11 +2190,11 @@ fn insert_tasks_batch_tx(
     for (task_id, title, goal, priority, assigned, owned_paths, criteria, gate, max_retries, deps) in
         &prepared
     {
-        let dep_statuses: Vec<TaskStatus> = deps
+        let dep_statuses: Vec<(TaskStatus, bool)> = deps
             .iter()
-            .map(|dep_id| existing_statuses.get(dep_id).copied().unwrap_or(TaskStatus::Pending))
+            .map(|dep_id| existing_statuses.get(dep_id).copied().unwrap_or((TaskStatus::Pending, false)))
             .collect();
-        let initial_status = dag::resolve_task_readiness(TaskStatus::Pending, &dep_statuses);
+        let initial_status = dag::resolve_task_readiness_with_skips(TaskStatus::Pending, &dep_statuses);
         let upstream_summary = if initial_status == TaskStatus::Ready && !deps.is_empty() {
             compile_upstream_summary_conn(tx, deps)?
         } else {
@@ -1928,7 +2407,7 @@ fn update_task_inner(
 
         if let Some(new_deps) = patch.depends_on {
             let mut check_dep = tx.prepare_cached(
-                "SELECT status FROM agent_team_tasks WHERE team_id = ?1 AND id = ?2",
+                "SELECT status, skip_unblocks_downstream FROM agent_team_tasks WHERE team_id = ?1 AND id = ?2",
             ).map_err(|e| e.to_string())?;
             let mut seen = HashSet::new();
             let mut clean_deps = Vec::new();
@@ -1937,10 +2416,11 @@ fn update_task_inner(
                 if id.is_empty() || !seen.insert(id) {
                     continue;
                 }
-                let status: String = check_dep.query_row(params![team_id, id], |row| row.get(0))
+                let (status, skip_unblocks): (String, i64) = check_dep
+                    .query_row(params![team_id, id], |row| Ok((row.get(0)?, row.get(1)?)))
                     .optional().map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("前置依赖任务不存在或不属于当前团队：{id}"))?;
-                dep_statuses.push(TaskStatus::parse(&status)?);
+                dep_statuses.push((TaskStatus::parse(&status)?, skip_unblocks != 0));
                 clean_deps.push(id.to_owned());
             }
             if !clean_deps.is_empty() {
@@ -1965,7 +2445,7 @@ fn update_task_inner(
                 }
             }
 
-            next_status = dag::resolve_task_readiness(TaskStatus::Blocked, &dep_statuses);
+            next_status = dag::resolve_task_readiness_with_skips(TaskStatus::Blocked, &dep_statuses);
             next_upstream = if next_status == TaskStatus::Ready {
                 compile_upstream_summary_conn(&tx, &clean_deps)?
             } else {
@@ -2018,19 +2498,32 @@ fn compile_upstream_summary_conn(conn: &Connection, dep_ids: &[String]) -> Resul
     // will fit, in dependency order. Full IDs stay on the task contract.
     let visible = &dep_ids[..dep_ids.len().min(dag::MAX_UPSTREAM_ITEMS)];
     let mut stmt = conn.prepare_cached(
-        "SELECT t.id, t.title, t.result_summary, t.execution_root
+        "SELECT t.id, t.title, t.status, t.result_summary, t.execution_root, t.status_reason
          FROM json_each(?1) d JOIN agent_team_tasks t ON t.id = d.value
-         WHERE t.status = 'completed' ORDER BY d.key",
+         WHERE t.status = 'completed'
+            OR (t.status = 'cancelled' AND t.skip_unblocks_downstream = 1)
+         ORDER BY d.key",
     ).map_err(|e| e.to_string())?;
     let ids = serde_json::to_string(visible).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([ids], |row| {
         let title: String = row.get(1)?;
-        let root: Option<String> = row.get(3)?;
+        let status: String = row.get(2)?;
+        let result_summary: String = row.get(3)?;
+        let root: Option<String> = row.get(4)?;
+        let status_reason: Option<String> = row.get(5)?;
         let label = match root {
             Some(path) => format!("{title} @ {path}"),
             None => title,
         };
-        Ok((row.get::<_, String>(0)?, label, row.get::<_, String>(2)?))
+        let summary = if status == "cancelled" {
+            match status_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(reason) => format!("上游任务已跳过（放行下游）：{reason}"),
+                None => "上游任务已跳过（放行下游）".to_owned(),
+            }
+        } else {
+            result_summary
+        };
+        Ok((row.get::<_, String>(0)?, label, summary))
     }).map_err(|e| e.to_string())?;
     let items = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     let refs: Vec<_> = items.iter()
@@ -2508,7 +3001,7 @@ fn resolve_task_readiness_conn(
     {
         let mut stmt = tx
             .prepare(
-                "SELECT d.depends_on_task_id, t.status
+                "SELECT d.depends_on_task_id, t.status, t.skip_unblocks_downstream
                  FROM agent_team_task_deps d
                  JOIN agent_team_tasks t ON t.id = d.depends_on_task_id
                  WHERE d.task_id = ?1
@@ -2516,21 +3009,130 @@ fn resolve_task_readiness_conn(
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([task_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_map([task_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0))
+            })
             .map_err(|e| e.to_string())?;
         for row in rows {
-            let (dep_id, status_raw) = row.map_err(|e| e.to_string())?;
+            let (dep_id, status_raw, skip_unblocks) = row.map_err(|e| e.to_string())?;
             dep_ids.push(dep_id);
-            dep_statuses.push(TaskStatus::parse(&status_raw)?);
+            dep_statuses.push((TaskStatus::parse(&status_raw)?, skip_unblocks));
         }
     }
-    let resolved = dag::resolve_task_readiness(TaskStatus::Blocked, &dep_statuses);
+    let resolved = dag::resolve_task_readiness_with_skips(TaskStatus::Blocked, &dep_statuses);
     let upstream_summary = if resolved == TaskStatus::Ready && !dep_ids.is_empty() {
         compile_upstream_summary_conn(tx, &dep_ids)?
     } else {
         String::new()
     };
     Ok((resolved, upstream_summary))
+}
+
+/// Skip a non-completed task with explicit downstream semantics:
+/// - `SkipTaskMode::Bypass`: mark cancelled with `skip_unblocks_downstream = 1` and
+///   unlock downstream tasks whose remaining dependencies are satisfied.
+/// - `SkipTaskMode::CascadeCancel`: mark cancelled and atomically cancel all
+///   transitively dependent non-terminal downstream tasks.
+pub fn skip_task(
+    db: &Database,
+    team_id: &str,
+    task_id: &str,
+    reason: Option<&str>,
+    mode: SkipTaskMode,
+) -> Result<(TeamTaskRecord, Vec<TeamTaskRecord>), String> {
+    let now = now_ms();
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let task = load_task_conn(&tx, task_id)?;
+        if task.team_id != team_id {
+            return Err("任务不属于当前团队".into());
+        }
+        load_live_team_conn(&tx, team_id)?;
+        if task.status == TaskStatus::Completed {
+            return Err("已完成的任务不可跳过".into());
+        }
+
+        let skip_unblocks = i64::from(mode == SkipTaskMode::Bypass);
+        let default_reason = match mode {
+            SkipTaskMode::Bypass => "人工跳过任务（已放行下游）",
+            SkipTaskMode::CascadeCancel => "人工跳过任务（已级联取消下游）",
+        };
+        let effective_reason = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_reason);
+
+        tx.execute(
+            "UPDATE agent_team_tasks
+             SET status = 'cancelled',
+                 skip_unblocks_downstream = ?1,
+                 claimed_by_member_id = NULL,
+                 status_reason = ?2,
+                 updated_at = MAX(updated_at + 1, ?3)
+             WHERE id = ?4 AND team_id = ?5",
+            params![skip_unblocks, effective_reason, now, task_id, team_id],
+        )
+        .map_err(|e| e.to_string())?;
+        release_task_leases_tx(&tx, task_id, now)?;
+        if let Some(member_id) = &task.claimed_by_member_id {
+            refresh_member_idle_tx(&tx, team_id, member_id, now)?;
+        }
+
+        let unlocked = match mode {
+            SkipTaskMode::Bypass => unlock_downstream_tasks_tx(&tx, team_id, task_id, now)?,
+            SkipTaskMode::CascadeCancel => {
+                let downstream_ids: Vec<(String, Option<String>)> = {
+                    let mut stmt = tx
+                        .prepare(
+                            "WITH RECURSIVE descendants(id) AS (
+                                SELECT d.task_id FROM agent_team_task_deps d
+                                WHERE +d.team_id = ?1 AND d.depends_on_task_id = ?2
+                                UNION
+                                SELECT d.task_id FROM agent_team_task_deps d
+                                JOIN descendants p ON d.depends_on_task_id = p.id
+                                WHERE +d.team_id = ?1
+                             )
+                             SELECT t.id, t.claimed_by_member_id
+                             FROM descendants ds
+                             JOIN agent_team_tasks t ON t.id = ds.id
+                             WHERE t.team_id = ?1
+                               AND t.status NOT IN ('completed', 'failed', 'cancelled')",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map(params![team_id, task_id], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                        })
+                        .map_err(|e| e.to_string())?;
+                    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+                };
+                for (down_id, claimed_by) in downstream_ids {
+                    tx.execute(
+                        "UPDATE agent_team_tasks
+                         SET status = 'cancelled',
+                             skip_unblocks_downstream = 0,
+                             claimed_by_member_id = NULL,
+                             status_reason = '上游任务已跳过并级联取消',
+                             updated_at = MAX(updated_at + 1, ?1)
+                         WHERE id = ?2 AND team_id = ?3",
+                        params![now, down_id, team_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    release_task_leases_tx(&tx, &down_id, now)?;
+                    if let Some(member_id) = claimed_by {
+                        refresh_member_idle_tx(&tx, team_id, &member_id, now)?;
+                    }
+                }
+                Vec::new()
+            }
+        };
+
+        let updated = load_task_conn(&tx, task_id)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((updated, unlocked))
+    })
 }
 
 pub fn transition_task_status(
@@ -2749,6 +3351,17 @@ fn retire_handoffs_tx(tx: &Connection, task_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn retire_in_progress_handoffs_tx(tx: &Connection) -> Result<(), String> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id FROM agent_team_tasks WHERE status = 'in_progress'",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    for id in rows {
+        retire_handoffs_tx(tx, &id.map_err(|e| e.to_string())?)?;
+    }
+    Ok(())
+}
+
 fn retire_active_handoffs_tx(tx: &Connection, team_id: Option<&str>) -> Result<(), String> {
     let mut stmt = tx.prepare_cached(
         "SELECT id FROM agent_team_tasks WHERE status IN ('in_progress','verifying')
@@ -2810,7 +3423,9 @@ fn unlock_downstream_tasks_tx(
                    AND NOT EXISTS (
                      SELECT 1 FROM agent_team_task_deps edge
                      JOIN agent_team_tasks upstream ON upstream.id = edge.depends_on_task_id
-                     WHERE edge.task_id = d.task_id AND upstream.status <> 'completed'
+                     WHERE edge.task_id = d.task_id
+                       AND NOT (upstream.status = 'completed'
+                                OR (upstream.status = 'cancelled' AND upstream.skip_unblocks_downstream = 1))
                    )",
             )
             .map_err(|e| e.to_string())?;
@@ -2857,7 +3472,7 @@ mod limits;
 mod leases;
 pub(super) mod interrupt;
 pub(super) use leases::LeaseIndex;
-pub use limits::{update_limits, TeamLimits};
+pub use limits::{set_orchestration_mode, update_limits, TeamLimits};
 pub(super) use limits::{finish_wake, may_start_wake};
 
 fn record_auto_wake_tx(
@@ -2914,6 +3529,9 @@ pub(crate) struct UsageDelta {
     // At most one pair of final counters per completed or interrupted root turn.
     pub turn_input: Option<u64>,
     pub turn_output: Option<u64>,
+    /// Cumulative session cost watermark (USD) persisted so restarting and resuming
+    /// the same native ACP session never double-charges historical cost.
+    pub cost_watermark_usd: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2949,6 +3567,7 @@ pub(super) fn record_usage(
         let tokens = i64::try_from(delta.context_growth).map_err(|_| "用量超出有效范围")?;
         let input = delta.turn_input.and_then(|n| i64::try_from(n).ok());
         let output = delta.turn_output.and_then(|n| i64::try_from(n).ok());
+        let watermark = delta.cost_watermark_usd.filter(|v| v.is_finite() && *v >= 0.0);
         let mut usage = tx.query_row(
             "UPDATE agent_team_members
              SET tokens_used = tokens_used + ?1, estimated_cost_usd = estimated_cost_usd + ?2,
@@ -2957,10 +3576,12 @@ pub(super) fn record_usage(
                      ELSE coalesce(reported_input_tokens, 0) + ?6 END,
                  reported_output_tokens = CASE WHEN ?7 IS NULL THEN reported_output_tokens
                      ELSE coalesce(reported_output_tokens, 0) + ?7 END,
-                 reported_turns = reported_turns + (?6 IS NOT NULL OR ?7 IS NOT NULL)
+                 reported_turns = reported_turns + (?6 IS NOT NULL OR ?7 IS NOT NULL),
+                 cost_watermark_usd = CASE WHEN ?8 IS NULL THEN cost_watermark_usd
+                     ELSE MAX(cost_watermark_usd, ?8) END
              WHERE id = ?4 AND team_id = ?5
              RETURNING tokens_used, estimated_cost_usd, reported_input_tokens, reported_output_tokens, reported_turns",
-            params![tokens, delta_cost, now, member_id, team_id, input, output],
+            params![tokens, delta_cost, now, member_id, team_id, input, output, watermark],
             |row| Ok(MemberUsage {
                 member_id: member_id.into(),
                 tokens_used: row.get::<_, i64>(0)? as u64,
@@ -2993,53 +3614,149 @@ pub(super) fn record_usage(
     })
 }
 
-/// Startup recovery: convert any leftover `in_progress` or `verifying` tasks from
-/// a previous process run into `paused`, release all stale active leases, and
-/// mark leftover `busy` / `waiting_approval` members as `paused` with cleared
-/// session handles. Teams, DAG tasks, and Mailbox history remain fully intact.
+/// Startup recovery (R1):
+/// - Active teams interrupted by process exit are transitioned to recoverable
+///   `paused` (or `waiting_human` if an un-accounted wake reservation existed) with
+///   `config.preRestartActive = true`.
+/// - `in_progress` tasks become `paused` (retaining `claimed_by_member_id`) and
+///   release stale active leases; `verifying` tasks and their valid reviewer
+///   `handoff` receipts remain intact so human approval or recovered reviewer can
+///   finish verification.
+/// - Empty task boards reset `config.leadKickoffSent` to prevent post-restart deadlock.
+/// - Unread `waking` or `delivered` mailbox receipts roll back to `deferred`.
+/// - Interrupted members keep `last_session_id`, `native_session_id`, `worktree_path`,
+///   and `cost_watermark_usd` while clearing `session_id = NULL` and setting `status = 'paused'`.
 pub fn recover_on_startup(db: &Database) -> Result<StartupRecoveryReport, String> {
     let now = now_ms();
     db.with_connection(|conn| {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("无法开启团队启动恢复事务：{e}"))?;
+
+        let affected_team_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT DISTINCT id FROM agent_teams
+                     WHERE status IN ('active', 'paused', 'waiting_human')
+                       AND (
+                         id IN (SELECT team_id FROM agent_team_wake_reservations)
+                         OR id IN (SELECT team_id FROM agent_team_members WHERE session_id IS NOT NULL OR status IN ('busy', 'waiting_approval'))
+                         OR id IN (SELECT team_id FROM agent_team_tasks WHERE status IN ('in_progress', 'verifying'))
+                         OR (json_extract(config_json, '$.leadKickoffSent') IS NOT NULL
+                             AND NOT EXISTS (SELECT 1 FROM agent_team_tasks WHERE team_id = agent_teams.id))
+                       )
+                     ORDER BY id",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+
         // A process exit in the brief gap between delivery and accounting
         // leaves its outcome unknown. Ask before any further automatic turn.
-        tx.execute(
-            "UPDATE agent_teams SET status = 'waiting_human', pause_reason = '上次自动投递被中断，请检查任务与收件箱后继续', updated_at = ?1
-             WHERE status = 'active' AND id IN (SELECT team_id FROM agent_team_wake_reservations)",
-            [now],
-        ).map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM agent_team_wake_reservations", []).map_err(|e| e.to_string())?;
-        tx.execute(
-            "UPDATE agent_team_mailbox_receipts SET state = 'deferred' WHERE state = 'waking'",
-            [],
-        ).map_err(|e| e.to_string())?;
-        retire_active_handoffs_tx(&tx, None)?;
+        let waiting_teams = tx
+            .execute(
+                "UPDATE agent_teams
+                 SET status = 'waiting_human',
+                     pause_reason = '上次自动投递被中断，请检查任务与收件箱后继续',
+                     config_json = json_set(config_json, '$.preRestartActive', json('true')),
+                     updated_at = ?1
+                 WHERE status = 'active'
+                   AND id IN (SELECT team_id FROM agent_team_wake_reservations)",
+                [now],
+            )
+            .map_err(|e| e.to_string())?;
+
+        // Any other active team that had live sessions or active tasks is paused
+        // cleanly with `preRestartActive = true` for one-click or optional auto recovery.
+        let paused_active_teams = tx
+            .execute(
+                "UPDATE agent_teams
+                 SET status = 'paused',
+                     pause_reason = '上次应用退出时中断，可一键恢复',
+                     config_json = json_set(config_json, '$.preRestartActive', json('true')),
+                     updated_at = ?1
+                 WHERE status = 'active'
+                   AND (
+                     id IN (SELECT team_id FROM agent_team_members WHERE session_id IS NOT NULL OR status IN ('busy', 'waiting_approval'))
+                     OR id IN (SELECT team_id FROM agent_team_tasks WHERE status IN ('in_progress', 'verifying'))
+                   )",
+                [now],
+            )
+            .map_err(|e| e.to_string())?;
+
+        tx.execute("DELETE FROM agent_team_wake_reservations", [])
+            .map_err(|e| e.to_string())?;
+
+        // Roll back unread `waking` AND unread `delivered` receipts so recovered
+        // sessions receive any message they had not acknowledged before exit.
+        let rolled_back_receipts = tx
+            .execute(
+                "UPDATE agent_team_mailbox_receipts
+                 SET state = 'deferred'
+                 WHERE state = 'waking' OR (state = 'delivered' AND read_at IS NULL)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        if rolled_back_receipts > 0 {
+            tx.execute(
+                "UPDATE agent_team_mailbox
+                 SET delivery_state = 'deferred'
+                 WHERE delivery_state IN ('pending', 'delivered')
+                   AND id IN (
+                     SELECT DISTINCT message_id FROM agent_team_mailbox_receipts
+                     WHERE state = 'deferred' AND read_at IS NULL
+                   )",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        // Only retire handoffs for `in_progress` tasks; preserve valid reviewer
+        // handoffs for `verifying` tasks across restart.
+        retire_in_progress_handoffs_tx(&tx)?;
         let paused_tasks = tx
             .execute(
                 "UPDATE agent_team_tasks
                  SET status = 'paused',
                      status_reason = '应用重启后自动暂停，等待恢复或重新指派',
                      updated_at = ?1
-                 WHERE status IN ('in_progress', 'verifying')",
+                 WHERE status = 'in_progress'",
                 [now],
             )
             .map_err(|e| e.to_string())?;
 
+        // Release stale active leases for tasks that are not waiting in `verifying`.
         let released_leases = tx
             .execute(
                 "UPDATE agent_team_leases
                  SET active = 0, released_at = ?1
-                 WHERE active = 1",
+                 WHERE active = 1
+                   AND task_id NOT IN (SELECT id FROM agent_team_tasks WHERE status = 'verifying')",
                 [now],
             )
             .map_err(|e| e.to_string())?;
+
+        // Reset `leadKickoffSent` when the board is still empty so a Lead restarted
+        // before creating any task can decompose the goal cleanly after recovery.
+        tx.execute(
+            "UPDATE agent_teams
+             SET config_json = json_remove(config_json, '$.leadKickoffSent'),
+                 updated_at = ?1
+             WHERE status IN ('active', 'paused', 'waiting_human')
+               AND json_extract(config_json, '$.leadKickoffSent') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM agent_team_tasks WHERE team_id = agent_teams.id)",
+            [now],
+        )
+        .map_err(|e| e.to_string())?;
 
         let paused_members = tx
             .execute(
                 "UPDATE agent_team_members
                  SET status = 'paused',
+                     last_session_id = COALESCE(session_id, last_session_id),
                      session_id = NULL,
                      updated_at = ?1
                  WHERE status IN ('busy', 'waiting_approval') OR session_id IS NOT NULL",
@@ -3052,6 +3769,8 @@ pub fn recover_on_startup(db: &Database) -> Result<StartupRecoveryReport, String
             paused_tasks,
             released_leases,
             paused_members,
+            paused_teams: waiting_teams + paused_active_teams,
+            affected_team_ids,
         })
     })
 }

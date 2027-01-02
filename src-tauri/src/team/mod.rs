@@ -35,8 +35,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::database::Database;
 use crate::team::dag::{
-    DeliveryState, LeaseConflict, MailboxKind, MemberLaunchMode, MemberStatus, TaskStatus,
-    TeamStatus, TransportMode, VerificationGate,
+    DeliveryState, LeaseConflict, MailboxKind, MemberLaunchMode, MemberStatus, OrchestrationMode,
+    SkipTaskMode, TaskStatus, TeamStatus, TransportMode, VerificationGate,
 };
 use crate::team::ipc::{
     MemberTokenGrant, TeamIpcHandler, TeamIpcOperation, TeamIpcResponse, TeamIpcServer,
@@ -48,7 +48,7 @@ use crate::team::scheduler::{
 use crate::team::store::{
     ClaimOutcome, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput,
     StartupRecoveryReport, TeamDetail, TeamMailboxRecord, TeamMemberRecord, TeamRecord,
-    TeamTaskRecord, UpdateTeamTaskInput,
+    TeamTaskRecord, UpdateTeamMemberInput, UpdateTeamTaskInput,
 };
 
 pub const TEAM_MCP_SERVER_NAME: &str = "cliora-team";
@@ -74,6 +74,10 @@ pub struct MemberLaunchContext {
     pub socket_address: String,
     pub token: String,
     pub helper_executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub initial_cost_watermark_usd: f64,
 }
 
 impl MemberLaunchContext {
@@ -331,12 +335,108 @@ fn stop_ipc_if_idle() {
     refresh_active_flag();
 }
 
-/// Startup recovery: moves leftover `in_progress`/`verifying` tasks to `paused`,
-/// releases stale active leases, and pauses leftover busy members. Never starts
-/// the IPC listener eagerly.
+/// Startup recovery: pauses interrupted active teams (`preRestartActive=true`),
+/// keeps `verifying` tasks & handoffs intact, resets empty-board `leadKickoffSent`,
+/// rolls back unread `waking`/`delivered` receipts, and emits `cliora:team-updated`
+/// after commit. Never starts the IPC listener eagerly.
 pub fn recover_on_startup(db: &Arc<Database>) -> Result<StartupRecoveryReport, String> {
     *runtime().db.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(db));
-    store::recover_on_startup(db)
+    let report = store::recover_on_startup(db)?;
+    for team_id in &report.affected_team_ids {
+        emit_team_updated(team_id);
+    }
+    Ok(report)
+}
+
+/// Immediately persist a bound session's native conversation ID into SQLite so
+/// SIGKILL / crashes / direct quits never lose recovery anchors.
+pub(crate) fn on_session_native_id_ready(session_id: &str, native_id: &str, protocol: &str) {
+    if !runtime().has_active_runtime.load(Ordering::Acquire) {
+        return;
+    }
+    if lookup_bound_session(session_id).is_none() {
+        return;
+    }
+    let db = runtime()
+        .db
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(db) = db {
+        on_session_native_id_ready_with_db(&db, session_id, native_id, None, None, Some(protocol));
+    }
+}
+
+pub(crate) fn on_session_native_id_ready_with_db(
+    db: &Database,
+    session_id: &str,
+    native_id: &str,
+    account_id: Option<&str>,
+    context_id: Option<&str>,
+    protocol: Option<&str>,
+) {
+    let saved = crate::workbench_restore::get(db, session_id).ok().flatten();
+    let eff_account = account_id.or_else(|| saved.as_ref().and_then(|s| s.account_id.as_deref()));
+    let eff_context = context_id.or_else(|| saved.as_ref().and_then(|s| s.context_id.as_deref()));
+    let eff_protocol = protocol.or_else(|| {
+        saved.as_ref().map(|s| match s.interaction {
+            crate::launch::InteractionMode::Terminal => "terminal",
+            crate::launch::InteractionMode::Acp => match s.protocol {
+                crate::acp::ProtocolPreference::Auto => "auto",
+                crate::acp::ProtocolPreference::V1Only => "v1",
+            },
+        })
+    });
+    let _ = store::update_member_recovery_anchor_by_session(
+        db,
+        session_id,
+        Some(native_id),
+        eff_account,
+        eff_context,
+        eff_protocol,
+        None,
+    );
+}
+
+/// Flush live bound team members' latest native session IDs and cost watermarks
+/// before application shutdown. Idempotent and safe when no team is active.
+pub(crate) fn checkpoint_live_members(db: &Database) {
+    let Ok(members) = store::list_live_bound_members(db) else {
+        return;
+    };
+    for member in members {
+        let Some(session_id) = member.session_id.as_deref() else {
+            continue;
+        };
+        let saved = crate::workbench_restore::get(db, session_id).ok().flatten();
+        let (native_id, protocol, watermark) = match member.launch_mode {
+            MemberLaunchMode::Acp => (
+                crate::acp::native_session_id(session_id)
+                    .or_else(|| saved.as_ref().and_then(|s| s.native_id.clone())),
+                crate::acp::session_protocol_str(session_id).map(ToOwned::to_owned).or_else(|| {
+                    saved.as_ref().map(|s| match s.protocol {
+                        crate::acp::ProtocolPreference::Auto => "auto".to_owned(),
+                        crate::acp::ProtocolPreference::V1Only => "v1".to_owned(),
+                    })
+                }),
+                crate::acp::team_cost_watermark(session_id),
+            ),
+            MemberLaunchMode::Terminal => (
+                saved.as_ref().and_then(|s| s.native_id.clone()),
+                Some("terminal".to_owned()),
+                None,
+            ),
+        };
+        let _ = store::update_member_recovery_anchor_by_session(
+            db,
+            session_id,
+            native_id.as_deref(),
+            saved.as_ref().and_then(|s| s.account_id.as_deref()),
+            saved.as_ref().and_then(|s| s.context_id.as_deref()),
+            protocol.as_deref(),
+            watermark,
+        );
+    }
 }
 
 /// Clean shutdown called on application exit. Revokes all tokens and removes socket.
@@ -467,6 +567,138 @@ pub fn add_member(
     Ok(record)
 }
 
+pub fn update_member(
+    db: &Database,
+    team_id: &str,
+    member_id: &str,
+    patch: UpdateTeamMemberInput,
+) -> Result<TeamMemberRecord, String> {
+    let updated = store::update_member(db, team_id, member_id, patch)?;
+    // If live ACP member's permission profile changed between manual / workspace_safe,
+    // apply immediately to the running session when possible.
+    if updated.launch_mode == MemberLaunchMode::Acp {
+        if let (Some(session_id), Some(profile)) = (
+            updated.session_id.as_deref(),
+            crate::acp::AcpPermissionProfile::parse(&updated.permission_profile),
+        ) {
+            let _ = crate::acp::set_permission_profile(session_id, profile);
+        }
+    }
+    emit_team_updated(team_id);
+    Ok(updated)
+}
+
+pub fn remove_member(
+    db: &Database,
+    team_id: &str,
+    member_id: &str,
+) -> Result<(), String> {
+    store::remove_member(db, team_id, member_id)?;
+    runtime().tokens.revoke_member(team_id, member_id);
+    unregister_member_sessions(team_id, member_id);
+    stop_ipc_if_idle();
+    emit_team_updated(team_id);
+    Ok(())
+}
+
+pub fn delete_team(db: &Database, team_id: &str) -> Result<(), String> {
+    store::delete_team(db, team_id)?;
+    runtime().tokens.revoke_team(team_id);
+    unregister_team_sessions(team_id);
+    stop_ipc_if_idle();
+    emit_team_updated(team_id);
+    Ok(())
+}
+
+pub fn set_orchestration_mode(
+    db: &Database,
+    team_id: &str,
+    mode: OrchestrationMode,
+) -> Result<TeamRecord, String> {
+    let team = store::set_orchestration_mode(db, team_id, mode)?;
+    if mode == OrchestrationMode::Auto && team.status == TeamStatus::Active {
+        let _ = scheduler::try_auto_dispatch_ready_tasks(db, &LiveWakeTransport, team_id);
+    }
+    emit_team_updated(team_id);
+    Ok(team)
+}
+
+pub fn dispatch_ready(
+    db: &Database,
+    team_id: &str,
+    task_id: Option<&str>,
+) -> Result<Vec<String>, String> {
+    feature::require(db)?;
+    let dispatched =
+        scheduler::dispatch_ready_explicit(db, &LiveWakeTransport, team_id, task_id)?;
+    emit_team_updated(team_id);
+    Ok(dispatched)
+}
+
+/// Send a concise human-triggered task nudge to a live Terminal (PTY) member
+/// without exposing internal CLI helper syntax in the UI.
+pub fn nudge_terminal_member(
+    db: &Database,
+    team_id: &str,
+    member_id: &str,
+    task_id: Option<&str>,
+) -> Result<String, String> {
+    feature::require(db)?;
+    let team = store::get_team(db, team_id)?;
+    if !team.status.is_live() {
+        return Err("团队已结束，无法向终端成员发送任务指令".into());
+    }
+    let member = store::get_member(db, member_id)?;
+    if member.team_id != team_id {
+        return Err("成员不属于指定团队".into());
+    }
+    if member.launch_mode != MemberLaunchMode::Terminal {
+        return Err("仅终端模式成员支持快捷发送终端任务指令".into());
+    }
+    let session_id = member
+        .session_id
+        .as_deref()
+        .ok_or_else(|| "成员尚未启动或会话已断开".to_owned())?;
+    if !crate::session_host::is_live_local_session(session_id) {
+        return Err("本机终端会话已结束".into());
+    }
+    let detail = store::get_team_detail(db, team_id)?;
+    let target_task = if let Some(tid) = task_id {
+        detail.tasks.iter().find(|t| t.id == tid)
+    } else {
+        detail
+            .tasks
+            .iter()
+            .find(|t| {
+                t.claimed_by_member_id.as_deref() == Some(member_id)
+                    && matches!(t.status, TaskStatus::InProgress | TaskStatus::Verifying)
+            })
+            .or_else(|| {
+                detail.tasks.iter().find(|t| {
+                    t.status == TaskStatus::Ready
+                        && (t.assigned_member_id.as_deref() == Some(member_id)
+                            || t.assigned_member_id.is_none())
+                })
+            })
+    };
+    let summary = if let Some(task) = target_task {
+        format!(
+            "请继续处理当前团队任务「{}」（任务 ID：{}），完成后提交结果并同步状态。",
+            redact_team_text(&task.title),
+            task.id
+        )
+    } else {
+        format!(
+            "请查看团队「{}」的当前待办与收件箱并继续推进。",
+            redact_team_text(&team.name)
+        )
+    };
+    let line = format!("{summary}\r");
+    crate::session_host::write_bytes(session_id, line.as_bytes())?;
+    emit_team_updated(team_id);
+    Ok(summary)
+}
+
 /// Prepare ephemeral session-scoped IPC credentials for launching one team member.
 /// Starts the per-user Team IPC listener lazily on demand.
 pub fn prepare_member_launch(
@@ -506,6 +738,8 @@ pub fn prepare_member_launch(
         socket_address,
         token,
         helper_executable,
+        model: member.model.clone(),
+        initial_cost_watermark_usd: 0.0,
     })
 }
 
@@ -575,11 +809,39 @@ pub fn bind_member_session(
         store::mark_session_disconnected(db, session_id)?;
         return Err("会话在团队绑定期间已断开".into());
     }
+    // Persist durable recovery anchors immediately on bind (covers both ACP
+    // sessions whose `set_native` fired before bind and pre-assigned PTY IDs).
+    let saved = crate::workbench_restore::get(db, session_id).ok().flatten();
+    let native_id = match member.launch_mode {
+        MemberLaunchMode::Acp => crate::acp::native_session_id(session_id)
+            .or_else(|| saved.as_ref().and_then(|s| s.native_id.clone())),
+        MemberLaunchMode::Terminal => saved.as_ref().and_then(|s| s.native_id.clone()),
+    };
+    let protocol = match member.launch_mode {
+        MemberLaunchMode::Acp => crate::acp::session_protocol_str(session_id).or_else(|| {
+            saved.as_ref().map(|s| match s.protocol {
+                crate::acp::ProtocolPreference::Auto => "auto",
+                crate::acp::ProtocolPreference::V1Only => "v1",
+            })
+        }),
+        MemberLaunchMode::Terminal => Some("terminal"),
+    };
+    let _ = store::set_member_recovery_anchor(
+        db,
+        team_id,
+        member_id,
+        Some(session_id),
+        native_id.as_deref(),
+        saved.as_ref().and_then(|s| s.account_id.as_deref()),
+        saved.as_ref().and_then(|s| s.context_id.as_deref()),
+        protocol,
+        false,
+    );
     emit_team_updated(team_id);
     if member.launch_mode == MemberLaunchMode::Acp {
         idle::dispatch(Arc::clone(db), team_id.to_owned(), member_id.to_owned(), session_id.to_owned());
     }
-    Ok(updated)
+    store::get_member(db, member_id).or(Ok(updated))
 }
 
 pub fn stop_member(
@@ -796,17 +1058,409 @@ pub fn skip_task(
     team_id: &str,
     task_id: &str,
     reason: Option<&str>,
+    mode: SkipTaskMode,
 ) -> Result<TeamTaskRecord, String> {
-    let (task, _) = store::transition_task_status(
-        db,
-        team_id,
-        task_id,
-        TaskStatus::Cancelled,
-        reason.or(Some("人工跳过任务")),
-        None,
-    )?;
+    feature::require(db)?;
+    let (task, unlocked) = store::skip_task(db, team_id, task_id, reason, mode)?;
+    if !unlocked.is_empty() {
+        let _ = scheduler::try_auto_dispatch_ready_tasks(db, &LiveWakeTransport, team_id);
+    }
     emit_team_updated(team_id);
     Ok(task)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveredMemberOutcome {
+    pub member_id: String,
+    pub member_name: String,
+    pub session_id: String,
+    pub native_session_id: Option<String>,
+    pub resumed_native: bool,
+    pub worktree_path: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedMemberRecovery {
+    pub member_id: String,
+    pub member_name: String,
+    pub code: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRecoveryReport {
+    pub team_id: String,
+    pub team_name: String,
+    pub recovered: Vec<RecoveredMemberOutcome>,
+    pub degraded_to_fresh: Vec<RecoveredMemberOutcome>,
+    pub failed: Vec<FailedMemberRecovery>,
+    pub resumed_tasks: Vec<String>,
+    pub dispatched_tasks: Vec<String>,
+}
+
+/// Core R1 recovery orchestrator (shared by production desktop command and tests).
+/// Starts lazy IPC, validates worktree existence, attempts native session resume
+/// with `cost_watermark_usd` backfill, degrades gracefully to a fresh session in
+/// the same worktree with a bounded (`<= 4 KiB`) zero-secret breakpoint summary,
+/// migrates saved queues/drafts/attachments, restores paused tasks, and kicks off
+/// scheduling.
+pub fn recover_team_with_launcher(
+    db: &Arc<Database>,
+    team_id: &str,
+    member_ids: Option<&[String]>,
+    launcher: &dyn launching::MemberRecoveryLauncher,
+    transport: &dyn WakeTransport,
+) -> Result<TeamRecoveryReport, String> {
+    feature::require(db)?;
+    let detail = store::get_team_detail(db, team_id)?;
+    let team = detail.team.clone();
+    if !team.status.is_live() {
+        return Err("团队已结束，无法恢复".into());
+    }
+
+    let targets: Vec<TeamMemberRecord> = match member_ids.filter(|ids| !ids.is_empty()) {
+        Some(requested) => detail
+            .members
+            .iter()
+            .filter(|m| requested.iter().any(|id| id == &m.id) && m.session_id.is_none())
+            .cloned()
+            .collect(),
+        None => {
+            let paused: Vec<_> = detail
+                .members
+                .iter()
+                .filter(|m| m.session_id.is_none() && m.status == MemberStatus::Paused)
+                .cloned()
+                .collect();
+            if !paused.is_empty() {
+                paused
+            } else {
+                // If no member is in `paused` (e.g. brand-new or all idle offline),
+                // recover offline idle/failed members when recovering a team.
+                detail
+                    .members
+                    .iter()
+                    .filter(|m| m.session_id.is_none() && m.status != MemberStatus::Stopped)
+                    .cloned()
+                    .collect()
+            }
+        }
+    };
+
+    let mut report = TeamRecoveryReport {
+        team_id: team.id.clone(),
+        team_name: team.name.clone(),
+        ..Default::default()
+    };
+
+    let mut recovered_member_ids: Vec<String> = Vec::new();
+    let mut degraded_members: Vec<(TeamMemberRecord, Option<String>)> = Vec::new();
+
+    for member in targets {
+        // Validate target worktree / workspace directory exists on disk before
+        // spawning anything. Never silently recreate in the wrong directory.
+        let (target_dir, missing_is_worktree) = if !member.shared_directory {
+            if let Some(wt) = member.worktree_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                (wt.to_owned(), true)
+            } else {
+                (team.workspace_dir.trim().to_owned(), false)
+            }
+        } else {
+            (team.workspace_dir.trim().to_owned(), false)
+        };
+        if target_dir.is_empty() || !std::path::Path::new(&target_dir).is_dir() {
+            let detail_msg = if missing_is_worktree {
+                format!(
+                    "成员「{}」的原独立工作树不存在（{}），已阻止在错误目录启动；请重建工作树或改派任务",
+                    member.name, target_dir
+                )
+            } else {
+                format!(
+                    "成员「{}」的工作目录不存在（{}），请检查目录后重试",
+                    member.name, target_dir
+                )
+            };
+            report.failed.push(FailedMemberRecovery {
+                member_id: member.id.clone(),
+                member_name: member.name.clone(),
+                code: "worktree_missing".into(),
+                detail: detail_msg,
+            });
+            continue;
+        }
+
+        let profile = match crate::acp::AcpPermissionProfile::parse(&member.permission_profile) {
+            Some(p) => p,
+            None => {
+                report.failed.push(FailedMemberRecovery {
+                    member_id: member.id.clone(),
+                    member_name: member.name.clone(),
+                    code: "invalid_profile".into(),
+                    detail: "成员权限档位无效".into(),
+                });
+                continue;
+            }
+        };
+
+        let saved_session = member
+            .last_session_id
+            .as_deref()
+            .and_then(|old_id| crate::workbench_restore::get(db, old_id).ok().flatten());
+        let native_session_id = member
+            .native_session_id
+            .clone()
+            .or_else(|| saved_session.as_ref().and_then(|s| s.native_id.clone()));
+        let account_id = member
+            .resume_account_id
+            .clone()
+            .or_else(|| saved_session.as_ref().and_then(|s| s.account_id.clone()));
+        let context_id = member
+            .resume_context_id
+            .clone()
+            .or_else(|| saved_session.as_ref().and_then(|s| s.context_id.clone()));
+        let protocol = member
+            .resume_protocol
+            .as_deref()
+            .map(|p| launching::parse_protocol_preference(Some(p)))
+            .or_else(|| saved_session.as_ref().map(|s| s.protocol))
+            .unwrap_or_default();
+
+        let mut ctx = match prepare_member_launch(db, team_id, &member.id) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                report.failed.push(FailedMemberRecovery {
+                    member_id: member.id.clone(),
+                    member_name: member.name.clone(),
+                    code: "ipc_prepare_failed".into(),
+                    detail: err,
+                });
+                continue;
+            }
+        };
+
+        // Phase 1: attempt native session resume with cost_watermark_usd backfill.
+        let mut degrade_reason: Option<String> = None;
+        let launch_result = if native_session_id.is_some() {
+            ctx.initial_cost_watermark_usd = member.cost_watermark_usd;
+            let spec = launching::RecoveryLaunchSpec {
+                team: team.clone(),
+                member: member.clone(),
+                context: ctx.clone(),
+                directory: target_dir.clone(),
+                profile,
+                native_session_id: native_session_id.clone(),
+                account_id: account_id.clone(),
+                context_id: context_id.clone(),
+                protocol,
+                saved_session: saved_session.clone(),
+            };
+            match launcher.launch_member(&spec, true) {
+                Ok(outcome) => Ok((spec, outcome)),
+                Err(reason) => {
+                    degrade_reason = Some(reason);
+                    // Phase 2: degrade gracefully to a fresh session in the SAME worktree.
+                    ctx.initial_cost_watermark_usd = 0.0;
+                    let fresh_spec = launching::RecoveryLaunchSpec {
+                        team: team.clone(),
+                        member: member.clone(),
+                        context: ctx.clone(),
+                        directory: target_dir.clone(),
+                        profile,
+                        native_session_id: None,
+                        account_id: account_id.clone(),
+                        context_id: context_id.clone(),
+                        protocol,
+                        saved_session: saved_session.clone(),
+                    };
+                    launcher
+                        .launch_member(&fresh_spec, false)
+                        .map(|outcome| (fresh_spec, outcome))
+                }
+            }
+        } else {
+            degrade_reason = Some("原会话未记录原生会话标识，已新建会话并投递断点摘要".into());
+            ctx.initial_cost_watermark_usd = 0.0;
+            let fresh_spec = launching::RecoveryLaunchSpec {
+                team: team.clone(),
+                member: member.clone(),
+                context: ctx.clone(),
+                directory: target_dir.clone(),
+                profile,
+                native_session_id: None,
+                account_id: account_id.clone(),
+                context_id: context_id.clone(),
+                protocol,
+                saved_session: saved_session.clone(),
+            };
+            launcher
+                .launch_member(&fresh_spec, false)
+                .map(|outcome| (fresh_spec, outcome))
+        };
+
+        let (spec, outcome) = match launch_result {
+            Ok(pair) => pair,
+            Err(err) => {
+                abort_member_launch(&ctx.token);
+                report.failed.push(FailedMemberRecovery {
+                    member_id: member.id.clone(),
+                    member_name: member.name.clone(),
+                    code: "launch_failed".into(),
+                    detail: err,
+                });
+                continue;
+            }
+        };
+
+        // Migrate saved queue, drafts, workspace context & mobile uploads from old session.
+        if let Some(old_id) = member.last_session_id.as_deref() {
+            let _ = crate::workbench_restore::migrate_team_session_state(
+                db,
+                old_id,
+                &outcome.session_id,
+                &member.tool_id,
+                outcome.native_session_id.as_deref(),
+            );
+        }
+
+        let bound = match launcher.bind_member(db, &spec, &outcome) {
+            Ok(updated) => updated,
+            Err(err) => {
+                abort_member_launch(&ctx.token);
+                report.failed.push(FailedMemberRecovery {
+                    member_id: member.id.clone(),
+                    member_name: member.name.clone(),
+                    code: "bind_failed".into(),
+                    detail: err,
+                });
+                continue;
+            }
+        };
+
+        // Record updated anchors; reset cost watermark to 0 when degraded to a fresh session.
+        let protocol_label = match outcome.interaction {
+            crate::launch::InteractionMode::Terminal => Some("terminal"),
+            crate::launch::InteractionMode::Acp => Some(match protocol {
+                crate::acp::ProtocolPreference::Auto => "auto",
+                crate::acp::ProtocolPreference::V1Only => "v1",
+            }),
+        };
+        let _ = store::set_member_recovery_anchor(
+            db,
+            team_id,
+            &member.id,
+            Some(&outcome.session_id),
+            outcome.native_session_id.as_deref(),
+            account_id.as_deref(),
+            context_id.as_deref(),
+            protocol_label,
+            !outcome.resumed_native,
+        );
+
+        recovered_member_ids.push(member.id.clone());
+        let item = RecoveredMemberOutcome {
+            member_id: bound.id.clone(),
+            member_name: bound.name.clone(),
+            session_id: outcome.session_id.clone(),
+            native_session_id: outcome.native_session_id.clone(),
+            resumed_native: outcome.resumed_native,
+            worktree_path: outcome.directory.clone(),
+            detail: outcome.detail.clone().or(degrade_reason.clone()),
+        };
+        if outcome.resumed_native {
+            report.recovered.push(item);
+        } else {
+            degraded_members.push((bound, degrade_reason));
+            report.degraded_to_fresh.push(item);
+        }
+    }
+
+    // Deliver bounded (<= 4 KiB) zero-secret breakpoint summaries for degraded members.
+    for (member, _reason) in degraded_members {
+        let member_tasks: Vec<TeamTaskRecord> = detail
+            .tasks
+            .iter()
+            .filter(|t| {
+                !t.status.is_terminal()
+                    && (t.claimed_by_member_id.as_deref() == Some(member.id.as_str())
+                        || t.assigned_member_id.as_deref() == Some(member.id.as_str())
+                        || (member.is_lead && t.status == TaskStatus::Paused))
+            })
+            .cloned()
+            .collect();
+        let unread = store::read_inbox(db, team_id, &member.id, false, false).unwrap_or_default();
+        let summary = scheduler::format_recovery_breakpoint_summary(
+            &team,
+            &member,
+            &member_tasks,
+            &unread,
+        );
+        let _ = store::insert_mailbox(
+            db,
+            store::InsertMailboxParams {
+                team_id,
+                from_member_id: None,
+                to_member_id: Some(&member.id),
+                task_id: member_tasks.first().map(|t| t.id.as_str()),
+                kind: MailboxKind::System,
+                subject: "断点恢复摘要",
+                body: &summary,
+                delivery_state: DeliveryState::Deferred,
+            },
+        );
+    }
+
+    let has_online_member = !recovered_member_ids.is_empty()
+        || store::list_members(db, team_id)?
+            .iter()
+            .any(|m| m.session_id.is_some());
+
+    if has_online_member {
+        report.resumed_tasks = store::finalize_team_recovery(db, team_id, &recovered_member_ids)?;
+        let cycle = scheduler::dispatch_ready_or_kickoff(db, transport, team_id)?;
+        report.dispatched_tasks = cycle.dispatched_tasks;
+    }
+
+    emit_team_updated(team_id);
+    Ok(report)
+}
+
+/// Automatically recover all teams that were active prior to restart when BOTH
+/// `agent_teams_enabled` and `agent_teams_auto_resume` are enabled. Manually
+/// paused teams (`preRestartActive != true`) are never touched.
+pub fn auto_resume_pending_with_launcher(
+    db: &Arc<Database>,
+    launcher: &dyn launching::MemberRecoveryLauncher,
+    transport: &dyn WakeTransport,
+) -> Result<Vec<TeamRecoveryReport>, String> {
+    let enabled = db.with_read_connection(|conn| {
+        Ok(Database::agent_teams_enabled(conn)? && Database::agent_teams_auto_resume(conn)?)
+    })?;
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    let team_ids = store::list_pre_restart_active_team_ids(db)?;
+    let mut reports = Vec::with_capacity(team_ids.len());
+    for team_id in team_ids {
+        match recover_team_with_launcher(db, &team_id, None, launcher, transport) {
+            Ok(report) => reports.push(report),
+            Err(detail) => reports.push(TeamRecoveryReport {
+                team_id: team_id.clone(),
+                team_name: String::new(),
+                failed: vec![FailedMemberRecovery {
+                    member_id: String::new(),
+                    member_name: String::new(),
+                    code: "team_recovery_failed".into(),
+                    detail,
+                }],
+                ..Default::default()
+            }),
+        }
+    }
+    Ok(reports)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1075,6 +1729,7 @@ mod tests {
     mod coordination;
     mod feature_switch;
     mod long_run;
+    mod recovery;
     mod views;
 
     use super::*;
@@ -1203,6 +1858,8 @@ mod tests {
             max_gate_retries: Some(2),
             cost_budget_usd: Some(5.0),
             config: None,
+            base_ref: None,
+            initial_attachments: Vec::new(),
             members: vec![
                 CreateTeamMemberInput {
                     id: Some("lead".into()),
@@ -1664,7 +2321,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_recovery_pauses_in_progress_and_verifying_tasks_and_releases_leases() {
+    fn startup_recovery_pauses_in_progress_keeps_verifying_and_sets_pre_restart_active() {
         let (_dir, db) = open_test_db();
         let detail = store::create_team(&db, sample_team_input("/repo")).unwrap();
         let team_id = &detail.team.id;
@@ -1691,14 +2348,28 @@ mod tests {
         store::mark_task_verifying(&db, &store::get_task(&db, &tasks[1].id).unwrap(), "done").unwrap();
 
         let report = store::recover_on_startup(&db).unwrap();
-        assert_eq!(report.paused_tasks, 2);
-        assert_eq!(report.released_leases, 2);
+        assert_eq!(report.paused_tasks, 1, "only in_progress tasks become paused");
+        assert_eq!(report.released_leases, 1, "verifying task keeps its lease intact");
         assert!(report.paused_members >= 2);
+        assert_eq!(report.paused_teams, 1);
 
         let after = store::get_team_detail(&db, team_id).unwrap();
-        assert!(after.active_leases.is_empty());
-        assert!(after.tasks.iter().all(|t| t.status == TaskStatus::Paused));
+        assert_eq!(after.team.status, TeamStatus::Paused);
+        assert!(after.team.pre_restart_active());
+        assert_eq!(after.active_leases.len(), 1);
+        assert_eq!(
+            after.tasks.iter().find(|t| t.id == tasks[0].id).unwrap().status,
+            TaskStatus::Paused
+        );
+        assert_eq!(
+            after.tasks.iter().find(|t| t.id == tasks[1].id).unwrap().status,
+            TaskStatus::Verifying
+        );
         assert!(after.members.iter().all(|m| m.session_id.is_none()));
+        assert_eq!(
+            after.members.iter().find(|m| m.id == "worker-a").unwrap().last_session_id.as_deref(),
+            Some("sess-a")
+        );
     }
 
     #[test]
@@ -1870,6 +2541,8 @@ mod tests {
             socket_address: "/tmp/team.sock".into(),
             token: "secret-tok".into(),
             helper_executable: "/usr/local/bin/cliora".into(),
+            model: None,
+            initial_cost_watermark_usd: 0.0,
         };
         let spec = ctx.mcp_server_spec();
         assert!(is_ephemeral_team_mcp(&spec));
@@ -2012,6 +2685,8 @@ mod tests {
             socket_address: "/tmp/cliora-team.sock".into(),
             token: "ephemeral-secret-session-token".into(),
             helper_executable: "/usr/local/bin/cliora".into(),
+            model: None,
+            initial_cost_watermark_usd: 0.0,
         };
 
         let make_plan = |interaction: crate::launch::InteractionMode| crate::launch::LaunchPlan {

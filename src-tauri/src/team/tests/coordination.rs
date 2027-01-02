@@ -1102,6 +1102,8 @@ fn limits(total: Option<u32>, usd: Option<f64>) -> store::TeamLimits {
         max_auto_rounds: 3,
         max_total_wakes: total,
         cost_budget_usd: usd,
+        orchestration_mode: None,
+        stalled_task_minutes: None,
     }
 }
 

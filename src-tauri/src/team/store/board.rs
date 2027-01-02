@@ -83,6 +83,7 @@ pub(super) fn metrics(
     conn: &Connection,
     team: &TeamRecord,
     total_tokens: u64,
+    interrupted_members: usize,
 ) -> Result<(TeamMetrics, Counts), String> {
     let active_leases = conn
         .query_row(
@@ -98,6 +99,7 @@ pub(super) fn metrics(
         estimated_cost_usd: team.estimated_cost_usd,
         total_tokens,
         active_leases,
+        interrupted_members,
         ..TeamMetrics::default()
     };
     let mut stmt = conn
@@ -111,11 +113,16 @@ pub(super) fn metrics(
             TaskStatus::Blocked => metrics.blocked_tasks = n,
             TaskStatus::InProgress | TaskStatus::Verifying => metrics.active_tasks += n,
             TaskStatus::WaitingHuman => metrics.waiting_human_tasks = n,
+            TaskStatus::Paused => metrics.paused_tasks = n,
             TaskStatus::Completed => metrics.completed_tasks = n,
             TaskStatus::Failed => metrics.failed_tasks = n,
+            TaskStatus::Cancelled => metrics.cancelled_tasks = n,
             _ => {}
         }
     }
+    metrics.all_tasks_completed = metrics.total_tasks > 0
+        && metrics.completed_tasks > 0
+        && (metrics.completed_tasks + metrics.cancelled_tasks == metrics.total_tasks);
     Ok((metrics, counts))
 }
 
@@ -338,7 +345,11 @@ pub fn get_board(db: &Database, team_id: &str, query: &BoardQuery) -> Result<Tea
         let team = load_team_conn(conn, team_id)?;
         let members = list_members_conn(conn, team_id)?;
         let total_tokens = members.iter().map(|m| m.tokens_used).sum();
-        let (metrics, counts) = metrics(conn, &team, total_tokens)?;
+        let interrupted_members = members
+            .iter()
+            .filter(|m| m.status == MemberStatus::Paused && m.session_id.is_none())
+            .count();
+        let (metrics, counts) = metrics(conn, &team, total_tokens, interrupted_members)?;
         let mut board = TeamBoard {
             detail: TeamDetail {
                 team,

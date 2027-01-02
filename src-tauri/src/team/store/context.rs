@@ -89,11 +89,14 @@ pub(in crate::team) fn status(
             return Ok(result);
         }
         let team = load_team_conn(conn, team_id)?;
-        let total_tokens = conn.query_row(
-            "SELECT COALESCE(SUM(tokens_used), 0) FROM agent_team_members WHERE team_id = ?1",
-            [team_id], |row| row.get::<_, i64>(0).map(|n| n as u64),
+        let (total_tokens, interrupted_members): (u64, usize) = conn.query_row(
+            "SELECT COALESCE(SUM(tokens_used), 0),
+                    COALESCE(SUM(CASE WHEN status = 'paused' AND session_id IS NULL THEN 1 ELSE 0 END), 0)
+             FROM agent_team_members WHERE team_id = ?1",
+            [team_id],
+            |row| Ok((row.get::<_, i64>(0)?.max(0) as u64, row.get::<_, i64>(1)?.max(0) as usize)),
         ).map_err(|e| e.to_string())?;
-        let (metrics, _) = board::metrics(conn, &team, total_tokens)?;
+        let (metrics, _) = board::metrics(conn, &team, total_tokens, interrupted_members)?;
         let unread: i64 = conn.query_row(
             "SELECT COUNT(*) FROM agent_team_mailbox_receipts WHERE member_id = ?1 AND read_at IS NULL AND state != 'superseded'",
             [member_id], |r| r.get(0),

@@ -26,7 +26,7 @@ import type { BatchExportResult, FtsBackfillProgress, HistoryDetail, HistoryFilt
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, QuotaAlert, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
 import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt, SshConfigImportPreview, SshConfigImportResult, SshConfigImportSelection } from '../types/remote';
-import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, SendMessageResult, TeamActivity, TeamActivityCursor, TeamGraph, TeamListItem, TeamOverview, TeamTaskView, TeamBoard, TeamBoardQuery, TeamTaskChoices, TeamUpdate, TeamCreateTasksResult, TeamDetail, TeamLimits, TeamMailboxNotice, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamTaskInput } from '../types/team';
+import type { ClaimOutcome, CompleteTaskResult, CreateTeamInput, CreateTeamMemberInput, CreateTeamTaskInput, LeaseConflict, MailboxKind, OrchestrationMode, SendMessageResult, SkipTaskMode, TeamActivity, TeamActivityCursor, TeamGraph, TeamListItem, TeamOverview, TeamRecoveryReport, TeamTaskView, TeamBoard, TeamBoardQuery, TeamTaskChoices, TeamUpdate, TeamCreateTasksResult, TeamDetail, TeamLimitsUpdate, TeamMailboxNotice, TeamMailboxRecord, TeamMemberLaunchResult, TeamMemberRecord, TeamRecord, TeamResumeResult, TeamTaskActionResult, TeamTaskRecord, UpdateTeamMemberInput, UpdateTeamTaskInput } from '../types/team';
 import type { WorkbenchCompareGroupRecord, WorkbenchEdit, WorkbenchMetaSnapshot, WorkbenchLegacyMetaMigration, WorkbenchMetaMigrationResult, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../types/workbenchMeta';
 import type { AcpWorktreeChangedEvent, DevicePermission, IssuedPairingTicket, MobileRemoteChangedEvent, MobileRemoteConfigUpdate, MobileDiagnosticStage, MobileRemoteDiagnosis, MobileRemoteStatus, NotifyChannelDraft, NotifyChannelRecord, NotifyDeliveryResult, PairedDeviceRecord, PtyGridState, RemoteAuditEntry } from '../types/mobileRemote';
 import type { GitCommitDraft, GitCommitRequest, GitCommitResult, GitCreatePrRequest, GitCreatePrResult, GitDeliveryStatus, GitMergeWorktreeRequest, GitMergeWorktreeResult, GitPushRequest, GitPushResult } from '../types/gitDelivery';
@@ -820,6 +820,7 @@ export const native = {
   requestNotificationPermission: () => command<string>('request_notification_permission'),
   /** Off pauses every running team first. Turning it on again resumes none. */
   setAgentTeamsEnabled: (enabled: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_agent_teams_enabled', { enabled })),
+  setAgentTeamsAutoResume: (enabled: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_agent_teams_auto_resume', { enabled })),
   setRemoteSshEnabled: (enabled: boolean) => inOrder(PREFERENCES, () => command<Bootstrap>('set_remote_ssh_enabled', { enabled })),
   listRemoteTargets: async () => {
     const observation = ++remoteTargetObservation;
@@ -1022,6 +1023,8 @@ export const native = {
   workbenchCodeStatus: (sessionId: string) => command<WorkbenchCodeStatus>('workbench_code_status', { sessionId }),
   /** Every call creates a new reviewId: an explicit retry never reuses the previous one. */
   twiglaneStartReview: (sessionId: string) => command<TwiglaneReviewState>('twiglane_start_review', { sessionId }),
+  twiglaneStartDirectoryReview: (directory: string, title: string | null = null) =>
+    command<TwiglaneReviewState>('twiglane_start_directory_review', { directory, title }),
   twiglaneReviewState: (sessionId: string) => command<TwiglaneReviewState | null>('twiglane_review_state', { sessionId }),
   /** Hand one inbound cliora://review link to native; invalid links are ignored there. */
   twiglaneReviewLink: (url: string) => command<TwiglaneLinkOutcome>('twiglane_review_link', { url }),
@@ -1569,19 +1572,33 @@ export const agentTeam = {
   create: (input: CreateTeamInput) => command<TeamDetail>('team_create', { input }),
   addMember: (teamId: string, member: CreateTeamMemberInput) =>
     command<TeamMemberRecord>('team_add_member', { teamId, member }),
+  updateMember: (teamId: string, memberId: string, patch: UpdateTeamMemberInput) =>
+    command<TeamMemberRecord>('team_update_member', { teamId, memberId, patch }),
+  removeMember: (teamId: string, memberId: string) =>
+    command<void>('team_remove_member', { teamId, memberId }),
   launchMember: (teamId: string, memberId: string, request: LaunchRequest) =>
     command<TeamMemberLaunchResult>('team_launch_member', { teamId, memberId, request }),
   bindMemberSession: (teamId: string, memberId: string, sessionId: string) =>
     command<TeamMemberRecord>('team_bind_member_session', { teamId, memberId, sessionId }),
   stopMember: (teamId: string, memberId: string) =>
     command<TeamMemberRecord>('team_stop_member', { teamId, memberId }),
-  updateLimits: (teamId: string, limits: TeamLimits) =>
+  updateLimits: (teamId: string, limits: TeamLimitsUpdate) =>
     command<TeamRecord>('team_update_limits', { teamId, limits }),
+  setOrchestrationMode: (teamId: string, mode: OrchestrationMode) =>
+    command<TeamRecord>('team_set_orchestration_mode', { teamId, mode }),
+  dispatchReady: (teamId: string, taskId: string | null = null) =>
+    command<string[]>('team_dispatch_ready', { teamId, taskId }),
+  nudgeTerminalMember: (teamId: string, memberId: string, taskId: string | null = null) =>
+    command<string>('team_nudge_terminal_member', { teamId, memberId, taskId }),
+  recover: (teamId: string, memberIds: string[] | null = null) =>
+    command<TeamRecoveryReport>('team_recover', { teamId, memberIds }),
+  autoResumePending: () => command<TeamRecoveryReport[]>('team_auto_resume_pending'),
   pause: (teamId: string, reason: string | null = null) =>
     command<TeamRecord>('team_pause', { teamId, reason }),
   resume: (teamId: string) => command<TeamResumeResult>('team_resume', { teamId }),
   disband: (teamId: string) => command<TeamRecord>('team_disband', { teamId }),
   complete: (teamId: string) => command<TeamRecord>('team_complete', { teamId }),
+  deleteTeam: (teamId: string) => command<void>('team_delete', { teamId }),
   createTasks: (teamId: string, tasks: CreateTeamTaskInput[]) =>
     command<TeamCreateTasksResult>('team_create_tasks', { teamId, tasks }),
   updateTask: (teamId: string, taskId: string, patch: UpdateTeamTaskInput) =>
@@ -1619,8 +1636,8 @@ export const agentTeam = {
     }),
   reassignTask: (teamId: string, taskId: string, memberId: string | null) =>
     command<TeamTaskActionResult>('team_reassign_task', { teamId, taskId, memberId }),
-  skipTask: (teamId: string, taskId: string, reason: string | null = null) =>
-    command<TeamTaskRecord>('team_skip_task', { teamId, taskId, reason }),
+  skipTask: (teamId: string, taskId: string, reason: string | null = null, mode: SkipTaskMode = 'bypass') =>
+    command<TeamTaskRecord>('team_skip_task', { teamId, taskId, reason, mode }),
   sendMessage: (
     teamId: string,
     subject: string,

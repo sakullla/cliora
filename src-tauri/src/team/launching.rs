@@ -31,7 +31,70 @@ pub(crate) fn validate_desktop_team(input: &CreateTeamInput) -> Result<(), Strin
     }) {
         return Err("成员名称、角色或角色说明过长，请精简后再试".into());
     }
+    if let Some(base_ref) = input.base_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if base_ref.len() > 256 || base_ref.chars().any(char::is_control) {
+            return Err("工作树基点引用无效".into());
+        }
+    }
     Ok(())
+}
+
+/// Trusted internal launch specification built by `team_recover` for one
+/// interrupted member. Carries fresh ephemeral IPC credentials and saved
+/// recovery anchors without exposing them to external `validate_launch`.
+#[derive(Clone, Debug)]
+pub struct RecoveryLaunchSpec {
+    pub team: TeamRecord,
+    pub member: TeamMemberRecord,
+    pub context: MemberLaunchContext,
+    pub directory: String,
+    pub profile: AcpPermissionProfile,
+    pub native_session_id: Option<String>,
+    pub account_id: Option<String>,
+    pub context_id: Option<String>,
+    pub protocol: crate::acp::ProtocolPreference,
+    pub saved_session: Option<crate::workbench_restore::SavedSession>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecoveryLaunchOutcome {
+    pub session_id: String,
+    pub native_session_id: Option<String>,
+    pub directory: String,
+    pub interaction: InteractionMode,
+    pub resumed_native: bool,
+    pub detail: Option<String>,
+}
+
+pub trait MemberRecoveryLauncher {
+    fn launch_member(
+        &self,
+        spec: &RecoveryLaunchSpec,
+        attempt_native_resume: bool,
+    ) -> Result<RecoveryLaunchOutcome, String>;
+
+    fn bind_member(
+        &self,
+        db: &Arc<Database>,
+        spec: &RecoveryLaunchSpec,
+        outcome: &RecoveryLaunchOutcome,
+    ) -> Result<TeamMemberRecord, String> {
+        bind_launched(
+            db,
+            &spec.context,
+            &outcome.session_id,
+            &outcome.directory,
+            outcome.interaction,
+            spec.profile,
+        )
+    }
+}
+
+pub(crate) fn parse_protocol_preference(raw: Option<&str>) -> crate::acp::ProtocolPreference {
+    match raw.map(str::trim) {
+        Some("auto") => crate::acp::ProtocolPreference::Auto,
+        _ => crate::acp::ProtocolPreference::V1Only,
+    }
 }
 
 pub(crate) fn validate_launch(

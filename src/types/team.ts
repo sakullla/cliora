@@ -1,8 +1,11 @@
+import type { AcpAttachment } from './acp';
 import type { LaunchResult } from './launch';
 
 export const TEAM_UPDATED_EVENT = 'cliora:team-updated';
 export const TEAM_MAILBOX_EVENT = 'cliora:team-mailbox';
 
+export type OrchestrationMode = 'auto' | 'semi_auto' | 'manual';
+export type SkipTaskMode = 'bypass' | 'cascade_cancel';
 export type TeamStatus = 'active' | 'paused' | 'waiting_human' | 'completed' | 'failed' | 'disbanded';
 export type MemberLaunchMode = 'acp' | 'terminal';
 export type MemberStatus = 'idle' | 'busy' | 'waiting_approval' | 'paused' | 'stopped' | 'failed';
@@ -70,12 +73,21 @@ export type TeamLimits = {
   maxAutoRounds: number;
   maxTotalWakes: number | null;
   costBudgetUsd: number | null;
+  stalledTaskMinutes?: number | null;
+};
+
+export type TeamLimitsUpdate = TeamLimits & {
+  orchestrationMode?: OrchestrationMode;
 };
 
 export type TeamConfig = Record<string, unknown> & {
   maxTotalWakes?: number | null;
   leadOnlyPlanning?: boolean;
   wakeCycleBase?: number;
+  orchestrationMode?: OrchestrationMode;
+  baseRef?: string | null;
+  preRestartActive?: boolean;
+  stalledTaskMinutes?: number | null;
 };
 
 export type TeamRecord = {
@@ -99,7 +111,10 @@ export type TeamRecord = {
   updatedAt: number;
 };
 
-export type TeamMemberSummary = Pick<TeamMemberRecord, 'id' | 'name' | 'isLead' | 'toolId' | 'sessionId' | 'status'>;
+export type TeamMemberSummary = Pick<
+  TeamMemberRecord,
+  'id' | 'name' | 'isLead' | 'toolId' | 'sessionId' | 'status' | 'lastSessionId' | 'nativeSessionId'
+>;
 
 /** `members` is only part of `team_list`. */
 export type TeamListItem = TeamRecord & { members?: TeamMemberSummary[] };
@@ -125,6 +140,12 @@ export type TeamMemberRecord = TeamTokenUsage & {
   model: string | null;
   permissionProfile: string;
   sessionId: string | null;
+  nativeSessionId?: string | null;
+  lastSessionId?: string | null;
+  resumeAccountId?: string | null;
+  resumeContextId?: string | null;
+  resumeProtocol?: string | null;
+  costWatermarkUsd?: number;
   worktreePath: string | null;
   sharedDirectory: boolean;
   status: MemberStatus;
@@ -162,6 +183,7 @@ export type TeamTaskRecord = {
   autoRounds: number;
   gateRetries: number;
   maxRetries: number;
+  skipUnblocksDownstream?: boolean;
   createdAt: number;
   updatedAt: number;
   startedAt: number | null;
@@ -210,9 +232,13 @@ export type TeamMetrics = {
   blockedTasks: number;
   activeTasks: number;
   waitingHumanTasks: number;
+  pausedTasks?: number;
   completedTasks: number;
   failedTasks: number;
+  cancelledTasks?: number;
   activeLeases: number;
+  allTasksCompleted?: boolean;
+  interruptedMembers?: number;
 };
 
 export type TeamDetail = {
@@ -261,6 +287,7 @@ export type TeamTaskRow = Pick<TeamTaskRecord,
   /** Only a task with a gate can be released by the user. */
   gateKind: VerificationGate['kind'] | null;
   reviewerMemberId: string | null;
+  lastGateDiagnostic?: string | null;
   openDependencies: number;
   /** Set when a ready task cannot start because a running task holds its paths. */
   conflict: LeaseWarning | null;
@@ -277,6 +304,8 @@ export type TeamOverview = {
   offset: number;
   /** Unfinished tasks after this page. Continue at `offset + tasks.length`. */
   remaining: number;
+  /** Advisory IDs of `in_progress` tasks exceeding `config.stalledTaskMinutes`. */
+  stalledTaskIds?: string[];
 };
 
 export type TeamGraphNode = Pick<TeamTaskRecord, 'id' | 'title' | 'status' | 'assignedMemberId' | 'claimedByMemberId'> & {
@@ -350,8 +379,20 @@ export type CreateTeamInput = {
   maxGateRetries?: number | null;
   costBudgetUsd?: number | null;
   config?: TeamConfig | null;
+  baseRef?: string | null;
+  initialAttachments?: AcpAttachment[];
   members?: CreateTeamMemberInput[];
   tasks?: CreateTeamTaskInput[];
+};
+
+export type UpdateTeamMemberInput = {
+  name?: string;
+  role?: string;
+  rolePrompt?: string;
+  model?: string | null;
+  permissionProfile?: string;
+  sharedDirectory?: boolean;
+  worktreePath?: string | null;
 };
 
 export type UpdateTeamTaskInput = {
@@ -405,6 +446,34 @@ export type StartupRecoveryReport = {
   pausedTasks: number;
   releasedLeases: number;
   pausedMembers: number;
+  pausedTeams?: number;
+};
+
+export type RecoveredMemberOutcome = {
+  memberId: string;
+  memberName: string;
+  sessionId: string;
+  nativeSessionId: string | null;
+  resumedNative: boolean;
+  worktreePath: string;
+  detail: string | null;
+};
+
+export type FailedMemberRecovery = {
+  memberId: string;
+  memberName: string;
+  code: string;
+  detail: string;
+};
+
+export type TeamRecoveryReport = {
+  teamId: string;
+  teamName: string;
+  recovered: RecoveredMemberOutcome[];
+  degradedToFresh: RecoveredMemberOutcome[];
+  failed: FailedMemberRecovery[];
+  resumedTasks: string[];
+  dispatchedTasks: string[];
 };
 
 export type TeamMemberLaunchResult = {

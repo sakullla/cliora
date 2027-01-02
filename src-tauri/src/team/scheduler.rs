@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::database::Database;
 use super::{turns::Unavailable, TurnPermit};
 use crate::team::dag::{
-    self, DeliveryState, MailboxKind, MemberLaunchMode, MemberStatus, TaskContract, TaskStatus,
-    TeamStatus, VerificationGate,
+    self, DeliveryState, MailboxKind, MemberLaunchMode, MemberStatus, OrchestrationMode,
+    TaskContract, TaskStatus, TeamStatus, VerificationGate,
 };
 use crate::team::store::{
     self, ClaimOutcome, InsertMailboxParams, TeamMailboxRecord, TeamMemberRecord, TeamRecord,
@@ -123,7 +123,10 @@ impl WakeTransport for LiveWakeTransport {
 
 mod prompts;
 use prompts::{format_mailbox_batch, review_handoff};
-pub use prompts::{format_lead_kickoff_prompt, format_mailbox_wake_prompt, format_task_contract_prompt};
+pub use prompts::{
+    format_lead_kickoff_prompt, format_mailbox_wake_prompt, format_recovery_breakpoint_summary,
+    format_task_contract_prompt,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -641,6 +644,16 @@ pub(super) fn deliver_message(
     if message.delivery_state == DeliveryState::InboxOnly {
         return Ok(SendMessageResult { message, deliveries: Vec::new(), circuit_breaker_tripped: false });
     }
+    let team = store::get_team(db, &message.team_id)?;
+    let is_human_command = message.from_member_id.is_none()
+        && matches!(message.kind, MailboxKind::Direct | MailboxKind::Broadcast);
+    if !is_human_command && team.orchestration_mode() != OrchestrationMode::Auto {
+        return Ok(SendMessageResult {
+            message,
+            deliveries: Vec::new(),
+            circuit_breaker_tripped: false,
+        });
+    }
     let (limit, recipients) = store::delivery_targets(db, &message.team_id, message.to_member_id.as_deref())?;
     let mut deliveries = Vec::new();
     let mut circuit_breaker_tripped = false;
@@ -775,7 +788,7 @@ pub fn dispatch_ready_or_kickoff(
     transport: &dyn WakeTransport,
     team_id: &str,
 ) -> Result<DispatchCycleResult, String> {
-    dispatch_cycle(db, transport, team_id, true)
+    dispatch_cycle(db, transport, team_id, true, false, None)
 }
 
 pub fn try_auto_dispatch_ready_tasks(
@@ -783,7 +796,18 @@ pub fn try_auto_dispatch_ready_tasks(
     transport: &dyn WakeTransport,
     team_id: &str,
 ) -> Result<Vec<String>, String> {
-    Ok(dispatch_cycle(db, transport, team_id, false)?.dispatched_tasks)
+    Ok(dispatch_cycle(db, transport, team_id, false, false, None)?.dispatched_tasks)
+}
+
+/// Explicitly dispatch one or all `ready` tasks when requested by the user
+/// (e.g. confirming dispatch in `semi_auto` or manually dispatching in `manual`).
+pub fn dispatch_ready_explicit(
+    db: &Database,
+    transport: &dyn WakeTransport,
+    team_id: &str,
+    only_task_id: Option<&str>,
+) -> Result<Vec<String>, String> {
+    Ok(dispatch_cycle(db, transport, team_id, false, true, only_task_id)?.dispatched_tasks)
 }
 
 fn dispatch_cycle(
@@ -791,10 +815,15 @@ fn dispatch_cycle(
     transport: &dyn WakeTransport,
     team_id: &str,
     on_idle: bool,
+    explicit: bool,
+    only_task_id: Option<&str>,
 ) -> Result<DispatchCycleResult, String> {
     let mut cycle = DispatchCycleResult::default();
     let detail = store::dispatch_snapshot(db, team_id, on_idle)?;
     if detail.team.status != TeamStatus::Active {
+        return Ok(cycle);
+    }
+    if !explicit && detail.team.orchestration_mode() != OrchestrationMode::Auto {
         return Ok(cycle);
     }
     if let Some(reason) = detail.team.exhausted_budget() {
@@ -842,6 +871,9 @@ fn dispatch_cycle(
         let idle = members.iter().map(|member| member.id.as_str()).collect::<Vec<_>>();
         let mut page = store::dispatch_candidates(db, team_id, &idle, after.as_ref())?;
         'tasks: for task in &page {
+            if only_task_id.is_some_and(|wanted| wanted != task.id) {
+                continue;
+            }
             let paths = if leases.is_empty() || task.paths_json == "[]" {
                 Vec::new()
             } else {

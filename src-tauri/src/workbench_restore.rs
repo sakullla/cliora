@@ -108,6 +108,13 @@ pub struct SavedSession {
     /// re-resolved from `CredentialStore` at restore time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_group_ids: Vec<String>,
+    /// Team ownership metadata (R1). Regular workbench restore skips team
+    /// sessions so they never become orphaned standalone tabs after restart;
+    /// `team_recover` takes over recovery with fresh ephemeral IPC credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_member_id: Option<String>,
 }
 
 /// One MCP server as a restore record keeps it: the parts that are not secret.
@@ -176,6 +183,18 @@ fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.a
 pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
     if plan.terminal != TerminalId::Workbench || (plan.interaction != crate::launch::InteractionMode::Acp && crate::acp::remote_project(plan.project_id.as_deref())) { return None; }
     let additional_directories = plan.session_environment.additional_directories.clone();
+    let team_id = plan
+        .environment
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(crate::team::ENV_TEAM_ID))
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.trim().is_empty());
+    let team_member_id = plan
+        .environment
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(crate::team::ENV_TEAM_MEMBER_ID))
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.trim().is_empty());
     Some(SavedSession {
         id: String::new(), tool_id: plan.tool_id.clone(), project_id: plan.project_id.clone(),
         directory: plan.directory.display().to_string(), mode: plan.mode, interaction: plan.interaction,
@@ -195,7 +214,63 @@ pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
             .map(SavedMcpServer::from_spec)
             .collect(),
         env_group_ids: plan.env_group_ids.clone(),
+        team_id,
+        team_member_id,
     })
+}
+
+/// Read one saved workbench restore record by session ID, if present.
+pub fn get(db: &Database, id: &str) -> Result<Option<SavedSession>, String> {
+    use rusqlite::OptionalExtension;
+    let key = format!("{PREFIX}{id}");
+    db.with_read_connection(|conn| {
+        let text: Option<String> = conn
+            .query_row("SELECT value FROM app_settings WHERE key=?1", [&key], |row| row.get(0))
+            .optional()
+            .map_err(|error| error.to_string())?;
+        text.map(|raw| read_record(&raw).map(|(session, _)| session)).transpose()
+    })
+}
+
+/// List saved restore records belonging to ordinary (non-team) workbench tabs.
+/// Team-owned sessions are managed exclusively by `team_recover` so regular
+/// startup restore never surfaces orphaned standalone tabs.
+pub fn list_non_team(db: &Database) -> Result<Vec<SavedSession>, String> {
+    Ok(list(db)?
+        .into_iter()
+        .filter(|session| session.team_id.is_none())
+        .collect())
+}
+
+/// Migrate queued prompts, draft attachments, workspace context, and mobile uploads
+/// from a recovered team member's previous session record to its newly bound session,
+/// then forget the stale record.
+pub fn migrate_team_session_state(
+    db: &Database,
+    old_session_id: &str,
+    new_session_id: &str,
+    tool_id: &str,
+    native_id: Option<&str>,
+) -> Result<(), String> {
+    if old_session_id.trim().is_empty() || old_session_id == new_session_id {
+        return Ok(());
+    }
+    if let Some(queue) = load_queue(db, old_session_id)? {
+        if !queue.items.is_empty() {
+            crate::acp::restore_queue(new_session_id, queue.clone());
+            let _ = save_queue(db, new_session_id, &queue);
+        }
+    }
+    let _ = crate::workspaces::restore_session_context(db, old_session_id, new_session_id);
+    let _ = crate::acp::drafts::copy_if_absent(db, old_session_id, new_session_id);
+    let owner = crate::mobile_remote::attachments::Owner {
+        session_id: new_session_id.to_owned(),
+        tool_id: tool_id.to_owned(),
+        native_id: native_id.map(ToOwned::to_owned),
+    };
+    crate::mobile_remote::attachments::session_restored(old_session_id, &owner);
+    let _ = forget(db, old_session_id);
+    Ok(())
 }
 
 pub fn save(db: &Database, session: &SavedSession) -> Result<(), String> {
@@ -351,7 +426,9 @@ pub fn authenticate_conversation(db: &Database, id: &str, method_id: &str) -> Re
 /// Point an existing restore record at the native session the tab now holds.
 /// Only an existing record is updated: a tab closed meanwhile stays forgotten.
 pub fn record_native_id(db: &Database, id: &str, native: &str) -> Result<(), String> {
-    update_saved(db, id, |saved| saved.native_id = Some(native.to_owned()))
+    update_saved(db, id, |saved| saved.native_id = Some(native.to_owned()))?;
+    crate::team::on_session_native_id_ready_with_db(db, id, native, None, None, None);
+    Ok(())
 }
 
 /// Keep the auto-approval a conversation switched to while running (ADR-9),
@@ -362,13 +439,21 @@ pub fn record_mode(db: &Database, id: &str, mode: LaunchMode) -> Result<(), Stri
 
 pub(crate) fn record_program_resume(db: &Database, id: &str, hint: &crate::terminal_program_resume::Hint) -> Result<(), String> {
     use crate::terminal_program_resume::Hint;
+    let native_id = match hint {
+        Hint::Native(native) => Some(native.clone()),
+        Hint::Clear => None,
+    };
     update_saved(db, id, |saved| match hint {
         Hint::Native(id) => {
             saved.native_id = Some(id.clone());
             saved.program_resume_cleared = false;
         }
         Hint::Clear => saved.program_resume_cleared = true,
-    })
+    })?;
+    if let Some(native) = native_id {
+        crate::team::on_session_native_id_ready_with_db(db, id, &native, None, None, Some("terminal"));
+    }
+    Ok(())
 }
 
 fn update_saved(db: &Database, id: &str, update: impl FnOnce(&mut SavedSession)) -> Result<(), String> {
@@ -476,6 +561,7 @@ pub fn checkpoint(db: &Database) -> Result<(), String> {
             })?;
         }
     }
+    crate::team::checkpoint_live_members(db);
     Ok(())
 }
 
@@ -625,11 +711,16 @@ fn restore_inner(db: &Database, registry: &Registry, home: &Path, selection: Opt
     let _guard = RESTORING.lock().map_err(|_| "工作台恢复正在结束，请重试")?;
     let live: HashMap<_, _> = crate::session_host::list().into_iter().map(|session| (session.id.clone(), session)).collect();
     let all = list(db)?;
-    // Automatic startup restoration skips every existing tab. An explicit
-    // reconnect may replace an exited local tab, never a running transport.
-    let saved: Vec<_> = all.iter().filter(|session| !crate::acp::is_live(&session.id)).filter(|session| !live.contains_key(&session.id)
-        || (selection.is_some_and(|(id, _)| id == session.id)
-            && live.get(&session.id).is_some_and(|item| !item.running && !item.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")))))
+    // Automatic startup restoration skips every existing tab AND every team-owned
+    // session (which belongs to `team_recover` so it never becomes an orphaned tab).
+    // An explicit reconnect may replace an exited local tab, never a running transport.
+    let saved: Vec<_> = all
+        .iter()
+        .filter(|session| session.team_id.is_none())
+        .filter(|session| !crate::acp::is_live(&session.id))
+        .filter(|session| !live.contains_key(&session.id)
+            || (selection.is_some_and(|(id, _)| id == session.id)
+                && live.get(&session.id).is_some_and(|item| !item.running && !item.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")))))
         .cloned().collect();
     if selection.is_some_and(|(id, _)| !saved.iter().any(|session| session.id == id)) {
         return Err("恢复记录不存在或已处理".into());
@@ -1063,6 +1154,8 @@ mod tests {
         system_prompt: None,
         mcp_servers: Vec::new(),
         env_group_ids: Vec::new(),
+        team_id: None,
+        team_member_id: None,
     };
         save(&db, &session).unwrap();
         assert_eq!(list(&db).unwrap()[0].id, "tab");

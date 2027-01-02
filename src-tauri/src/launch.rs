@@ -339,6 +339,8 @@ struct WorktreePlan<'a> {
     terminal_policy: TerminalPolicy,
     launch: WorktreeLaunch,
     additional_directories: &'a [String],
+    model_override: Option<&'a str>,
+    has_acp_model_setting: bool,
     progress: &'a mut dyn FnMut(crate::git_worktree::WorktreeProgress),
 }
 
@@ -2627,7 +2629,7 @@ pub fn plan_with_stage(
 ) -> Result<LaunchPlan, LaunchPlanError> {
     plan_with_stage_for(db, registry, home, request, WorktreePlan {
         launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference,
-        additional_directories: &[], progress: &mut |_| {},
+        additional_directories: &[], model_override: None, has_acp_model_setting: false, progress: &mut |_| {},
     })
 }
 
@@ -2694,14 +2696,56 @@ pub fn plan_envelope_with_progress(
     terminal_policy: TerminalPolicy,
     progress: &mut dyn FnMut(crate::git_worktree::WorktreeProgress),
 ) -> Result<LaunchPlan, LaunchPlanError> {
+    plan_envelope_with_progress_and_model(
+        db,
+        registry,
+        home,
+        envelope,
+        terminal_policy,
+        None,
+        None,
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_envelope_with_progress_and_model(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    envelope: LaunchEnvelope,
+    terminal_policy: TerminalPolicy,
+    model_override: Option<&str>,
+    resume_context: Option<Option<(String, crate::accounts::NativeContext)>>,
+    progress: &mut dyn FnMut(crate::git_worktree::WorktreeProgress),
+) -> Result<LaunchPlan, LaunchPlanError> {
     let mut envelope = envelope;
+    let model_override = model_override.map(str::trim).filter(|m| !m.is_empty());
     // This launch's ACP session options are read before the request is moved:
     // the plan keeps them for the host and for the restore record.
     let requested_protocol = envelope.protocol;
     let initial_attachments = std::mem::take(&mut envelope.initial_attachments);
-    let initial_settings = crate::acp::sanitize_initial_settings(&envelope.acp_initial_settings)
+    let mut initial_settings = crate::acp::sanitize_initial_settings(&envelope.acp_initial_settings)
         .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?;
-    let session_environment = crate::acp::SessionEnvironment {
+    if let Some(model) = model_override {
+        if envelope.request.interaction == Some(InteractionMode::Acp)
+            && !initial_settings
+                .iter()
+                .any(|item| item.selector == crate::acp::InitialSettingSelector::Model)
+        {
+            initial_settings.push(crate::acp::AcpInitialSetting {
+                selector: crate::acp::InitialSettingSelector::Model,
+                config_id: None,
+                value: model.to_owned(),
+            });
+            initial_settings = crate::acp::sanitize_initial_settings(&initial_settings)
+                .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?;
+        }
+    }
+    let has_acp_model_setting = initial_settings
+        .iter()
+        .any(|item| item.selector == crate::acp::InitialSettingSelector::Model);
+    let mut session_environment = crate::acp::SessionEnvironment {
         additional_directories: envelope.additional_directories.clone(),
         system_prompt: envelope.system_prompt.clone(),
         mcp_servers: envelope.mcp_servers.clone(),
@@ -2763,18 +2807,66 @@ pub fn plan_envelope_with_progress(
         task_text: envelope.task_text,
         options: envelope.worktree,
     };
-    let mut plan = plan_with_stage_for(
-        db,
-        registry,
-        home,
-        envelope.request,
-        WorktreePlan {
-            launch: worktree,
-            terminal_policy,
-            additional_directories: &session_environment.additional_directories,
-            progress,
-        },
-    )?;
+    let mut plan = if let Some(context) = resume_context {
+        let dir_override = envelope
+            .request
+            .directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        plan_with_stage_at(
+            db,
+            registry,
+            home,
+            envelope.request,
+            dir_override.as_deref(),
+            Some(context),
+            WorktreePlan {
+                launch: worktree,
+                terminal_policy,
+                additional_directories: &session_environment.additional_directories,
+                model_override,
+                has_acp_model_setting,
+                progress,
+            },
+        )?
+    } else {
+        plan_with_stage_for(
+            db,
+            registry,
+            home,
+            envelope.request,
+            WorktreePlan {
+                launch: worktree,
+                terminal_policy,
+                additional_directories: &session_environment.additional_directories,
+                model_override,
+                has_acp_model_setting,
+                progress,
+            },
+        )?
+    };
+    if plan.interaction == InteractionMode::Acp {
+        if let Some(model) = model_override {
+            if !session_environment
+                .initial_settings
+                .iter()
+                .any(|item| item.selector == crate::acp::InitialSettingSelector::Model)
+            {
+                session_environment
+                    .initial_settings
+                    .push(crate::acp::AcpInitialSetting {
+                        selector: crate::acp::InitialSettingSelector::Model,
+                        config_id: None,
+                        value: model.to_owned(),
+                    });
+                session_environment.initial_settings =
+                    crate::acp::sanitize_initial_settings(&session_environment.initial_settings)
+                        .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?;
+            }
+        }
+    }
     if envelope.acp_terminal_login {
         plan.terminal = TerminalId::Workbench;
         if let Some(args) = login {
@@ -2927,7 +3019,7 @@ pub fn plan_history(
         request,
         Some(cwd),
         None,
-        WorktreePlan { launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference, additional_directories: &[], progress: &mut |_| {} },
+        WorktreePlan { launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference, additional_directories: &[], model_override: None, has_acp_model_setting: false, progress: &mut |_| {} },
     )
 }
 
@@ -2939,7 +3031,7 @@ pub fn plan_history_context(db: &Database, registry: &Registry, home: &Path, req
         request,
         Some(cwd),
         Some(context),
-        WorktreePlan { launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference, additional_directories: &[], progress: &mut |_| {} },
+        WorktreePlan { launch: WorktreeLaunch::given(), terminal_policy: TerminalPolicy::Preference, additional_directories: &[], model_override: None, has_acp_model_setting: false, progress: &mut |_| {} },
     )
 }
 
@@ -3096,7 +3188,7 @@ fn plan_with_stage_at(
     resume_context: Option<Option<(String, crate::accounts::NativeContext)>>,
     worktree: WorktreePlan<'_>,
 ) -> Result<LaunchPlan, LaunchPlanError> {
-    let WorktreePlan { launch: worktree, additional_directories, progress, terminal_policy } = worktree;
+    let WorktreePlan { launch: worktree, additional_directories, model_override, has_acp_model_setting, progress, terminal_policy } = worktree;
     if let Some(plan) = remote_launch_plan(db, registry, &request, None, additional_directories, terminal_policy)? {
         return Ok(plan);
     }
@@ -3239,8 +3331,12 @@ fn plan_with_stage_at(
     )?;
     if let (InteractionMode::Acp, Some(project)) = (interaction, project.as_ref()) {
         // A project model override travels as a CLI argument; the ACP entry has
-        // no such channel, so the launch would silently ignore it.
-        if project.model_overrides.contains_key(&request.tool_id) {
+        // no such channel, so the launch would silently ignore it unless an
+        // explicit ACP initial model setting (e.g. Agent Team member.model) supersedes it.
+        if !has_acp_model_setting
+            && model_override.is_none()
+            && project.model_overrides.contains_key(&request.tool_id)
+        {
             return Err(LaunchPlanError::new(
                 LaunchStage::Tool,
                 "项目为此 CLI 设定了模型覆盖，ACP 对话尚不能应用该覆盖；请在设置中改用终端启动".into(),
@@ -3469,16 +3565,19 @@ fn plan_with_stage_at(
     if interaction == InteractionMode::Terminal {
         if let Some((_, context)) = &account_context { cli_args.splice(0..0, context.cli_args.clone()); }
     }
-    if let Some(project) = &project {
-        let model = project
-            .model_overrides
-            .get(&request.tool_id)
-            .map(String::as_str);
-        cli_args.extend(
-            adapter
-                .project_model_args_for_version(Some(version), model)
-                .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?,
-        );
+    if interaction == InteractionMode::Terminal {
+        let model = model_override.or_else(|| {
+            project
+                .as_ref()
+                .and_then(|p| p.model_overrides.get(&request.tool_id).map(String::as_str))
+        });
+        if model.is_some() {
+            cli_args.extend(
+                adapter
+                    .project_model_args_for_version(Some(version), model)
+                    .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?,
+            );
+        }
     }
     if interaction == InteractionMode::Terminal {
         if let Some(options) = session_options {
@@ -4255,6 +4354,16 @@ pub(crate) fn spawn_with_baseline_and_fork(
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
     fork_source: Option<crate::acp::AcpForkSource>,
 ) -> Result<LaunchResult, String> {
+    spawn_with_baseline_fork_and_watermark(db, plan, restored, fork_source, 0.0)
+}
+
+pub(crate) fn spawn_with_baseline_fork_and_watermark(
+    db: &Database,
+    plan: LaunchPlan,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+    fork_source: Option<crate::acp::AcpForkSource>,
+    initial_team_cost_watermark_usd: f64,
+) -> Result<LaunchResult, String> {
     if let Some((id,context))=&plan.account_context { if Some(crate::accounts::get(db,id)?.version)!=plan.account_version {return Err("账号在计划后发生变化，请重新启动".into());} crate::accounts::validate_selected_context(db,id,&context.id)?; crate::accounts::context::check_path(&context.root)?; }
     // The stored connection key is read here, at injection time, and only
     // travels into the child process environment.
@@ -4285,10 +4394,20 @@ pub(crate) fn spawn_with_baseline_and_fork(
             spec.ssh_owner = Some((uuid::Uuid::parse_str(key).map_err(|_| "远端进程编号无效")?, restored.is_some()));
         }
         let reattaching = spec.ssh_owner.is_some_and(|(_, attaching)| attaching);
-        let snapshot = if plan.initial_attachments.is_empty() && fork_source.is_none() {
+        let snapshot = if plan.initial_attachments.is_empty()
+            && fork_source.is_none()
+            && initial_team_cost_watermark_usd <= 0.0
+        {
             crate::acp::start(spec, credential, restored)?
         } else {
-            crate::acp::start_with_options(spec, plan.initial_attachments.clone(), fork_source, credential, restored)?
+            crate::acp::start_with_options_and_watermark(
+                spec,
+                plan.initial_attachments.clone(),
+                fork_source,
+                credential,
+                restored,
+                initial_team_cost_watermark_usd,
+            )?
         };
         if let Some(mut saved) = saved {
             saved.id = snapshot.id.clone();
@@ -5451,6 +5570,138 @@ mod conversation_resume_tests {
             let decoded = String::from_utf8(decoded_bytes).expect("valid utf-8 env value");
             assert_eq!(decoded, hostile);
         }
+    }
+
+    #[test]
+    fn team_member_model_override_injects_terminal_args_and_acp_initial_setting() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("model-override.db")).unwrap();
+        let workspace = temp.path().join("repo");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        // 1. Terminal member with explicit model injects adapter-verified CLI args even without project.
+        let grok_bin = temp.path().join("grok");
+        let copilot_bin = temp.path().join("copilot");
+        std::fs::write(&grok_bin, "#!/bin/sh\necho 1.0.0\n").unwrap();
+        std::fs::write(&copilot_bin, "#!/bin/sh\necho 1.0.0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&grok_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&copilot_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let registry = Registry::builtins()
+            .with_fixture_installation_at("grok", "1.0.0", grok_bin.to_string_lossy().into_owned())
+            .with_fixture_installation_at("copilot", "1.0.0", copilot_bin.to_string_lossy().into_owned());
+
+        let term_env = LaunchEnvelope::from(LaunchRequest {
+            tool_id: "grok".into(),
+            project_id: None,
+            session_id: None,
+            directory: Some(workspace.to_string_lossy().into_owned()),
+            initial_prompt: None,
+            mode: LaunchMode::Normal,
+            resume_latest: false,
+            agent: None,
+            session_options: None,
+            remote_intent: None,
+            interaction: Some(InteractionMode::Terminal),
+            environment: None,
+        });
+        let term_plan = plan_envelope_with_progress_and_model(
+            &db,
+            &registry,
+            temp.path(),
+            term_env,
+            TerminalPolicy::Workbench,
+            Some("grok-code-fast"),
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(
+            term_plan.cli_args.windows(2).any(|w| w == ["-m", "grok-code-fast"]),
+            "terminal member.model must inject adapter model args: {:?}",
+            term_plan.cli_args
+        );
+
+        // 2. ACP member with explicit model bypasses project.model_overrides conflict and sets AcpInitialSetting::Model.
+        let project = projects::add(
+            &db,
+            &registry,
+            &workspace.to_string_lossy(),
+            Some("Team Model Repo"),
+            None,
+        )
+        .unwrap();
+        let project = projects::set_model_override(
+            &db,
+            &registry,
+            &project.id,
+            "copilot",
+            Some("project-default-model"),
+        )
+        .unwrap();
+
+        // Without explicit model override, ACP launch with project.model_overrides still fails.
+        let acp_without = LaunchEnvelope::from(LaunchRequest {
+            tool_id: "copilot".into(),
+            project_id: Some(project.id.clone()),
+            session_id: None,
+            directory: Some(workspace.to_string_lossy().into_owned()),
+            initial_prompt: None,
+            mode: LaunchMode::Normal,
+            resume_latest: false,
+            agent: None,
+            session_options: None,
+            remote_intent: None,
+            interaction: Some(InteractionMode::Acp),
+            environment: None,
+        });
+        let without_err = plan_envelope_with_progress_and_model(
+            &db,
+            &registry,
+            temp.path(),
+            acp_without,
+            TerminalPolicy::Workbench,
+            None,
+            None,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(without_err.message.contains("模型覆盖"));
+
+        // With explicit member.model override, ACP launch succeeds and carries InitialSettingSelector::Model!
+        let acp_with = LaunchEnvelope::from(LaunchRequest {
+            tool_id: "copilot".into(),
+            project_id: Some(project.id.clone()),
+            session_id: None,
+            directory: Some(workspace.to_string_lossy().into_owned()),
+            initial_prompt: None,
+            mode: LaunchMode::Normal,
+            resume_latest: false,
+            agent: None,
+            session_options: None,
+            remote_intent: None,
+            interaction: Some(InteractionMode::Acp),
+            environment: None,
+        });
+        let acp_plan = plan_envelope_with_progress_and_model(
+            &db,
+            &registry,
+            temp.path(),
+            acp_with,
+            TerminalPolicy::Workbench,
+            Some("claude-sonnet-4.5"),
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(acp_plan.interaction, InteractionMode::Acp);
+        assert!(acp_plan.session_environment.initial_settings.iter().any(|s| {
+            s.selector == crate::acp::InitialSettingSelector::Model
+                && s.value == "claude-sonnet-4.5"
+        }));
     }
 
 }

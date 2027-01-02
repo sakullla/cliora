@@ -458,6 +458,8 @@ struct RegistryData {
     entries: HashMap<String, ReviewState>,
     latest: HashMap<String, String>,
     open_parents: HashMap<String, Option<String>>,
+    /// Stable valid UUID v4 per canonical worktree path for offline directory reviews (R4).
+    directory_sessions: HashMap<String, String>,
 }
 
 /// 内存态审查关联：每个 session 只认最新 reviewId，重启后自然清空。
@@ -544,6 +546,19 @@ impl ReviewRegistry {
         let data = self.lock();
         let review_id = data.latest.get(session_id)?;
         data.entries.get(review_id).cloned()
+    }
+
+    /// Allocate or reuse a valid UUID v4 session identifier for an offline
+    /// worktree directory review so Twiglane v3 URL validation (`is_uuid`) always passes.
+    pub(crate) fn session_id_for_directory(&self, canonical_path: &str) -> String {
+        let mut data = self.lock();
+        if let Some(existing) = data.directory_sessions.get(canonical_path) {
+            return existing.clone();
+        }
+        let id = uuid::Uuid::new_v4().hyphenated().to_string();
+        data.directory_sessions
+            .insert(canonical_path.to_owned(), id.clone());
+        id
     }
 
     /// Record only the result that requested this remote read. A newer return can finish first.

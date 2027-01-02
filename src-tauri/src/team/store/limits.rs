@@ -3,9 +3,14 @@
 //! ACP calls always run outside the writer lock.
 
 use super::*;
+use crate::team::dag::OrchestrationMode;
 
 const TOTAL_WAKES: &str = "maxTotalWakes";
 const LEAD_ONLY_PLANNING: &str = "leadOnlyPlanning";
+pub(crate) const CONFIG_ORCHESTRATION_MODE: &str = "orchestrationMode";
+pub(crate) const CONFIG_BASE_REF: &str = "baseRef";
+pub(crate) const CONFIG_PRE_RESTART_ACTIVE: &str = "preRestartActive";
+pub(crate) const CONFIG_STALLED_TASK_MINUTES: &str = "stalledTaskMinutes";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -14,6 +19,10 @@ pub struct TeamLimits {
     pub max_auto_rounds: u32,
     pub cost_budget_usd: Option<f64>,
     pub max_total_wakes: Option<u32>,
+    #[serde(default)]
+    pub orchestration_mode: Option<OrchestrationMode>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub stalled_task_minutes: Option<Option<u32>>,
 }
 
 impl TeamRecord {
@@ -28,6 +37,37 @@ impl TeamRecord {
         self.config
             .get(TOTAL_WAKES)
             .and_then(serde_json::Value::as_u64)
+    }
+
+    pub fn orchestration_mode(&self) -> OrchestrationMode {
+        self.config
+            .get(CONFIG_ORCHESTRATION_MODE)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| OrchestrationMode::parse(raw).ok())
+            .unwrap_or(OrchestrationMode::Auto)
+    }
+
+    pub fn pre_restart_active(&self) -> bool {
+        self.config
+            .get(CONFIG_PRE_RESTART_ACTIVE)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn base_ref(&self) -> Option<&str> {
+        self.config
+            .get(CONFIG_BASE_REF)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn stalled_task_minutes(&self) -> Option<u32> {
+        self.config
+            .get(CONFIG_STALLED_TASK_MINUTES)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
     }
 
     pub(in crate::team) fn exhausted_budget(&self) -> Option<String> {
@@ -65,6 +105,30 @@ pub(super) fn validate_config(config: &serde_json::Value) -> Result<(), String> 
             return Err("团队累计自动唤醒上限必须为正整数".into());
         }
     }
+    if let Some(value) = config.get(CONFIG_ORCHESTRATION_MODE).filter(|v| !v.is_null()) {
+        let Some(raw) = value.as_str() else {
+            return Err("编排模式设置格式无效".into());
+        };
+        OrchestrationMode::parse(raw)?;
+    }
+    if let Some(value) = config.get(CONFIG_BASE_REF).filter(|v| !v.is_null()) {
+        let Some(raw) = value.as_str() else {
+            return Err("工作树基点设置格式无效".into());
+        };
+        if raw.len() > 256 || raw.chars().any(char::is_control) {
+            return Err("工作树基点引用无效".into());
+        }
+    }
+    if let Some(value) = config.get(CONFIG_PRE_RESTART_ACTIVE).filter(|v| !v.is_null()) {
+        if !value.is_boolean() {
+            return Err("重启前活跃标记格式无效".into());
+        }
+    }
+    if let Some(value) = config.get(CONFIG_STALLED_TASK_MINUTES).filter(|v| !v.is_null()) {
+        if !matches!(value.as_u64(), Some(n) if (1..=1440).contains(&n)) {
+            return Err("任务卡滞提醒阈值必须在 1 至 1440 分钟之间".into());
+        }
+    }
     Ok(())
 }
 
@@ -90,6 +154,16 @@ pub fn update_limits(
             team.config = serde_json::json!({});
         }
         team.config[TOTAL_WAKES] = serde_json::json!(limits.max_total_wakes);
+        if let Some(mode) = limits.orchestration_mode {
+            team.config[CONFIG_ORCHESTRATION_MODE] = serde_json::json!(mode.as_str());
+        }
+        if let Some(stalled) = limits.stalled_task_minutes {
+            if let Some(minutes) = stalled {
+                team.config[CONFIG_STALLED_TASK_MINUTES] = serde_json::json!(minutes);
+            } else if let Some(obj) = team.config.as_object_mut() {
+                obj.remove(CONFIG_STALLED_TASK_MINUTES);
+            }
+        }
         validate_config(&team.config)?;
         team.max_concurrency = limits.max_concurrency;
         team.max_auto_rounds = limits.max_auto_rounds;
@@ -113,6 +187,34 @@ pub fn update_limits(
                 pause_tx(&tx, team_id, &reason, now)?;
             }
         }
+        let updated = load_team_conn(&tx, team_id)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    })
+}
+
+pub fn set_orchestration_mode(
+    db: &Database,
+    team_id: &str,
+    mode: OrchestrationMode,
+) -> Result<TeamRecord, String> {
+    db.with_connection(|conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        crate::team::feature::require_conn(&tx)?;
+        let mut team = load_live_team_conn(&tx, team_id)?;
+        if !team.config.is_object() {
+            team.config = serde_json::json!({});
+        }
+        team.config[CONFIG_ORCHESTRATION_MODE] = serde_json::json!(mode.as_str());
+        validate_config(&team.config)?;
+        let now = now_ms();
+        tx.execute(
+            "UPDATE agent_teams SET config_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![team.config.to_string(), now, team_id],
+        )
+        .map_err(|e| e.to_string())?;
         let updated = load_team_conn(&tx, team_id)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(updated)

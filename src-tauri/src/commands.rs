@@ -5216,7 +5216,7 @@ pub async fn list_workbench_restore_sessions(
 ) -> Result<Vec<crate::workbench_restore::SavedSession>, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
-        crate::workbench_restore::list(&db).map_err(native_error)
+        crate::workbench_restore::list_non_team(&db).map_err(native_error)
     })
     .await
 }
@@ -5882,6 +5882,39 @@ pub async fn twiglane_start_review(
         app.state::<AppState>().reviews.publish(state, || {
             tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|_| ())
         }).map_err(crate::twiglane::api_error)
+    })
+    .await
+}
+
+/// Start an offline Twiglane review directly from a local Git worktree directory
+/// without requiring a live session ID (R4). Allocates/reuses a valid UUID v4
+/// session identifier mapped to the canonical worktree root.
+#[tauri::command]
+pub async fn twiglane_start_directory_review(
+    app: AppHandle,
+    directory: String,
+    title: Option<String>,
+) -> Result<crate::twiglane::ReviewState, ApiError> {
+    let _ = title;
+    blocking(move || {
+        let trimmed = directory.trim();
+        if trimmed.is_empty() {
+            return Err(crate::twiglane::api_error("invalid_path"));
+        }
+        let root = crate::twiglane::checked_worktree(Path::new(trimmed))
+            .map_err(crate::twiglane::api_error)?;
+        let path = crate::twiglane::url_path(&root).map_err(crate::twiglane::api_error)?;
+        let reviews = &app.state::<AppState>().reviews;
+        let session_id = reviews.session_id_for_directory(&path);
+        let previous = reviews.latest_for_session(&session_id);
+        let baseline = crate::twiglane::baseline(&session_id, &root, previous.as_ref());
+        let state = crate::twiglane::new_review(&session_id, &path, baseline);
+        let url = crate::twiglane::source_review_url(&state).map_err(crate::twiglane::api_error)?;
+        reviews
+            .publish(state, || {
+                tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|_| ())
+            })
+            .map_err(crate::twiglane::api_error)
     })
     .await
 }
@@ -6929,9 +6962,19 @@ fn launch_with_stage_and_policy_and_team(
     policy: launch::TerminalPolicy,
     team_context: Option<&crate::team::MemberLaunchContext>,
 ) -> Result<(launch::LaunchResult, String), Box<LaunchFailure>> {
+    launch_with_stage_and_policy_and_team_and_context(app, envelope, policy, team_context, None)
+}
+
+fn launch_with_stage_and_policy_and_team_and_context(
+    app: &AppHandle,
+    envelope: launch::LaunchEnvelope,
+    policy: launch::TerminalPolicy,
+    team_context: Option<&crate::team::MemberLaunchContext>,
+    resume_context: Option<Option<(String, crate::accounts::NativeContext)>>,
+) -> Result<(launch::LaunchResult, String), Box<LaunchFailure>> {
     let reporter = WorktreeLaunchReporter::new(app, &envelope);
     reporter.stage(crate::git_worktree::STAGE_CREATING, None, None, None, None);
-    match launch_now_reported(app, envelope, &reporter, policy, team_context) {
+    match launch_now_reported(app, envelope, &reporter, policy, team_context, resume_context) {
         Ok((result, directory)) => {
             reporter.stage(
                 crate::git_worktree::STAGE_SUCCEEDED,
@@ -6959,6 +7002,7 @@ fn launch_now_reported(
     reporter: &WorktreeLaunchReporter,
     policy: launch::TerminalPolicy,
     team_context: Option<&crate::team::MemberLaunchContext>,
+    resume_context: Option<Option<(String, crate::accounts::NativeContext)>>,
 ) -> Result<(launch::LaunchResult, String), Box<LaunchFailure>> {
     use launch::LaunchStage;
     let home = home().map_err(|error| LaunchFailure::new(LaunchStage::ProjectDirectory, error))?;
@@ -7031,10 +7075,11 @@ fn launch_now_reported(
     }
     let project_path = project.as_ref().and_then(|item| item.path.clone());
     let mut progress = |update: crate::git_worktree::WorktreeProgress| reporter.progress(update);
+    let model_override = team_context.and_then(|ctx| ctx.model.as_deref());
     let mut plan = app
         .state::<AppState>()
         .with_database(app, |db| {
-            Ok(launch::plan_envelope_with_progress(
+            Ok(launch::plan_envelope_with_progress_and_model(
                 db,
                 &adapters::Registry::builtins(),
                 &home,
@@ -7054,6 +7099,8 @@ fn launch_now_reported(
                     initial_attachments: envelope.initial_attachments,
                 },
                 policy,
+                model_override,
+                resume_context,
                 &mut progress,
             ))
         })
@@ -7089,7 +7136,16 @@ fn launch_now_reported(
     }
     let planned_directory = plan.directory.display().to_string();
     reporter.stage(crate::git_worktree::STAGE_STARTING, Some(planned_directory.clone()), None, None, None);
-    let mut result = launch::spawn_with_baseline_and_fork(&db, plan, attach_acp.then_some(None), fork_source)
+    let initial_watermark = team_context
+        .map(|ctx| ctx.initial_cost_watermark_usd)
+        .unwrap_or(0.0);
+    let mut result = launch::spawn_with_baseline_fork_and_watermark(
+        &db,
+        plan,
+        attach_acp.then_some(None),
+        fork_source,
+        initial_watermark,
+    )
         .map_err(|message| LaunchFailure::new(LaunchStage::Terminal, native_error(message)))?;
     if let (Some(project_id), Some(remote_session_id)) =
         (project_id.as_deref(), result.remote_session_id.as_deref().filter(|_| result.interaction == launch::InteractionMode::Terminal))
@@ -7920,6 +7976,23 @@ pub async fn set_agent_teams_enabled(
     })
     .await?;
     let _ = app.emit("cliora:agent-teams-changed", enabled);
+    Ok(bootstrap)
+}
+
+#[tauri::command]
+pub async fn set_agent_teams_auto_resume(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<Bootstrap, ApiError> {
+    let handle = app.clone();
+    let bootstrap = blocking(move || {
+        let db = handle.state::<AppState>().database(&handle)?;
+        db.update_preferences(|prefs| prefs.agent_teams_auto_resume = enabled)
+            .map(Bootstrap::new)
+            .map_err(storage_error)
+    })
+    .await?;
+    let _ = app.emit("cliora:agent-teams-auto-resume-changed", enabled);
     Ok(bootstrap)
 }
 
@@ -10817,6 +10890,332 @@ pub async fn team_add_member(
 }
 
 #[tauri::command]
+pub async fn team_update_member(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+    patch: crate::team::store::UpdateTeamMemberInput,
+) -> Result<crate::team::store::TeamMemberRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::update_member(&db, &team_id, &member_id, patch).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_remove_member(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::remove_member(&db, &team_id, &member_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_delete(
+    app: AppHandle,
+    team_id: String,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::delete_team(&db, &team_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_set_orchestration_mode(
+    app: AppHandle,
+    team_id: String,
+    mode: crate::team::dag::OrchestrationMode,
+) -> Result<crate::team::store::TeamRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::set_orchestration_mode(&db, &team_id, mode).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_dispatch_ready(
+    app: AppHandle,
+    team_id: String,
+    task_id: Option<String>,
+) -> Result<Vec<String>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::dispatch_ready(&db, &team_id, task_id.as_deref()).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_nudge_terminal_member(
+    app: AppHandle,
+    team_id: String,
+    member_id: String,
+    task_id: Option<String>,
+) -> Result<String, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::team::nudge_terminal_member(&db, &team_id, &member_id, task_id.as_deref())
+            .map_err(native_error)
+    })
+    .await
+}
+
+struct LiveMemberRecoveryLauncher<'a> {
+    app: &'a AppHandle,
+    db: &'a Arc<Database>,
+    home: PathBuf,
+}
+
+impl<'a> crate::team::launching::MemberRecoveryLauncher for LiveMemberRecoveryLauncher<'a> {
+    fn launch_member(
+        &self,
+        spec: &crate::team::launching::RecoveryLaunchSpec,
+        attempt_native_resume: bool,
+    ) -> Result<crate::team::launching::RecoveryLaunchOutcome, String> {
+        let interaction = match spec.member.launch_mode {
+            crate::team::dag::MemberLaunchMode::Acp => launch::InteractionMode::Acp,
+            crate::team::dag::MemberLaunchMode::Terminal => launch::InteractionMode::Terminal,
+        };
+        let mode = if spec.profile == crate::acp::AcpPermissionProfile::AutoYolo {
+            adapters::LaunchMode::Yolo
+        } else {
+            adapters::LaunchMode::Normal
+        };
+        let resume_account_context = match (&spec.account_id, &spec.context_id) {
+            (Some(account_id), Some(context_id)) => {
+                let context = crate::accounts::resolve_retained(
+                    self.db,
+                    &self.home,
+                    account_id,
+                    &spec.member.tool_id,
+                    context_id,
+                )?;
+                Some(Some((account_id.clone(), context)))
+            }
+            _ => None,
+        };
+
+        let env_selection = spec
+            .saved_session
+            .as_ref()
+            .filter(|saved| !saved.env_group_ids.is_empty())
+            .map(|saved| launch::LaunchEnvironmentSelection {
+                group_ids: saved.env_group_ids.clone(),
+                inline_overrides: Vec::new(),
+            });
+
+        let (resume_native_id, terminal_session_id) = if attempt_native_resume {
+            let native = spec
+                .native_session_id
+                .clone()
+                .ok_or_else(|| "原成员缺少原生会话标识".to_owned())?;
+            match interaction {
+                launch::InteractionMode::Acp => (Some(native), None),
+                launch::InteractionMode::Terminal => {
+                    let adapter = adapters::Registry::builtins()
+                        .get(&spec.member.tool_id)
+                        .ok_or_else(|| "此 CLI 已不可用".to_owned())?;
+                    if !adapter.history_supported() {
+                        return Err("此 CLI 终端模式不支持按会话 ID 原生续接".into());
+                    }
+                    (None, Some(native))
+                }
+            }
+        } else {
+            (None, None)
+        };
+
+        let (additional_directories, system_prompt, mcp_servers) =
+            if interaction == launch::InteractionMode::Acp {
+                if let Some(saved) = spec.saved_session.as_ref() {
+                    (
+                        saved.additional_directories.clone(),
+                        saved.system_prompt.clone(),
+                        saved
+                            .mcp_servers
+                            .iter()
+                            .map(crate::workbench_restore::SavedMcpServer::to_spec)
+                            .collect(),
+                    )
+                } else {
+                    (Vec::new(), None, Vec::new())
+                }
+            } else {
+                (Vec::new(), None, Vec::new())
+            };
+
+        let acp_initial_settings = if interaction == launch::InteractionMode::Acp {
+            spec.member
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(|m| {
+                    vec![crate::acp::AcpInitialSetting {
+                        selector: crate::acp::InitialSettingSelector::Model,
+                        config_id: None,
+                        value: m.to_owned(),
+                    }]
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let envelope = launch::LaunchEnvelope {
+            request: launch::LaunchRequest {
+                tool_id: spec.member.tool_id.clone(),
+                project_id: spec.team.project_id.clone(),
+                session_id: terminal_session_id,
+                directory: Some(spec.directory.clone()),
+                initial_prompt: None,
+                mode,
+                resume_latest: false,
+                agent: None,
+                session_options: None,
+                remote_intent: None,
+                interaction: Some(interaction),
+                environment: env_selection,
+            },
+            worktree_intent: launch::WorktreeIntent::Given,
+            task_text: None,
+            worktree: launch::WorktreeLaunchOptions::default(),
+            resume_native_id,
+            fork_source: None,
+            acp_terminal_login: false,
+            protocol: (interaction == launch::InteractionMode::Acp).then_some(spec.protocol),
+            additional_directories,
+            system_prompt,
+            mcp_servers,
+            acp_initial_settings,
+            initial_attachments: Vec::new(),
+        };
+
+        let (launched, directory) = launch_with_stage_and_policy_and_team_and_context(
+            self.app,
+            envelope,
+            launch::TerminalPolicy::Workbench,
+            Some(&spec.context),
+            resume_account_context,
+        )
+        .map_err(|failure| failure.error.message)?;
+
+        let session_id = launched
+            .session_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "团队成员会话已启动但未返回会话编号".to_owned())?;
+
+        if interaction == launch::InteractionMode::Acp && attempt_native_resume {
+            let snap = match crate::acp::snapshot(&session_id) {
+                Ok(snap) => snap,
+                Err(error) => {
+                    let _ = crate::acp::close(&session_id);
+                    let _ = crate::workbench_restore::forget(self.db, &session_id);
+                    return Err(format!("无法读取恢复会话状态：{error}"));
+                }
+            };
+            if snap.state == "auth_required" || !matches!(snap.resume, "loaded" | "resumed") {
+                let _ = crate::acp::close(&session_id);
+                let _ = crate::workbench_restore::forget(self.db, &session_id);
+                return Err(format!(
+                    "原 ACP 会话未能续接（{}），将降级为同工作树新会话",
+                    snap.resume
+                ));
+            }
+            return Ok(crate::team::launching::RecoveryLaunchOutcome {
+                session_id,
+                native_session_id: snap.native_session_id.or_else(|| spec.native_session_id.clone()),
+                directory,
+                interaction,
+                resumed_native: true,
+                detail: None,
+            });
+        }
+
+        let native_session_id = if interaction == launch::InteractionMode::Acp {
+            crate::acp::native_session_id(&session_id)
+        } else {
+            spec.native_session_id
+                .clone()
+                .filter(|_| attempt_native_resume)
+                .or_else(|| {
+                    crate::workbench_restore::get(self.db, &session_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.native_id)
+                })
+        };
+
+        Ok(crate::team::launching::RecoveryLaunchOutcome {
+            session_id,
+            native_session_id,
+            directory,
+            interaction,
+            resumed_native: attempt_native_resume,
+            detail: None,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn team_recover(
+    app: AppHandle,
+    team_id: String,
+    member_ids: Option<Vec<String>>,
+) -> Result<crate::team::TeamRecoveryReport, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let home_dir = home()?;
+        let launcher = LiveMemberRecoveryLauncher {
+            app: &app,
+            db: &db,
+            home: home_dir,
+        };
+        crate::team::recover_team_with_launcher(
+            &db,
+            &team_id,
+            member_ids.as_deref(),
+            &launcher,
+            &crate::team::scheduler::LiveWakeTransport,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn team_auto_resume_pending(
+    app: AppHandle,
+) -> Result<Vec<crate::team::TeamRecoveryReport>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let home_dir = home()?;
+        let launcher = LiveMemberRecoveryLauncher {
+            app: &app,
+            db: &db,
+            home: home_dir,
+        };
+        crate::team::auto_resume_pending_with_launcher(
+            &db,
+            &launcher,
+            &crate::team::scheduler::LiveWakeTransport,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn team_launch_member(
     app: AppHandle,
     team_id: String,
@@ -11113,10 +11512,18 @@ pub async fn team_skip_task(
     team_id: String,
     task_id: String,
     reason: Option<String>,
+    mode: Option<crate::team::dag::SkipTaskMode>,
 ) -> Result<crate::team::store::TeamTaskRecord, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
-        crate::team::skip_task(&db, &team_id, &task_id, reason.as_deref()).map_err(native_error)
+        crate::team::skip_task(
+            &db,
+            &team_id,
+            &task_id,
+            reason.as_deref(),
+            mode.unwrap_or_default(),
+        )
+        .map_err(native_error)
     })
     .await
 }

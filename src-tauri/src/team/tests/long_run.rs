@@ -37,6 +37,7 @@ fn run_cycles(count: u64) {
             db = Arc::new(Database::open(&dir.path().join("team-test.db")).unwrap());
             let recovery = store::recover_on_startup(&db).unwrap();
             assert_eq!((recovery.paused_tasks, recovery.released_leases), (0, 0));
+            store::update_team_status(&db, &team, TeamStatus::Active, None).unwrap();
             assert_eq!(
                 store::get_team(&db, &team).unwrap().auto_wake_count,
                 iteration * 2

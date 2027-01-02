@@ -187,6 +187,9 @@ pub struct Preferences {
     /// Agent teams start several sessions on their own and use quota quickly.
     /// They stay off, in old and new databases alike, until the user opts in.
     pub agent_teams_enabled: bool,
+    /// Automatically recover teams that were active before an application restart.
+    /// Stays off by default so restarts never consume tokens without explicit opt-in.
+    pub agent_teams_auto_resume: bool,
     /// Out-of-window notifications, badge and tray policy. Defaults keep the
     /// feature on for waiting turns and failures.
     pub notifications: NotificationPreferences,
@@ -215,6 +218,8 @@ struct PreferencesWire {
     remote_ssh_enabled: bool,
     #[serde(default)]
     agent_teams_enabled: bool,
+    #[serde(default)]
+    agent_teams_auto_resume: bool,
     #[serde(default)]
     notifications: NotificationPreferences,
     #[serde(default = "default_true")]
@@ -246,6 +251,7 @@ impl From<PreferencesWire> for Preferences {
                 .filter(|value| matches!(value.as_str(), "zh" | "en")),
             remote_ssh_enabled: wire.remote_ssh_enabled,
             agent_teams_enabled: wire.agent_teams_enabled,
+            agent_teams_auto_resume: wire.agent_teams_auto_resume,
             notifications: wire.notifications,
             keep_awake_while_generating: wire.keep_awake_while_generating,
             onboarding_completed: wire.onboarding_completed,
@@ -270,6 +276,7 @@ impl From<Preferences> for PreferencesWire {
             language: preferences.language,
             remote_ssh_enabled: preferences.remote_ssh_enabled,
             agent_teams_enabled: preferences.agent_teams_enabled,
+            agent_teams_auto_resume: preferences.agent_teams_auto_resume,
             notifications: preferences.notifications,
             keep_awake_while_generating: preferences.keep_awake_while_generating,
             onboarding_completed: preferences.onboarding_completed,
@@ -287,6 +294,7 @@ impl Default for Preferences {
             language: None,
             remote_ssh_enabled: false,
             agent_teams_enabled: false,
+            agent_teams_auto_resume: false,
             notifications: NotificationPreferences::default(),
             keep_awake_while_generating: true,
             onboarding_completed: false,
@@ -425,12 +433,19 @@ mod tests {
     #[test]
     fn agent_teams_are_off_until_the_user_opts_in() {
         assert!(!Preferences::default().agent_teams_enabled);
+        assert!(!Preferences::default().agent_teams_auto_resume);
         let old = r#"{"schema_version":1,"managed_tools":["codex"],"theme":"dark","remote_ssh_enabled":true}"#;
         let mut preferences: Preferences = serde_json::from_str(old).unwrap();
-        assert!(!preferences.agent_teams_enabled && preferences.remote_ssh_enabled);
+        assert!(
+            !preferences.agent_teams_enabled
+                && !preferences.agent_teams_auto_resume
+                && preferences.remote_ssh_enabled
+        );
         preferences.agent_teams_enabled = true;
+        preferences.agent_teams_auto_resume = true;
         let json = serde_json::to_string(&preferences).unwrap();
         assert!(json.contains(r#""agent_teams_enabled":true"#));
+        assert!(json.contains(r#""agent_teams_auto_resume":true"#));
         assert_eq!(serde_json::from_str::<Preferences>(&json).unwrap(), preferences);
     }
 

@@ -644,6 +644,7 @@ pub fn run() {
             commands::save_worktree_default_base,
             commands::workbench_code_status,
             commands::twiglane_start_review,
+            commands::twiglane_start_directory_review,
             commands::twiglane_review_state,
             commands::twiglane_review_link,
             commands::twiglane_feedback_link,
@@ -726,6 +727,7 @@ pub fn run() {
             commands::set_language,
             commands::set_remote_ssh_enabled,
             commands::set_agent_teams_enabled,
+            commands::set_agent_teams_auto_resume,
             commands::list_remote_targets,
             commands::cancel_remote_operation,
             commands::save_remote_target,
@@ -815,14 +817,22 @@ pub fn run() {
             commands::team_task_choices,
             commands::team_create,
             commands::team_add_member,
+            commands::team_update_member,
+            commands::team_remove_member,
             commands::team_launch_member,
             commands::team_bind_member_session,
             commands::team_stop_member,
             commands::team_update_limits,
+            commands::team_set_orchestration_mode,
+            commands::team_dispatch_ready,
+            commands::team_nudge_terminal_member,
+            commands::team_recover,
+            commands::team_auto_resume_pending,
             commands::team_pause,
             commands::team_resume,
             commands::team_disband,
             commands::team_complete,
+            commands::team_delete,
             commands::team_create_tasks,
             commands::team_update_task,
             commands::team_claim_task,
@@ -903,14 +913,24 @@ async fn auto_check_update(handle: tauri::AppHandle) {
     }
 }
 
+/// Idempotent exit checkpoint guard so `ExitRequested` and `Exit` (macOS Dock/Cmd+Q)
+/// both guarantee workbench and team anchor persistence without double-running.
+fn run_exit_checkpoint_once(app: &tauri::AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static EXIT_CHECKPOINTED: AtomicBool = AtomicBool::new(false);
+    if !EXIT_CHECKPOINTED.swap(true, Ordering::AcqRel) {
+        if let Err(error) = commands::checkpoint_workbench(app) {
+            eprintln!("工作台恢复检查点保存失败：{error}");
+        }
+    }
+}
+
 /// Dock click on macOS. A hidden main window stays hidden unless we show it.
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
         window_state::flush(app);
         mobile_remote::shutdown();
-        if let Err(error) = commands::checkpoint_workbench(app) {
-            eprintln!("工作台恢复检查点保存失败：{error}");
-        }
+        run_exit_checkpoint_once(app);
         acp::shutdown();
         session_host::shutdown();
         team::shutdown();
@@ -918,9 +938,13 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     } else if matches!(event, tauri::RunEvent::Exit) {
         // Quitting from the macOS application menu or Dock skips ExitRequested.
         window_state::flush(app);
+        run_exit_checkpoint_once(app);
         // Double-cleanup safety net to guarantee quick-tunnel and remote listeners never leak.
         mobile_remote::shutdown();
+        acp::shutdown();
+        session_host::shutdown();
         team::shutdown();
+        remote::agent_pool::shutdown_all();
     }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {

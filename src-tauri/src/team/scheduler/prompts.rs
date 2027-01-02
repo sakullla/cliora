@@ -258,3 +258,79 @@ pub fn format_lead_kickoff_prompt(
     debug_assert!(out.len() <= TASK_CONTEXT_BYTES);
     out
 }
+
+/// Bounded (<= 4 KiB) zero-secret breakpoint summary delivered when a member's
+/// native session cannot be resumed after restart and degrades to a fresh session
+/// in the same worktree.
+pub fn format_recovery_breakpoint_summary(
+    team: &TeamRecord,
+    member: &TeamMemberRecord,
+    interrupted_tasks: &[TeamTaskRecord],
+    unread_messages: &[TeamMailboxRecord],
+) -> String {
+    const LIMIT: usize = 4096;
+    let mut out = format!(
+        "[Cliora Team Recovery] 已在原工作目录重启会话（原会话未能原生续接）。\n团队：{}\n",
+        super::super::redact_team_text(&team.name)
+    );
+    let goal = super::super::redact_team_text(&team.goal);
+    field(&mut out, "团队目标", &goal, 600);
+    let role_line = super::super::redact_team_text(&member.role_prompt)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    field(&mut out, "成员职责", &role_line, 360);
+    if !interrupted_tasks.is_empty() {
+        out.push_str("中断前相关任务：\n");
+        for task in interrupted_tasks.iter().take(6) {
+            let title = super::super::redact_team_text(&task.title);
+            let reason = super::super::redact_team_text(task.status_reason.as_deref().unwrap_or(""));
+            let line = format!(
+                "- [{}] {} ({}){}\n",
+                task.id,
+                dag::truncate_utf8(&title, 160),
+                task.status.as_str(),
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!("：{}", dag::truncate_utf8(&reason, 120))
+                }
+            );
+            if out.len() + line.len() > LIMIT - 900 {
+                break;
+            }
+            out.push_str(&line);
+        }
+    }
+    if !unread_messages.is_empty() {
+        out.push_str("未读消息概要：\n");
+        for msg in unread_messages.iter().take(6) {
+            let subject = super::super::redact_team_text(&msg.subject);
+            let body = super::super::redact_team_text(&msg.body);
+            let preview = if subject.is_empty() {
+                dag::truncate_utf8(&body, 180).to_owned()
+            } else {
+                format!(
+                    "{} — {}",
+                    dag::truncate_utf8(&subject, 80),
+                    dag::truncate_utf8(&body, 120)
+                )
+            };
+            let line = format!("- [id={}] {}\n", msg.id, preview);
+            if out.len() + line.len() > LIMIT - 240 {
+                break;
+            }
+            out.push_str(&line);
+        }
+    }
+    let next_hint = if uses_cli(member) {
+        format!("请先调用 {HELPER} status 与 {HELPER} inbox 查看当前任务和最新消息再继续。")
+    } else {
+        "请先调用 team_status 与 read_inbox 查看当前任务和最新消息再继续。".to_owned()
+    };
+    if out.len() + next_hint.len() <= LIMIT {
+        out.push_str(&next_hint);
+    }
+    let sanitized = super::super::redact_team_text(&out);
+    dag::truncate_utf8(&sanitized, LIMIT).to_owned()
+}

@@ -20,6 +20,59 @@ const MAX_SCOPE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum OrchestrationMode {
+    #[default]
+    Auto,
+    SemiAuto,
+    Manual,
+}
+
+impl OrchestrationMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::SemiAuto => "semi_auto",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "auto" => Ok(Self::Auto),
+            "semi_auto" => Ok(Self::SemiAuto),
+            "manual" => Ok(Self::Manual),
+            other => Err(format!("未知的编排模式：{other}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipTaskMode {
+    #[default]
+    Bypass,
+    CascadeCancel,
+}
+
+impl SkipTaskMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bypass => "bypass",
+            Self::CascadeCancel => "cascade_cancel",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "bypass" => Ok(Self::Bypass),
+            "cascade_cancel" => Ok(Self::CascadeCancel),
+            other => Err(format!("未知的跳过模式：{other}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum TeamStatus {
     #[default]
     Active,
@@ -475,12 +528,26 @@ pub fn validate_dag_edges(
     Ok(())
 }
 
+/// Whether an upstream dependency satisfies downstream readiness.
+/// A task satisfies its dependents when completed OR when explicitly skipped with
+/// `skip_unblocks_downstream = true`.
+pub fn is_dependency_satisfied(status: TaskStatus, skip_unblocks_downstream: bool) -> bool {
+    status == TaskStatus::Completed || (status == TaskStatus::Cancelled && skip_unblocks_downstream)
+}
+
 /// Resolve whether a `Pending` or `Blocked` task should transition to `Ready` or `Blocked`
-/// given the statuses of all its upstream dependencies.
-pub fn resolve_task_readiness(current: TaskStatus, dep_statuses: &[TaskStatus]) -> TaskStatus {
+/// given the `(status, skip_unblocks_downstream)` pairs of all its upstream dependencies.
+pub fn resolve_task_readiness_with_skips(
+    current: TaskStatus,
+    deps: &[(TaskStatus, bool)],
+) -> TaskStatus {
     match current {
         TaskStatus::Pending | TaskStatus::Blocked => {
-            if dep_statuses.is_empty() || dep_statuses.iter().all(|s| *s == TaskStatus::Completed) {
+            if deps.is_empty()
+                || deps
+                    .iter()
+                    .all(|&(status, skip_unblocks)| is_dependency_satisfied(status, skip_unblocks))
+            {
                 TaskStatus::Ready
             } else {
                 TaskStatus::Blocked
@@ -488,6 +555,13 @@ pub fn resolve_task_readiness(current: TaskStatus, dep_statuses: &[TaskStatus]) 
         }
         other => other,
     }
+}
+
+/// Resolve whether a `Pending` or `Blocked` task should transition to `Ready` or `Blocked`
+/// given the statuses of all its upstream dependencies.
+pub fn resolve_task_readiness(current: TaskStatus, dep_statuses: &[TaskStatus]) -> TaskStatus {
+    let pairs: Vec<(TaskStatus, bool)> = dep_statuses.iter().map(|&s| (s, false)).collect();
+    resolve_task_readiness_with_skips(current, &pairs)
 }
 
 /// Validate and normalize declared `owned_paths` entries for a task.
