@@ -31,12 +31,16 @@ use crate::mobile_remote::storage::unix_now_secs;
 
 const PEER_QUEUE_CAPACITY: usize = 512;
 const CTRL_QUEUE_CAPACITY: usize = 64;
-const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(DEFAULT_RELAY_HEARTBEAT_SECS);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(DEFAULT_RELAY_HEARTBEAT_SECS * 2);
 const WAKE_PING_TIMEOUT: Duration = Duration::from_secs(3);
+const WAKE_COOLDOWN: Duration = Duration::from_secs(10);
+const MAX_TRANSIENT_RETRIES: u32 = 8;
+const MAX_ENDPOINT_RETRIES: u32 = 2;
+const MAX_AUTH_RETRIES: u32 = 1;
 
 #[derive(Clone, Copy, Debug)]
 struct RelayTiming {
@@ -46,6 +50,10 @@ struct RelayTiming {
     heartbeat: Duration,
     response_timeout: Duration,
     wake_ping_timeout: Duration,
+    wake_cooldown: Duration,
+    max_transient_retries: u32,
+    max_endpoint_retries: u32,
+    max_auth_retries: u32,
 }
 
 impl Default for RelayTiming {
@@ -57,6 +65,10 @@ impl Default for RelayTiming {
             heartbeat: HEARTBEAT,
             response_timeout: RESPONSE_TIMEOUT,
             wake_ping_timeout: WAKE_PING_TIMEOUT,
+            wake_cooldown: WAKE_COOLDOWN,
+            max_transient_retries: MAX_TRANSIENT_RETRIES,
+            max_endpoint_retries: MAX_ENDPOINT_RETRIES,
+            max_auth_retries: MAX_AUTH_RETRIES,
         }
     }
 }
@@ -117,6 +129,13 @@ pub(crate) async fn connect_ws_with_system_proxy(
     connect_ws_with_proxy_settings(ws_url, ws_config, remaining, proxy_settings, false).await
 }
 
+/// Ensure rustls has a process-wide CryptoProvider installed before opening any `wss://` socket.
+/// Necessary because `reqwest` (`aws-lc-rs`) and `tokio-tungstenite` (`ring`) unify both features
+/// on `rustls`, which otherwise panics inside `ClientConfig::builder()` and stalls the bridge task.
+pub(crate) fn ensure_rustls_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 pub(crate) async fn connect_ws_with_proxy_settings(
     ws_url: &str,
     ws_config: WebSocketConfig,
@@ -124,6 +143,7 @@ pub(crate) async fn connect_ws_with_proxy_settings(
     proxy_settings: Option<crate::remote::proxy::Settings>,
     allow_proxy_for_loopback: bool,
 ) -> Result<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>, &'static str> {
+    ensure_rustls_crypto_provider();
     let parsed = url::Url::parse(ws_url).map_err(|_| "relay_ws_failed")?;
     let host = parsed.host_str().unwrap_or_default().to_owned();
     let default_port = if parsed.scheme().eq_ignore_ascii_case("wss") {
@@ -252,13 +272,106 @@ fn jittered_backoff(base: Duration, initial_backoff: Duration) -> Duration {
     Duration::from_millis(chosen)
 }
 
-fn should_park_error(err: &str, consecutive_auth_failures: u32) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ErrorPolicy {
+    /// Non-recoverable immediately (`protocol_mismatch`, `host_replaced`).
+    PermanentImmediate,
+    /// Auth failures allow one transient retry during server restarts, then park permanently.
+    AuthLimited,
+    /// Endpoint/TLS/incompatible errors get a short retry budget before parking.
+    EndpointLimited,
+    /// Transient disconnects/timeouts/restarts get a bounded exponential-backoff budget.
+    Transient,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ParkKind {
+    /// Requires explicit user action (`reconnect_now` or config change).
+    Permanent,
+    /// Bounded automatic retry budget exhausted; stays idle until manual reconnect or OS wake / IP change.
+    BudgetExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RetryDecision {
+    park: Option<ParkKind>,
+    retry_attempt: u32,
+    max_retry_attempts: u32,
+}
+
+fn classify_error(err: &str) -> ErrorPolicy {
     match err {
-        "relay_protocol_mismatch" | "relay_host_replaced" => true,
-        // Allow one transient auth hiccup (e.g., during relay restart/update) before parking.
-        "relay_auth_failed" => consecutive_auth_failures >= 2,
-        _ => false,
+        "relay_protocol_mismatch" | "relay_host_replaced" => ErrorPolicy::PermanentImmediate,
+        "relay_auth_failed" => ErrorPolicy::AuthLimited,
+        "relay_tls_failed" | "relay_incompatible" => ErrorPolicy::EndpointLimited,
+        _ => ErrorPolicy::Transient,
     }
+}
+
+fn evaluate_retry_policy(
+    err: &str,
+    consecutive_failures: u32,
+    consecutive_auth_failures: u32,
+    timing: RelayTiming,
+) -> RetryDecision {
+    match classify_error(err) {
+        ErrorPolicy::PermanentImmediate => RetryDecision {
+            park: Some(ParkKind::Permanent),
+            retry_attempt: 0,
+            max_retry_attempts: 0,
+        },
+        ErrorPolicy::AuthLimited => {
+            let max = timing.max_auth_retries;
+            let attempt = consecutive_auth_failures.min(max);
+            let park = if consecutive_auth_failures > max {
+                Some(ParkKind::Permanent)
+            } else if consecutive_failures > timing.max_transient_retries {
+                Some(ParkKind::BudgetExhausted)
+            } else {
+                None
+            };
+            RetryDecision {
+                park,
+                retry_attempt: attempt,
+                max_retry_attempts: max,
+            }
+        }
+        ErrorPolicy::EndpointLimited => {
+            let max = timing.max_endpoint_retries;
+            let attempt = consecutive_failures.min(max);
+            let park = (consecutive_failures > max).then_some(ParkKind::BudgetExhausted);
+            RetryDecision {
+                park,
+                retry_attempt: attempt,
+                max_retry_attempts: max,
+            }
+        }
+        ErrorPolicy::Transient => {
+            let max = timing.max_transient_retries;
+            let attempt = consecutive_failures.min(max);
+            let park = (consecutive_failures > max).then_some(ParkKind::BudgetExhausted);
+            RetryDecision {
+                park,
+                retry_attempt: attempt,
+                max_retry_attempts: max,
+            }
+        }
+    }
+}
+
+fn rate_limited_floor(err: &str, backoff: Duration, timing: RelayTiming) -> Duration {
+    if err == "relay_rate_limited" {
+        backoff.max((timing.initial_backoff * 4).min(timing.max_backoff))
+    } else {
+        backoff
+    }
+}
+
+#[derive(Default)]
+struct BridgeControlState {
+    park_kind: Option<ParkKind>,
+    last_attempt_at: Option<Instant>,
+    last_probe_at: Option<Instant>,
 }
 
 fn bridge_error(code: RelayErrorCode) -> Option<String> {
@@ -291,6 +404,10 @@ pub struct RelayBridgeStatus {
     pub room_id: Option<String>,
     pub last_response_at: Option<u64>,
     pub next_retry_at: Option<u64>,
+    #[serde(default)]
+    pub retry_attempt: u32,
+    #[serde(default)]
+    pub max_retry_attempts: u32,
 }
 
 impl Default for RelayBridgeStatus {
@@ -302,6 +419,8 @@ impl Default for RelayBridgeStatus {
             room_id: None,
             last_response_at: None,
             next_retry_at: None,
+            retry_attempt: 0,
+            max_retry_attempts: 0,
         }
     }
 }
@@ -311,43 +430,113 @@ pub struct RelayBridgeHandle {
     shutdown_tx: watch::Sender<bool>,
     reconnect_tx: watch::Sender<u64>,
     wake_retry: Arc<Notify>,
+    wake_network_reset: Arc<Notify>,
     wake_probe: Arc<Notify>,
+    wake_cooldown: Duration,
+    control: Arc<Mutex<BridgeControlState>>,
     status: Arc<Mutex<RelayBridgeStatus>>,
     task: Option<JoinHandle<()>>,
 }
 
 impl RelayBridgeHandle {
     pub fn status(&self) -> RelayBridgeStatus {
-        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+        let mut current = self.status.lock().map(|s| s.clone()).unwrap_or_default();
+        if current.state == "connecting"
+            && self.task.as_ref().is_some_and(JoinHandle::is_finished)
+        {
+            current.state = "error".to_owned();
+            if current.error.is_none() {
+                current.error = Some("relay_disconnected".to_owned());
+            }
+        }
+        current
     }
 
     /// Immediately cancel any in-flight connect, active session, backoff wait, or parked error
-    /// and reconnect fresh with reset backoff.
+    /// and reconnect fresh with reset retry budget and backoff.
     pub fn reconnect_now(&self) {
         self.reconnect_tx.send_modify(|gen| {
             *gen = gen.wrapping_add(1);
         });
     }
 
-    /// Manually retry immediately, resetting backoff to `INITIAL_BACKOFF` in any state (R1, R5).
+    /// Manually retry immediately, resetting backoff and retry budget in any state (R1, R5).
     pub fn retry_now(&self) {
         self.reconnect_now();
     }
 
-    /// Trigger an accelerated wake/network-change probe (R5):
-    /// - If currently in transient error backoff (not parked), retries immediately with reset backoff.
-    /// - If currently connected, sends an immediate relay heartbeat ping with a short 3s deadline
-    ///   so half-open post-sleep sockets are preempted within seconds instead of waiting 40s.
+    /// Accelerate a scheduled backoff retry when the user returns to the window, respecting
+    /// `wake_cooldown` and never unparking stopped/permanent errors or disturbing live sockets.
+    pub fn wake_if_retrying(&self) {
+        let current = self.status();
+        if current.state != "error" || current.next_retry_at.is_none() {
+            return;
+        }
+        let allowed = self
+            .control
+            .lock()
+            .map(|ctrl| {
+                ctrl.park_kind.is_none()
+                    && ctrl
+                        .last_attempt_at
+                        .is_none_or(|ts| ts.elapsed() >= self.wake_cooldown)
+            })
+            .unwrap_or(false);
+        if allowed {
+            self.wake_retry.notify_one();
+        }
+    }
+
+    /// Trigger a state- and frequency-aware wake/network-change response (R5):
+    /// - If currently connected, sends a throttled heartbeat ping with a short 3s deadline so
+    ///   half-open post-sleep sockets are preempted quickly.
+    /// - If waiting in backoff, accelerates the retry (subject to `wake_cooldown`).
+    /// - If parked because the bounded retry budget was exhausted, grants one fresh bounded
+    ///   retry cycle (subject to `wake_cooldown`).
+    /// - If permanently parked (`auth_failed` repeated, `protocol_mismatch`, `host_replaced`),
+    ///   does nothing and waits for explicit user action (`reconnect_now`).
     pub fn notify_network_or_wake(&self) {
         let current = self.status();
-        if current.state == "error" {
-            // Only wake transient backoff errors (`next_retry_at.is_some()`); parked errors
-            // require explicit user action (`reconnect_now`).
-            if current.next_retry_at.is_some() {
-                self.wake_retry.notify_one();
+        if current.state == "connected" {
+            let allowed = self
+                .control
+                .lock()
+                .map(|mut ctrl| {
+                    let ok = ctrl
+                        .last_probe_at
+                        .is_none_or(|ts| ts.elapsed() >= self.wake_cooldown);
+                    if ok {
+                        ctrl.last_probe_at = Some(Instant::now());
+                    }
+                    ok
+                })
+                .unwrap_or(false);
+            if allowed {
+                self.wake_probe.notify_one();
             }
-        } else if current.state == "connected" {
-            self.wake_probe.notify_one();
+            return;
+        }
+        if current.state != "error" {
+            return;
+        }
+        let action = self.control.lock().ok().and_then(|ctrl| {
+            let cooled = ctrl
+                .last_attempt_at
+                .is_none_or(|ts| ts.elapsed() >= self.wake_cooldown);
+            if !cooled {
+                return None;
+            }
+            match ctrl.park_kind {
+                Some(ParkKind::Permanent) => None,
+                Some(ParkKind::BudgetExhausted) => Some(true),
+                None if current.next_retry_at.is_some() => Some(false),
+                None => None,
+            }
+        });
+        match action {
+            Some(true) => self.wake_network_reset.notify_one(),
+            Some(false) => self.wake_retry.notify_one(),
+            None => {}
         }
     }
 
@@ -407,18 +596,37 @@ fn start_relay_bridge_with_timing(
     let task_status = Arc::clone(&status);
     let wake_retry = Arc::new(Notify::new());
     let wake_retry_signal = Arc::clone(&wake_retry);
+    let wake_network_reset = Arc::new(Notify::new());
+    let wake_network_reset_signal = Arc::clone(&wake_network_reset);
     let wake_probe = Arc::new(Notify::new());
     let wake_probe_signal = Arc::clone(&wake_probe);
+    let control = Arc::new(Mutex::new(BridgeControlState::default()));
+    let task_control = Arc::clone(&control);
 
     let task = tokio::spawn(async move {
         let mut backoff = timing.initial_backoff;
+        let mut consecutive_failures: u32 = 0;
         let mut consecutive_auth_failures: u32 = 0;
+        let mut active_retry_attempt: u32 = 0;
+        let mut active_max_retries: u32 = 0;
         loop {
             if *shutdown_rx.borrow() {
                 break;
             }
             let _ = reconnect_rx.borrow_and_update();
-            set_status(&task_status, shared.app.as_ref(), "connecting", None);
+            if let Ok(mut ctrl) = task_control.lock() {
+                ctrl.park_kind = None;
+                ctrl.last_attempt_at = Some(Instant::now());
+            }
+            set_status_detail(
+                &task_status,
+                shared.app.as_ref(),
+                "connecting",
+                None,
+                None,
+                active_retry_attempt,
+                active_max_retries,
+            );
             let mut connected_once = false;
             let mut stable = false;
             match run_relay_connection(
@@ -441,37 +649,63 @@ fn start_relay_bridge_with_timing(
                 }
                 Ok(ConnectionExit::Reconnect) => {
                     backoff = timing.initial_backoff;
+                    consecutive_failures = 0;
                     consecutive_auth_failures = 0;
+                    active_retry_attempt = 0;
+                    active_max_retries = 0;
                     continue;
                 }
                 Err(err) => {
+                    if stable {
+                        consecutive_failures = 0;
+                    }
                     if connected_once {
                         consecutive_auth_failures = 0;
                     }
+                    consecutive_failures = consecutive_failures.saturating_add(1);
                     if err == "relay_auth_failed" {
                         consecutive_auth_failures = consecutive_auth_failures.saturating_add(1);
                     } else {
                         consecutive_auth_failures = 0;
                     }
-                    let parked = should_park_error(&err, consecutive_auth_failures);
+
+                    let decision = evaluate_retry_policy(
+                        &err,
+                        consecutive_failures,
+                        consecutive_auth_failures,
+                        timing,
+                    );
+                    active_retry_attempt = decision.retry_attempt;
+                    active_max_retries = decision.max_retry_attempts;
+
                     backoff = retry_delay(backoff, stable, timing.initial_backoff);
-                    let wait = if parked {
+                    backoff = rate_limited_floor(&err, backoff, timing);
+                    let wait = if decision.park.is_some() {
                         None
                     } else {
                         Some(jittered_backoff(backoff, timing.initial_backoff))
                     };
-                    if let Ok(mut current) = task_status.lock() {
-                        current.next_retry_at =
-                            wait.map(|d| unix_now_secs().saturating_add(d.as_secs().max(1)));
+                    if let Ok(mut ctrl) = task_control.lock() {
+                        ctrl.park_kind = decision.park;
                     }
-                    set_status(&task_status, shared.app.as_ref(), "error", Some(err));
+                    let next_retry_at =
+                        wait.map(|d| unix_now_secs().saturating_add(d.as_secs().max(1)));
+                    set_status_detail(
+                        &task_status,
+                        shared.app.as_ref(),
+                        "error",
+                        Some(err),
+                        next_retry_at,
+                        decision.retry_attempt,
+                        decision.max_retry_attempts,
+                    );
 
                     if *shutdown_rx.borrow() {
                         break;
                     }
 
                     let mut manual_retry = false;
-                    let mut wake_triggered = false;
+                    let mut network_reset = false;
 
                     if let Some(sleep_dur) = wait {
                         tokio::select! {
@@ -486,13 +720,30 @@ fn start_relay_bridge_with_timing(
                                 }
                                 manual_retry = true;
                             }
-                            _ = wake_retry_signal.notified() => {
-                                wake_triggered = true;
-                            }
+                            _ = wake_retry_signal.notified() => {}
                             _ = tokio::time::sleep(sleep_dur) => {}
                         }
+                    } else if decision.park == Some(ParkKind::BudgetExhausted) {
+                        // Retry budget exhausted: stop polling completely until manual reconnect
+                        // or an OS wake / local network change grants one fresh bounded cycle.
+                        tokio::select! {
+                            res = shutdown_rx.changed() => {
+                                if res.is_err() || *shutdown_rx.borrow() {
+                                    break;
+                                }
+                            }
+                            res = reconnect_rx.changed() => {
+                                if res.is_err() {
+                                    break;
+                                }
+                                manual_retry = true;
+                            }
+                            _ = wake_network_reset_signal.notified() => {
+                                network_reset = true;
+                            }
+                        }
                     } else {
-                        // Parked on repeated AuthFailed / ProtocolVersionMismatch / HostReplaced:
+                        // Permanently parked on repeated AuthFailed / ProtocolVersionMismatch / HostReplaced:
                         // wait solely for shutdown or explicit user reconnect.
                         tokio::select! {
                             res = shutdown_rx.changed() => {
@@ -509,43 +760,68 @@ fn start_relay_bridge_with_timing(
                         }
                     }
 
-                    if manual_retry {
+                    if manual_retry || network_reset {
                         backoff = timing.initial_backoff;
+                        consecutive_failures = 0;
                         consecutive_auth_failures = 0;
-                    } else if wake_triggered {
-                        backoff = timing.initial_backoff;
-                    } else if !parked {
+                        active_retry_attempt = 0;
+                        active_max_retries = 0;
+                    } else if decision.park.is_none() {
                         backoff = (backoff * 2).min(timing.max_backoff);
                     }
                 }
             }
         }
-        set_status(&task_status, shared.app.as_ref(), "disabled", None);
+        set_status_detail(
+            &task_status,
+            shared.app.as_ref(),
+            "disabled",
+            None,
+            None,
+            0,
+            0,
+        );
     });
 
     RelayBridgeHandle {
         shutdown_tx,
         reconnect_tx,
         wake_retry,
+        wake_network_reset,
         wake_probe,
+        wake_cooldown: timing.wake_cooldown,
+        control,
         status,
         task: Some(task),
     }
 }
 
-fn set_status(
+fn set_status_detail(
     status: &Arc<Mutex<RelayBridgeStatus>>,
     app: Option<&tauri::AppHandle>,
     state: &str,
     error: Option<String>,
+    next_retry_at: Option<u64>,
+    retry_attempt: u32,
+    max_retry_attempts: u32,
 ) {
     let changed = if let Ok(mut guard) = status.lock() {
-        let diff = guard.state != state || guard.error != error;
+        let effective_next_retry = if state == "error" { next_retry_at } else { None };
+        let (effective_attempt, effective_max) = if state == "connected" || state == "disabled" {
+            (0, 0)
+        } else {
+            (retry_attempt, max_retry_attempts)
+        };
+        let diff = guard.state != state
+            || guard.error != error
+            || guard.next_retry_at != effective_next_retry
+            || guard.retry_attempt != effective_attempt
+            || guard.max_retry_attempts != effective_max;
         guard.state = state.to_owned();
         guard.error = error.clone();
-        if state != "error" {
-            guard.next_retry_at = None;
-        }
+        guard.next_retry_at = effective_next_retry;
+        guard.retry_attempt = effective_attempt;
+        guard.max_retry_attempts = effective_max;
         diff
     } else {
         false
@@ -683,7 +959,7 @@ async fn run_relay_connection(
             if let Ok(mut current) = status.lock() {
                 current.last_response_at = Some(unix_now_secs());
             }
-            set_status(status, shared.app.as_ref(), "connected", None);
+            set_status_detail(status, shared.app.as_ref(), "connected", None, None, 0, 0);
         }
         RelayFrame::Error { code, .. } => {
             return Err(bridge_error(code).unwrap_or_else(|| "relay_ws_failed".into()));
@@ -1649,26 +1925,55 @@ mod tests {
     }
 
     #[test]
-    fn response_timeout_is_40s_and_auth_failed_parks_only_after_two_consecutive_failures() {
+    fn response_timeout_is_40s_and_retry_policy_bounds_every_error_category() {
         assert_eq!(RESPONSE_TIMEOUT, Duration::from_secs(40));
-        assert!(!should_park_error("relay_auth_failed", 0));
-        assert!(!should_park_error("relay_auth_failed", 1));
-        assert!(should_park_error("relay_auth_failed", 2));
-        assert!(should_park_error("relay_protocol_mismatch", 1));
-        assert!(should_park_error("relay_host_replaced", 1));
+        let timing = RelayTiming::default();
+
+        // Permanent immediate errors never auto-retry.
+        for permanent in ["relay_protocol_mismatch", "relay_host_replaced"] {
+            let decision = evaluate_retry_policy(permanent, 1, 0, timing);
+            assert_eq!(decision.park, Some(ParkKind::Permanent), "{permanent}");
+            assert_eq!(decision.max_retry_attempts, 0);
+        }
+
+        // Auth failure retries once, then permanently parks on the 2nd consecutive failure.
+        let auth1 = evaluate_retry_policy("relay_auth_failed", 1, 1, timing);
+        assert_eq!(auth1.park, None);
+        assert_eq!((auth1.retry_attempt, auth1.max_retry_attempts), (1, MAX_AUTH_RETRIES));
+        let auth2 = evaluate_retry_policy("relay_auth_failed", 2, 2, timing);
+        assert_eq!(auth2.park, Some(ParkKind::Permanent));
+
+        // Endpoint/TLS/incompatible errors use the short bounded budget (MAX_ENDPOINT_RETRIES).
+        for endpoint_err in ["relay_tls_failed", "relay_incompatible"] {
+            let within = evaluate_retry_policy(endpoint_err, MAX_ENDPOINT_RETRIES, 0, timing);
+            assert_eq!(within.park, None, "{endpoint_err}");
+            assert_eq!(
+                (within.retry_attempt, within.max_retry_attempts),
+                (MAX_ENDPOINT_RETRIES, MAX_ENDPOINT_RETRIES)
+            );
+            let exhausted =
+                evaluate_retry_policy(endpoint_err, MAX_ENDPOINT_RETRIES + 1, 0, timing);
+            assert_eq!(exhausted.park, Some(ParkKind::BudgetExhausted), "{endpoint_err}");
+        }
+
+        // Transient errors get a bounded budget and NEVER retry infinitely.
         for transient in [
             "relay_host_conflict",
             "relay_busy",
             "relay_ws_failed",
             "relay_timeout",
             "relay_disconnected",
-            "relay_tls_failed",
             "relay_rate_limited",
             "relay_room_full",
         ] {
-            assert!(
-                !should_park_error(transient, 100),
-                "{transient} must never permanently park"
+            let within = evaluate_retry_policy(transient, MAX_TRANSIENT_RETRIES, 0, timing);
+            assert_eq!(within.park, None, "{transient} should still retry at max");
+            let exhausted =
+                evaluate_retry_policy(transient, MAX_TRANSIENT_RETRIES + 1, 0, timing);
+            assert_eq!(
+                exhausted.park,
+                Some(ParkKind::BudgetExhausted),
+                "{transient} must park once retry budget is exhausted"
             );
         }
     }
@@ -1795,6 +2100,7 @@ mod tests {
             heartbeat: Duration::from_secs(2),
             response_timeout: Duration::from_secs(4),
             wake_ping_timeout: Duration::from_secs(1),
+            ..RelayTiming::default()
         };
         let handle = start_relay_bridge_with_timing(
             ws_url,
@@ -1887,6 +2193,8 @@ mod tests {
             heartbeat: Duration::from_secs(2),
             response_timeout: Duration::from_secs(4),
             wake_ping_timeout: Duration::from_secs(1),
+            wake_cooldown: Duration::from_millis(10),
+            ..RelayTiming::default()
         };
         let handle = start_relay_bridge_with_timing(
             ws_url,
@@ -1989,6 +2297,7 @@ mod tests {
             heartbeat: Duration::from_millis(50),
             response_timeout: Duration::from_millis(140),
             wake_ping_timeout: Duration::from_millis(60),
+            ..RelayTiming::default()
         };
         let handle = start_relay_bridge_with_timing(
             ws_url,
@@ -2080,6 +2389,7 @@ mod tests {
             heartbeat: Duration::from_secs(5),
             response_timeout: Duration::from_secs(10),
             wake_ping_timeout: Duration::from_secs(1),
+            ..RelayTiming::default()
         };
         let token = b"secret-token-closed-watch".to_vec();
 
@@ -2185,6 +2495,373 @@ mod tests {
             .expect("close signal");
 
         let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn wss_connect_installs_rustls_provider_and_reaches_server_without_stalling() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local tcp listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let ws_url = format!("wss://127.0.0.1:{port}/ws");
+
+        let (hit_tx, mut hit_rx) = mpsc::unbounded_channel::<()>();
+        let accept_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let _ = hit_tx.send(());
+                drop(stream);
+            }
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(60),
+            max_backoff: Duration::from_millis(120),
+            io_timeout: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(5),
+            response_timeout: Duration::from_secs(10),
+            wake_ping_timeout: Duration::from_secs(1),
+            ..RelayTiming::default()
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            "wss-regression-room".to_owned(),
+            Zeroizing::new(b"wss-regression-room-token-32bytes".to_vec()),
+            make_test_shared(),
+            timing,
+        );
+
+        // First attempt must actually reach the TCP listener (no rustls CryptoProvider panic).
+        tokio::time::timeout(Duration::from_secs(3), hit_rx.recv())
+            .await
+            .expect("wss relay attempt must reach tcp listener instead of panicking")
+            .expect("hit signal");
+
+        // Status transitions out of `connecting` into retryable `error` and auto-retries.
+        let status = wait_for_status(&handle, Duration::from_secs(3), |s| s.state == "error").await;
+        assert!(status.next_retry_at.is_some(), "transient wss error must schedule auto-retry: {status:?}");
+
+        tokio::time::timeout(Duration::from_secs(3), hit_rx.recv())
+            .await
+            .expect("wss relay bridge must automatically retry after transient failure")
+            .expect("second hit signal");
+
+        handle.shutdown().await;
+        accept_task.abort();
+    }
+
+    #[tokio::test]
+    async fn relay_bridge_auto_reconnects_after_server_restart() {
+        let room_id = "restart-room";
+        let token = b"relay-server-restart-test-secret".to_vec();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind first server");
+        let addr = listener.local_addr().expect("local addr");
+        let ws_url = format!("ws://{addr}/ws");
+
+        let accept_once = |listener: tokio::net::TcpListener,
+                           expected_room: String,
+                           hold_rx: oneshot::Receiver<()>| {
+            tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.expect("accept host");
+                let mut ws = tokio_tungstenite::accept_async(tcp)
+                    .await
+                    .expect("ws accept");
+                let first = ws.next().await.expect("register msg").expect("ws ok");
+                let Message::Binary(bytes) = first else {
+                    panic!("expected binary register");
+                };
+                let RelayFrame::Register(reg) = RelayFrame::decode(&bytes).expect("decode") else {
+                    panic!("expected Register");
+                };
+                assert_eq!(reg.room_id, expected_room);
+                let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                    room_id: expected_room,
+                    role: RelayRole::Host,
+                    conn_id: "host-1".to_owned(),
+                    host_online: true,
+                })
+                .encode()
+                .expect("encode ack");
+                ws.send(Message::Binary(ack.into())).await.expect("send ack");
+                let _ = hold_rx.await;
+                let _ = ws
+                    .send(Message::Close(Some(
+                        tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Away,
+                            reason: "server_updating".into(),
+                        },
+                    )))
+                    .await;
+                drop(ws);
+                drop(listener);
+            })
+        };
+
+        let (stop1_tx, stop1_rx) = oneshot::channel::<()>();
+        let server1 = accept_once(listener, room_id.to_owned(), stop1_rx);
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(80),
+            max_backoff: Duration::from_millis(160),
+            io_timeout: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(5),
+            response_timeout: Duration::from_secs(10),
+            wake_ping_timeout: Duration::from_secs(1),
+            ..RelayTiming::default()
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            room_id.to_owned(),
+            Zeroizing::new(token),
+            make_test_shared(),
+            timing,
+        );
+
+        wait_for_status(&handle, Duration::from_secs(3), |s| s.state == "connected").await;
+
+        // Simulate relay server shutdown for an update.
+        let _ = stop1_tx.send(());
+        server1.await.expect("server1 exit");
+        wait_for_status(&handle, Duration::from_secs(3), |s| s.state != "connected").await;
+
+        // Start a brand new server instance on the exact same address.
+        let listener2 = tokio::net::TcpListener::bind(addr)
+            .await
+            .expect("rebind restarted server");
+        let (stop2_tx, stop2_rx) = oneshot::channel::<()>();
+        let server2 = accept_once(listener2, room_id.to_owned(), stop2_rx);
+
+        // Desktop relay bridge must automatically reconnect without user intervention.
+        wait_for_status(&handle, Duration::from_secs(4), |s| s.state == "connected").await;
+
+        handle.shutdown().await;
+        let _ = stop2_tx.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(2), server2).await;
+    }
+
+    #[tokio::test]
+    async fn relay_bridge_stops_after_transient_budget_and_recovers_on_network_wake() {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let room_id = "room-bounded-transient";
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+        let allow_success = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let allow_success_srv = Arc::clone(&allow_success);
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                attempts_srv.fetch_add(1, Ordering::SeqCst);
+                if !allow_success_srv.load(Ordering::SeqCst) {
+                    // Drop TCP immediately -> transient disconnect.
+                    drop(stream);
+                    continue;
+                }
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
+                    let _ = ws.next().await; // Register
+                    let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                        room_id: room_id.to_owned(),
+                        role: RelayRole::Host,
+                        conn_id: "host-recovered".to_owned(),
+                        host_online: true,
+                    });
+                    let _ = ws.send(Message::Binary(ack.encode().unwrap().into())).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+                    break;
+                }
+            }
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(40),
+            io_timeout: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(5),
+            response_timeout: Duration::from_secs(10),
+            wake_ping_timeout: Duration::from_secs(1),
+            wake_cooldown: Duration::from_millis(50),
+            max_transient_retries: 3,
+            max_endpoint_retries: 2,
+            max_auth_retries: 1,
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            room_id.to_owned(),
+            Zeroizing::new(b"bounded-transient-secret-token".to_vec()),
+            make_test_shared(),
+            timing,
+        );
+
+        // Must stop after 1 initial + 3 retries = 4 attempts, with next_retry_at == None.
+        let parked = wait_for_status(&handle, Duration::from_secs(3), |s| {
+            s.state == "error" && s.next_retry_at.is_none()
+        })
+        .await;
+        assert_eq!(parked.retry_attempt, 3);
+        assert_eq!(parked.max_retry_attempts, 3);
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+
+        // Wait longer than max_backoff + focus window -> must NOT make any more requests!
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        handle.wake_if_retrying();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            4,
+            "parked bridge must never keep retrying or wake on window focus"
+        );
+
+        // Server recovers and OS wake / network IP change arrives -> grants a fresh bounded cycle.
+        allow_success.store(true, Ordering::SeqCst);
+        handle.notify_network_or_wake();
+        let connected =
+            wait_for_status(&handle, Duration::from_secs(3), |s| s.state == "connected").await;
+        assert_eq!(connected.retry_attempt, 0);
+        assert_eq!(connected.max_retry_attempts, 0);
+        assert_eq!(attempts.load(Ordering::SeqCst), 5);
+
+        handle.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn relay_bridge_flapping_short_connections_exhaust_budget_and_stop() {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let room_id = "room-flapping";
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+
+        let server_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                attempts_srv.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
+                    let _ = ws.next().await; // Register
+                    let ack = RelayFrame::Registered(mobile_protocol::RelayRegistered {
+                        room_id: room_id.to_owned(),
+                        role: RelayRole::Host,
+                        conn_id: "host-flap".to_owned(),
+                        host_online: true,
+                    });
+                    let _ = ws.send(Message::Binary(ack.encode().unwrap().into())).await;
+                    // Close immediately before `heartbeat` elapses (unstable flap).
+                    let _ = ws.close(None).await;
+                }
+            }
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(40),
+            io_timeout: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(5),
+            response_timeout: Duration::from_secs(10),
+            wake_ping_timeout: Duration::from_secs(1),
+            wake_cooldown: Duration::from_millis(50),
+            max_transient_retries: 2,
+            max_endpoint_retries: 2,
+            max_auth_retries: 1,
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            room_id.to_owned(),
+            Zeroizing::new(b"flapping-secret-token-32bytes".to_vec()),
+            make_test_shared(),
+            timing,
+        );
+
+        // Even though every connection briefly reached Registered, `stable == false` so the
+        // retry budget is NOT reset and the bridge stops after 1 + 2 = 3 attempts.
+        let parked = wait_for_status(&handle, Duration::from_secs(3), |s| {
+            s.state == "error" && s.next_retry_at.is_none()
+        })
+        .await;
+        assert_eq!(parked.retry_attempt, 2);
+        assert_eq!(parked.max_retry_attempts, 2);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+        handle.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn relay_bridge_wake_cooldown_prevents_rapid_focus_spam() {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/ws");
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+
+        let server_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                attempts_srv.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+
+        let timing = RelayTiming {
+            initial_backoff: Duration::from_secs(5),
+            max_backoff: Duration::from_secs(10),
+            io_timeout: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(5),
+            response_timeout: Duration::from_secs(10),
+            wake_ping_timeout: Duration::from_secs(1),
+            wake_cooldown: Duration::from_millis(250),
+            max_transient_retries: 4,
+            max_endpoint_retries: 2,
+            max_auth_retries: 1,
+        };
+        let handle = start_relay_bridge_with_timing(
+            ws_url,
+            "room-cooldown".to_owned(),
+            Zeroizing::new(b"cooldown-secret-token-32bytes".to_vec()),
+            make_test_shared(),
+            timing,
+        );
+
+        wait_for_status(&handle, Duration::from_secs(2), |s| {
+            s.state == "error" && s.next_retry_at.is_some()
+        })
+        .await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        // Rapid window focus events within `wake_cooldown` must be ignored.
+        for _ in 0..5 {
+            handle.wake_if_retrying();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "focus events inside wake_cooldown must not spam retries"
+        );
+
+        // Once `wake_cooldown` elapses, a focus event accelerates the long 5s backoff once.
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        handle.wake_if_retrying();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while attempts.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "focus after cooldown should accelerate retry");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        handle.shutdown().await;
+        server_task.abort();
     }
 }
 

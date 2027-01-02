@@ -1,17 +1,17 @@
 // Every test sets its own clock or reloads the page, so none of them shares one.
 import { expect, test, type Page } from '@playwright/test';
-import { currentQuotaAlerts, emitQuotaEvent, failNextApply, installQuotaMock, quotaCalls, setQuotaAlerts } from './quotaMock';
+import { currentQuotaAlerts, emitQuotaEvent, installQuotaMock, quotaCalls, setQuotaAlerts } from './quotaMock';
 
 const START = new Date('2027-01-01T09:00:00');
 const notices = (page: Page) => page.locator('[data-quota-alert]:visible');
 const go = (page: Page, name: string) => page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
 const recordsTab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
-const hint = (page: Page) => page.locator('[data-workbench-quota-hint]');
-const summaryLine = (page: Page) => page.locator('[data-quota-summary-line]');
 
-test('15% left at a threshold of 20% is one notice with the same words in the workbench, on the tools page and in the records', async ({ page }) => {
+test('15% left at a threshold of 20% is one notice with the same words on the tools page and in the records, and workbench keeps no sidebar quota bar', async ({ page }) => {
   await installQuotaMock(page, { alerts: ['low'] });
   await page.goto('/');
+  await expect(page.locator('[data-workbench-quota-hint]')).toHaveCount(0);
+  await expect(page.locator('[data-quota-summary-line]')).toHaveCount(0);
   const words = ['主力套餐 · 5 小时 · 剩余 15%', '重置：2 小时后'];
   const once = async () => {
     await expect(notices(page)).toHaveCount(1);
@@ -20,9 +20,6 @@ test('15% left at a threshold of 20% is one notice with the same words in the wo
     await expect(page.locator('.toast')).toHaveCount(0);
     await expect(page.locator('.status-banner:visible')).toHaveCount(0);
   };
-  await once();
-  await expect(summaryLine(page)).toContainText('主力订阅');
-  await expect(summaryLine(page)).toHaveAttribute('data-tone', 'warning');
   await go(page, '工具');
   await expect(page.locator('[data-profile-id="p1"] [data-quota-alert]')).toBeVisible();
   await once();
@@ -40,16 +37,18 @@ test('closing it once closes it everywhere and after a restart, until the next p
   await page.clock.install({ time: START });
   await installQuotaMock(page, { alerts: ['low'] });
   await page.goto('/');
+  await go(page, '工具');
+  await expect(page.locator('[data-profile-id="p1"]')).toBeVisible();
   const [first] = await currentQuotaAlerts(page);
   await notices(page).getByRole('button', { name: '本周期内不再提醒' }).click();
   await expect(notices(page)).toHaveCount(0);
-  await expect(summaryLine(page)).toContainText('剩余 15%');
-  await go(page, '工具');
-  await expect(page.locator('[data-profile-id="p1"]')).toBeVisible();
+  await go(page, '记录');
+  await recordsTab(page, '额度').click();
   await expect(notices(page)).toHaveCount(0);
 
   await page.reload();
-  await expect(summaryLine(page)).toBeVisible();
+  await go(page, '工具');
+  await expect(page.locator('[data-profile-id="p1"]')).toBeVisible();
   await expect(notices(page)).toHaveCount(0);
   // The supplier moves the reset by seconds, and the rest shrinks below 5%: still the same period.
   const reset = await page.evaluate(() => (window as any).__quota.resetsAt as number);
@@ -66,6 +65,8 @@ test('closing it once closes it everywhere and after a restart, until the next p
 test('a new reading of the same period changes the numbers without another push', async ({ page }) => {
   await installQuotaMock(page, { alerts: ['low'] });
   await page.goto('/');
+  await go(page, '记录');
+  await recordsTab(page, '额度').click();
   await expect(notices(page)).toContainText('剩余 15%');
   await page.evaluate(() => {
     const mock = (window as any).__quota;
@@ -78,26 +79,26 @@ test('a new reading of the same period changes the numbers without another push'
   });
   await expect(notices(page)).toHaveCount(1);
   await expect(notices(page)).toContainText('剩余 8%');
-  await expect(summaryLine(page)).toContainText('剩余 8%');
+  await expect(page.locator('[data-quota-card="q1"]')).toContainText('剩余 8%');
 });
 
 test('one quota that is low and runs out is one notice; closing it shows the one that was only counted', async ({ page }) => {
   await installQuotaMock(page, { alerts: ['low', 'depletion', 'backup'] });
   await page.goto('/');
+  await go(page, '工具');
   await expect(notices(page)).toHaveCount(1);
   await expect(notices(page)).toContainText('备用套餐 · 5 小时 · 剩余 3%');
-  await expect(hint(page)).toContainText('另有 1 条提醒');
+  await expect(page.locator('[data-quota-notice]')).toContainText('另有 1 条提醒');
   await notices(page).getByRole('button', { name: '本周期内不再提醒' }).click();
   await expect(notices(page)).toContainText('主力套餐 · 5 小时 · 剩余 15%');
   await expect(notices(page)).toContainText('按当前速度会在恢复前用完');
   await expect(notices(page).getByRole('button', { name: '本周期内不再提醒' })).toBeFocused();
-  await expect(hint(page)).not.toContainText('另有');
+  await expect(page.locator('[data-quota-notice]')).not.toContainText('另有');
 });
 
 test('other pages say it once in passing, and closing that message counts', async ({ page }) => {
   await installQuotaMock(page);
   await page.goto('/');
-  await expect(summaryLine(page)).toBeVisible();
   await go(page, '首页');
   const push = () => page.evaluate(() => {
     const mock = (window as any).__quota;
@@ -111,8 +112,8 @@ test('other pages say it once in passing, and closing that message counts', asyn
   await toast.locator('.toast-close').click();
   await expect(toast).toHaveCount(0);
   await push();
-  await go(page, '工作台');
-  await expect(summaryLine(page)).toBeVisible();
+  await go(page, '工具');
+  await expect(page.locator('[data-profile-id="p1"]')).toBeVisible();
   await expect(notices(page)).toHaveCount(0);
   await expect(toast).toHaveCount(0);
 });
@@ -133,6 +134,8 @@ test('the passing message opens the quota it is about', async ({ page }) => {
 test('tray and notification entries open the quota view, a budget opens the costs', async ({ page }) => {
   await installQuotaMock(page, { alerts: ['daily'], dailyBudget: 10 });
   await page.goto('/');
+  await go(page, '记录');
+  await recordsTab(page, '额度').click();
   await expect(notices(page)).toContainText('今日估算费用已达到预算上限');
   await expect(notices(page)).toContainText('上限 $10.00');
   await notices(page).getByRole('button', { name: '查看费用' }).click();
@@ -148,12 +151,9 @@ for (const [reading, text] of [['error', '额度查询失败 · 上次读数'], 
   test(`a quota without a good reading says so and never 0% (${reading})`, async ({ page }) => {
     await installQuotaMock(page, { reading, used: 70 });
     await page.goto('/');
-    await expect(summaryLine(page)).toContainText(text);
+    await go(page, '记录');
+    await recordsTab(page, '额度').click();
     const kept = reading !== 'none' && reading !== 'unknown';
-    if (kept) await expect(summaryLine(page)).toContainText('剩余 30%');
-    await expect(hint(page)).not.toContainText(/(^|\D)0%/);
-    await summaryLine(page).click();
-    await page.getByRole('button', { name: '查看全部额度' }).click();
     const card = page.locator('[data-quota-card="q1"]');
     await expect(card).toContainText(text);
     if (kept) await expect(card).toContainText('剩余 30%');
@@ -169,59 +169,12 @@ for (const [reading, text] of [['error', '额度查询失败 · 上次读数'], 
   });
 }
 
-test('the summary switches the configuration through the protected write and says when it counts', async ({ page }) => {
-  await installQuotaMock(page);
-  await page.goto('/');
-  await summaryLine(page).click();
-  await expect(hint(page).locator('[data-quota-switch-scope="global"]')).toHaveText('沿用全局 · 仅影响新会话');
-  await hint(page).getByRole('button', { name: '切换到 备用网关' }).click();
-  await expect(page.locator('.toast')).toContainText('运行中的会话可能继续使用原配置');
-  await expect(summaryLine(page)).toContainText('备用网关');
-  await expect(summaryLine(page)).toContainText('剩余 3%');
-  expect(await quotaCalls(page, 'apply_registered_native_profile')).toEqual([{ toolId: 'codex', profileId: 'p2', scope: 'global', projectPath: null, allowTakeover: false }]);
-  await page.keyboard.press('Escape');
-  await expect(summaryLine(page)).toHaveAttribute('aria-expanded', 'false');
-});
-
-test('a file changed outside stops the switch and opens the comparison', async ({ page }) => {
-  await installQuotaMock(page);
-  await page.goto('/');
-  await failNextApply(page, { code: 'native_takeover_required', message: '原生文件被外部修改' });
-  await summaryLine(page).click();
-  await hint(page).getByRole('button', { name: '切换到 备用网关' }).click();
-  await expect(page.locator('dialog[open]')).toContainText('model = "outside"');
-  expect(await quotaCalls(page, 'apply_registered_native_profile')).toHaveLength(1);
-  expect(await quotaCalls(page, 'apply_compared_application')).toEqual([]);
-});
-
-test('a project with its own configuration shows and switches that one', async ({ page }) => {
-  await installQuotaMock(page, { project: true });
-  await page.goto('/');
-  await expect(summaryLine(page)).toContainText('备用网关');
-  await summaryLine(page).click();
-  await expect(hint(page).locator('[data-quota-switch-scope="project"]')).toHaveText('项目“relay” · 仅影响新会话');
-  await hint(page).getByRole('button', { name: '切换到 主力订阅' }).click();
-  await expect(summaryLine(page)).toContainText('主力订阅');
-  expect(await quotaCalls(page, 'apply_registered_native_profile')).toMatchObject([{ profileId: 'p1', scope: 'project', projectPath: '/tmp/repo' }]);
-});
-
-test('a session on another computer never borrows the quota or configuration of this one', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('cliora:remote-target', 'h1'));
-  await installQuotaMock(page, { remote: true, alerts: ['low'] });
-  await page.goto('/');
-  await expect(hint(page)).toContainText('会话在远程主机上，这里不显示其额度');
-  await expect(summaryLine(page)).toHaveCount(0);
-  await expect(notices(page)).toContainText('本机 · 主力套餐');
-});
-
 test('the threshold of the settings colors every view, and English has no Chinese words', async ({ page }) => {
   await installQuotaMock(page, { used: 70, threshold: 35, locale: 'en', alerts: ['low'] });
   await page.goto('/');
-  await expect(summaryLine(page)).toHaveAttribute('data-tone', 'warning');
+  await go(page, 'Records');
+  await recordsTab(page, 'Quotas').click();
   await expect(notices(page)).toContainText('Main quota · 5 hours · 30% left');
-  await summaryLine(page).click();
-  expect(await hint(page).innerText()).not.toMatch(/\p{Script=Han}/u);
-  await page.getByRole('button', { name: 'View all quotas' }).click();
   const view = page.locator('[data-quota-overview]');
   await expect(view.locator('[data-quota-card="q1"] [data-tone="warning"]').first()).toBeVisible();
   expect(await view.innerText()).not.toMatch(/\p{Script=Han}/u);
@@ -237,24 +190,6 @@ test('on the tools page an alert stands with the configuration it is about, and 
   await expect(page.locator('[data-profile-id="p1"] [data-quota-notice]')).toContainText('主力套餐');
   await expect(notices(page)).toHaveCount(1);
   await expect(notices(page).getByRole('button', { name: '本周期内不再提醒' })).toBeFocused();
-});
-
-test('at 720px the opened summary keeps the line that folds it, and a session, in view', async ({ page }) => {
-  await page.setViewportSize({ width: 720, height: 900 });
-  await installQuotaMock(page, { alerts: ['low', 'backup'] });
-  await page.goto('/');
-  await page.locator('[data-narrow-session-trigger]').click();
-  await summaryLine(page).click();
-  const popover = page.locator('[data-narrow-session-popover]');
-  await expect(popover.getByRole('button', { name: '切换到 备用网关' })).toBeAttached();
-  const inside = () => popover.evaluate((node) => {
-    const box = node.getBoundingClientRect();
-    return node.querySelector('[data-quota-summary-line]')!.getBoundingClientRect().bottom <= box.bottom;
-  });
-  expect(await inside()).toBe(true);
-  await expect(popover.locator('[data-session-id]').first()).toBeInViewport({ ratio: 0.9 });
-  await summaryLine(page).click();
-  await expect(summaryLine(page)).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('a quota that cannot be looked up is explained in readable lines', async ({ page }) => {

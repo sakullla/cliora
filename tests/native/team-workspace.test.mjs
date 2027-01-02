@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { translationResources } from '../../src/i18n/catalog.ts';
 import { groupRailSessions } from '../../src/features/sessions/railGroups.ts';
-import { teamLimitUse, wakeLimitReached } from '../../src/features/team/teamModel.ts';
+import { memberStart, suggestedTools, teamLimitUse, wakeLimitReached } from '../../src/features/team/teamModel.ts';
 import { findMentions, insertMention, mailRecipient, mentionAt, mentionChoices } from '../../src/features/team/workspace/mentions.ts';
 import {
   BROADCAST, canRelease, changeTeamView, clearSentMail, EMPTY_MAIL, groupTasks, listQuery, messageExcerpt, messageLabel, newTeamViewMemory, readOverviewPages, teamWaits,
@@ -247,4 +249,50 @@ test('task graph connector lines meet WCAG 3:1 non-text contrast in light and da
     const ratio = contrast(mixed, surface);
     assert.ok(ratio >= 3, `${theme} graph connector contrast ${ratio.toFixed(2)} is below 3:1`);
   }
+});
+
+test('team member chat mode accepts both supported and unverified ACP adapters while excluding unsupported ones', () => {
+  const mk = (id, state) => ({ id, name: id, launchForm: 'terminal', launch: { state: 'available', reason: '' }, ...(state ? { acp: { state, evidence: 'documented', reason: '' } } : {}) });
+  const unverified = mk('pi', 'unverified');
+  const supported = mk('codex', 'supported');
+  const unsupported = mk('legacy', 'unsupported');
+  const absent = mk('bare', null);
+
+  assert.deepEqual(memberStart(unverified), { launchMode: 'acp', permissionProfile: 'workspace_safe' });
+  assert.deepEqual(memberStart(supported), { launchMode: 'acp', permissionProfile: 'workspace_safe' });
+  assert.deepEqual(memberStart(unsupported), { launchMode: 'terminal', permissionProfile: 'manual' });
+  assert.deepEqual(memberStart(absent), { launchMode: 'terminal', permissionProfile: 'manual' });
+
+  // Unverified ACP CLIs (all real desktop adapters) are preferred over terminal-only CLIs in team suggestions.
+  assert.deepEqual(suggestedTools([unsupported, unverified, absent]).map((item) => item.id), ['pi']);
+  assert.deepEqual(suggestedTools([unsupported, absent]).map((item) => item.id), ['legacy', 'bare']);
+});
+
+test('frontend sources never gate ACP chat capability on acp.state === supported', () => {
+  const srcRoot = fileURLToPath(new URL('../../src', import.meta.url));
+  const allowed = new Set(['features/tools/diagnostics/ToolFacts.tsx']);
+  const badPattern = /\bacp\??\.state\s*[!=]==?\s*['"]supported['"]/;
+  const offenders = [];
+
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (/\.(ts|tsx)$/.test(entry)) {
+        const rel = relative(srcRoot, full).replace(/\\/g, '/');
+        if (allowed.has(rel)) continue;
+        const text = readFileSync(full, 'utf8');
+        if (badPattern.test(text)) offenders.push(rel);
+      }
+    }
+  };
+
+  walk(srcRoot);
+  assert.deepEqual(
+    offenders,
+    [],
+    `use hasAcpChat(descriptor) instead of checking acp.state === 'supported': ${offenders.join(', ')}`,
+  );
 });

@@ -7,7 +7,7 @@ import { confirmAction } from '../../lib/confirm';
 import { formatFailure } from '../../lib/feedback';
 import { agentTeam, native, nativeAvailable } from '../../lib/native';
 import { withMod } from '../../lib/shortcut';
-import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
+import { hasAcpChat, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 import type { CreateTeamMemberInput, TeamDetail } from '../../types/team';
 import type { StageFrame } from '../sessions/StageHeader';
 import { StagePage } from '../sessions/StagePage';
@@ -87,7 +87,7 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
   const input = useMemo(() => launchInput(draft, members, t('sessions.teamDefaultName')), [draft, members, t]);
   const issues = useMemo(() => validateTeamDraft(input), [input]);
   const unavailable = members.some((member) => !launchable.some((tool) =>
-    tool.id === member.toolId && (member.launchMode !== 'acp' || tool.acp?.state === 'supported')
+    tool.id === member.toolId && (member.launchMode !== 'acp' || hasAcpChat(tool))
       && (member.permissionProfile !== 'auto_yolo' || launchYoloSupport(tool, member.launchMode ?? 'terminal').available),
   ));
   const cycle = issues.find((issue) => issue.kind === 'task_cycle')?.cycle;

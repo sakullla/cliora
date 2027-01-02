@@ -7,7 +7,7 @@ import { ToolIcon } from '../../components/ToolIcon';
 import { Button, Segmented } from '../../components/ui';
 import { redactContextText } from '../../lib/contextText';
 import { formatFailure } from '../../lib/feedback';
-import type { AdapterDescriptor } from '../../types/native';
+import { hasAcpChat, type AdapterDescriptor } from '../../types/native';
 import styles from './QuickHandoffDialog.module.css';
 
 export type QuickHandoffRole = 'review' | 'fix' | 'continue';
@@ -105,7 +105,7 @@ export function QuickHandoffDialog({
     if (!source) return;
     const alternative = launchableTools.find((tool) => tool.id !== source.toolId) ?? launchableTools[0];
     const nextToolId = alternative?.id ?? '';
-    const nextInteraction = alternative?.acp?.state === 'supported' ? 'acp' : 'terminal';
+    const nextInteraction = hasAcpChat(alternative) ? 'acp' : 'terminal';
     setRole('review');
     setTargetToolId(nextToolId);
     setInteraction(nextInteraction);
@@ -118,7 +118,7 @@ export function QuickHandoffDialog({
   if (!source) return null;
 
   const selectedTool = launchableTools.find((item) => item.id === targetToolId) ?? null;
-  const acpSupported = selectedTool?.acp?.state === 'supported';
+  const acpSupported = hasAcpChat(selectedTool);
 
   async function submit() {
     if (!source || !selectedTool || !prompt.trim() || launching || submitting.current) return;
@@ -197,7 +197,7 @@ export function QuickHandoffDialog({
               onChange={(nextId) => {
                 setTargetToolId(nextId);
                 const nextTool = launchableTools.find((item) => item.id === nextId);
-                setInteraction(nextTool?.acp?.state === 'supported' ? 'acp' : 'terminal');
+                setInteraction(hasAcpChat(nextTool) ? 'acp' : 'terminal');
               }}
             />
           </label>

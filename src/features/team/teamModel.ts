@@ -1,4 +1,4 @@
-import type { AdapterDescriptor } from '../../types/native';
+import { hasAcpChat, type AdapterDescriptor } from '../../types/native.ts';
 import type {
   CreateTeamInput,
   CreateTeamMemberInput,
@@ -293,7 +293,7 @@ type TeamTool = Pick<AdapterDescriptor, 'id' | 'name' | 'launchForm' | 'acp' | '
  */
 export function suggestedTools<T extends TeamTool>(tools: readonly T[], preferredToolId?: string | null): T[] {
   const launchable = tools.filter(isTeamTool);
-  const conversations = launchable.filter((tool) => tool.acp?.state === 'supported');
+  const conversations = launchable.filter(hasAcpChat);
   const pool = conversations.length ? conversations : launchable;
   return [...pool.filter((tool) => tool.id === preferredToolId), ...pool.filter((tool) => tool.id !== preferredToolId)];
 }
@@ -306,7 +306,7 @@ export function installedTools<T extends TeamTool>(tools: readonly T[], missing:
 
 /** How a new member of this CLI starts: the way it can be reached, with the profile that asks. */
 export function memberStart(tool: Pick<AdapterDescriptor, 'acp'> | null | undefined): Required<Pick<CreateTeamMemberInput, 'launchMode' | 'permissionProfile'>> {
-  return tool?.acp?.state === 'supported'
+  return hasAcpChat(tool)
     ? { launchMode: 'acp', permissionProfile: 'workspace_safe' }
     : { launchMode: 'terminal', permissionProfile: 'manual' };
 }

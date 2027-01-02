@@ -147,6 +147,9 @@ mod windows_security;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Both `ring` (tungstenite) and `aws-lc-rs` (reqwest) are unified on `rustls`, so we must
+    // install a process-wide CryptoProvider before any `wss://` or TLS client initializes.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // The host-sync helper must run before the single-instance plugin, the webview
     // or any background work so a sync works with the desktop closed.
     if crate::remote::twiglane_sync::helper_entry() {
@@ -278,6 +281,7 @@ pub fn run() {
             }
             if let tauri::WindowEvent::Focused(true) = event {
                 attention::reconcile_badge(window.app_handle());
+                mobile_remote::notify_window_focused();
                 return;
             }
             if matches!(

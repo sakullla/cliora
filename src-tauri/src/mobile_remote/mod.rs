@@ -442,6 +442,16 @@ pub fn shutdown() {
     }
 }
 
+/// Accelerate a pending relay reconnect when the user returns to the desktop window
+/// (e.g. shortly after a relay server update/restart), without disturbing active sockets.
+pub fn notify_window_focused() {
+    if let Ok(slot) = runtime().lock() {
+        if let Some(bridge) = slot.relay_bridge.as_ref() {
+            bridge.wake_if_retrying();
+        }
+    }
+}
+
 /// Pure planner deciding which desensitized external offline notifications to dispatch (R1, R8).
 ///
 /// Guarantees:

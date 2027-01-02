@@ -12,7 +12,7 @@ import {
   type AcpCatalogChoice,
 } from '../acp/acpConfigCatalog';
 import type { LaunchMode, WorktreeBasePreview } from '../../../types/launch';
-import { launchYoloSupport, type AdapterDescriptor } from '../../../types/native';
+import { hasAcpChat, launchYoloSupport, type AdapterDescriptor } from '../../../types/native';
 import {
   COMPARE_MAX_CANDIDATES,
   COMPARE_MIN_CANDIDATES,
@@ -57,7 +57,7 @@ export function createDefaultCompareCandidates(tools: AdapterDescriptor[], prefe
     label: `${tool.name} #${CANDIDATE_LETTERS[index]}`,
     model: '',
     mode: 'normal',
-    interaction: tool.acp?.state === 'supported' ? 'acp' : 'terminal',
+    interaction: hasAcpChat(tool) ? 'acp' : 'terminal',
   }));
 }
 
@@ -169,7 +169,7 @@ export function CompareLauncherPanel({
         label: `${nextTool.name} #${CANDIDATE_LETTERS[index] ?? index + 1}`,
         model: '',
         mode: 'normal',
-        interaction: nextTool.acp?.state === 'supported' ? 'acp' : 'terminal',
+        interaction: hasAcpChat(nextTool) ? 'acp' : 'terminal',
       },
     ]);
   }
@@ -252,7 +252,7 @@ export function CompareLauncherPanel({
       <div className={styles.candidateList} data-compare-candidates="">
         {candidates.map((candidate, index) => {
           const tool = tools.find((item) => item.id === candidate.toolId) ?? null;
-          const acpSupported = tool?.acp?.state === 'supported';
+          const acpSupported = hasAcpChat(tool);
           const yoloSupport = launchYoloSupport(tool, candidate.interaction);
           const letter = CANDIDATE_LETTERS[index] ?? String(index + 1);
 
@@ -279,7 +279,7 @@ export function CompareLauncherPanel({
                     triggerData={{ 'data-compare-candidate-tool': String(index) }}
                     onChange={(toolId) => {
                       const nextTool = tools.find((item) => item.id === toolId) ?? null;
-                      const nextInteraction = nextTool?.acp?.state === 'supported' ? 'acp' : 'terminal';
+                      const nextInteraction = hasAcpChat(nextTool) ? 'acp' : 'terminal';
                       const nextYolo = launchYoloSupport(nextTool, nextInteraction).available;
                       updateCandidate(index, {
                         toolId,

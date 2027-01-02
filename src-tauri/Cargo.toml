@@ -61,6 +61,7 @@ futures-util = "0.3"
 zeroize = { version = "1.9", features = ["derive"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 ring = "0.17"
 socket2 = "0.6"
 keyring = "4.2"
@@ -149,6 +150,7 @@ zeroize = { workspace = true }
 # rustls client that verifies against the system trust store.
 tungstenite = { workspace = true }
 tokio-tungstenite = { workspace = true }
+rustls = { workspace = true }
 ring = { workspace = true }
 socket2 = { workspace = true }
 

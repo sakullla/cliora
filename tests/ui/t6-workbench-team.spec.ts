@@ -422,15 +422,15 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(picker.locator('[data-host-id="h-rtt"]')).toContainText('24 ms');
     await page.keyboard.press('Escape');
 
-    // 3) Passive WorkbenchQuotaHint displays warning alert in rail auxiliary footer.
-    await expect(page.locator('[data-workbench-quota-hint]')).toBeVisible();
-    await expect(page.locator('[data-workbench-quota-hint]')).toContainText('Codex Plus · 5h Window · 15% left');
+    // 3) Workbench rail has no persistent bottom quota/profile bar.
+    await expect(page.locator('[data-workbench-quota-hint]')).toHaveCount(0);
 
-    // 4) Navigate to Records -> Quotas and verify QuotaOverview is mounted cleanly.
+    // 4) Navigate to Records -> Quotas and verify QuotaOverview & warning alert are mounted cleanly.
     await page.getByRole('navigation').getByRole('button', { name: 'Records', exact: true }).click();
     await page.getByRole('tab', { name: 'Quotas', exact: true }).click();
     await expect(page.locator('[data-quota-overview]')).toBeVisible();
     await expect(page.locator('[data-quota-overview]')).toContainText('Codex Plus');
+    await expect(page.locator('[data-quota-overview]')).toContainText('Codex Plus · 5h Window · 15% left');
   });
 
   test('R2/R9: Legacy localStorage migration to SQLite, Compare broadcast follow-up, and session distill to prompt', async ({ page }) => {
@@ -981,32 +981,32 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
       remainingPct: null,
       createdAt: Date.now(),
     };
-    const hint = page.locator('[data-workbench-quota-hint]');
-    await expect(hint).toBeAttached();
+    await expect(page.locator('[data-workbench-quota-hint]')).toHaveCount(0);
     await emitSyntheticQuotaAlert(page, dailyAlert);
 
-    // The workbench updates live on cliora:quota-alert, in one place and without a full-width banner.
-    const daily = page.locator('[data-quota-alert="budget:daily"]:visible');
-    await expect(daily).toHaveCount(1);
-    await expect(hint).toContainText('今日估算费用已达到预算上限');
+    // On the workbench (which has no inline quota dock), cliora:quota-alert appears as one passing toast without a full-width banner.
+    const toast = page.locator('.toast');
+    await expect(toast).toHaveCount(1);
+    await expect(toast).toContainText('今日估算费用已达到预算上限');
     await expect(page.locator('.status-banner')).toHaveCount(0);
 
-    // The same alert again does not create a second notice.
+    // The same alert again does not create a second toast.
     await emitSyntheticQuotaAlert(page, { ...dailyAlert, detail: '重复事件不应重复渲染' });
-    await expect(daily).toHaveCount(1);
+    await expect(toast).toHaveCount(1);
 
     // A budget leads to the costs (not Tools!), where the same notice stands once.
-    await daily.getByRole('button', { name: '查看费用' }).click();
+    const daily = page.locator('[data-quota-alert="budget:daily"]:visible');
+    await toast.getByRole('button', { name: '查看费用' }).click();
     await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect(daily).toHaveCount(1);
 
-    // Dismiss it there -> gone in the workbench too, and re-emitting the same key stays suppressed.
+    // Dismiss it there -> suppressed on workbench too, and re-emitting the same key stays suppressed.
     await daily.getByRole('button', { name: '本周期内不再提醒' }).click();
     await expect(daily).toHaveCount(0);
     await page.getByRole('navigation').getByRole('button', { name: '工作台', exact: true }).click();
     await emitSyntheticQuotaAlert(page, dailyAlert);
-    await expect(hint).toBeAttached();
-    await expect(daily).toHaveCount(0);
+    await expect(page.locator('[data-workbench-quota-hint]')).toHaveCount(0);
+    await expect(toast).toHaveCount(0);
 
     // 2) A quota alert -> its link opens the quota view on that quota, which links on to its CLI.
     await emitSyntheticQuotaAlert(page, {
@@ -1020,7 +1020,7 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
       remainingPct: 15,
       createdAt: Date.now(),
     });
-    await hint.getByRole('button', { name: '查看额度', exact: true }).click();
+    await toast.getByRole('button', { name: '查看额度', exact: true }).click();
     await expect(page.getByRole('tab', { name: '额度', exact: true })).toHaveAttribute('aria-selected', 'true');
     const card = page.locator('[data-quota-card="q-codex"]');
     await expect(card).toBeFocused();

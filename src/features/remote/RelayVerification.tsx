@@ -91,7 +91,18 @@ export function RelayVerification({
         }>
           {explanation(relay.error && resolveDiagnosticCodeKey(relay.error) !== 'unknown' ? relay.error : 'relay_disconnected')}
           {relay.lastResponseAt && <span> · {t('settings.mobileRemote.lastResponse', { time: format(relay.lastResponseAt) })}</span>}
-          {relay.nextRetryAt && <span> · {t('settings.mobileRemote.nextRetry', { time: format(relay.nextRetryAt) })}</span>}
+          {relay.nextRetryAt ? (
+            <>
+              {(relay.maxRetryAttempts ?? 0) > 0 && (relay.retryAttempt ?? 0) > 0 && (
+                <span> · {t('settings.mobileRemote.relayRetryProgress', { attempt: relay.retryAttempt, max: relay.maxRetryAttempts })}</span>
+              )}
+              <span> · {t('settings.mobileRemote.nextRetry', { time: format(relay.nextRetryAt) })}</span>
+            </>
+          ) : (
+            <span> · {(relay.maxRetryAttempts ?? 0) > 0
+              ? t('settings.mobileRemote.relayAutoRetryExhausted', { max: relay.maxRetryAttempts })
+              : t('settings.mobileRemote.relayAutoRetryStopped')}</span>
+          )}
         </StatusBanner>
       )}
       <details>

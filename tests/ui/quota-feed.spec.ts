@@ -63,9 +63,10 @@ test('a passive quota hint merges events, preserves newer alerts and detaches wh
     };
   });
   const nav = page.getByRole('navigation', { name: '页面' });
-  await nav.getByRole('button', { name: '工作台', exact: true }).click();
-  const hint = page.locator('[data-workbench-quota-hint]');
-  await expect(hint).toContainText('85%');
+  await nav.getByRole('button', { name: '记录', exact: true }).click();
+  await page.getByRole('tab', { name: '额度', exact: true }).click();
+  const overview = page.locator('[data-quota-overview]');
+  await expect(overview).toContainText('85%');
   const stats = () => page.evaluate(() => {
     const { active, reads, includes } = (window as unknown as QuotaWindow).__quotaCheck;
     return { active, reads, includes };
@@ -77,11 +78,11 @@ test('a passive quota hint merges events, preserves newer alerts and detaches wh
     for (let index = 0; index < 60; index++) win.__acpEmit('cliora:usage-updated', { queryId: 'test' });
   }, { left, fail, hold });
   await burst(51);
-  await expect(hint).toContainText('51%');
+  await expect(overview).toContainText('51%');
   expect(await stats()).toEqual({ active: 1, reads: 2, includes: [true, false] });
   await burst(20, true);
   await expect.poll(stats).toEqual({ active: 1, reads: 3, includes: [true, false, false] });
-  await expect(hint).toContainText('51%');
+  await expect(overview).toContainText('51%');
   await burst(15, false, true);
   await expect.poll(() => page.evaluate(() => Boolean((window as unknown as QuotaWindow).__quotaCheck.release))).toBe(true);
   await page.evaluate(() => {
@@ -89,8 +90,8 @@ test('a passive quota hint merges events, preserves newer alerts and detaches wh
     win.__acpEmit('cliora:quota-alert', { key: `quota:low:test:today:${new Date(Date.now() + 3600_000).toISOString()}`, kind: 'low_remaining', queryId: 'test', remainingPct: 15, title: 'Low balance', severity: 'warning', detail: 'Check plan' });
     win.__quotaCheck.release?.();
   });
-  await expect(hint.locator('[data-quota-alert]')).toContainText('剩余 15%');
-  await expect(hint).not.toContainText('Low balance');
+  await expect(overview.locator('[data-quota-alert]')).toContainText('剩余 15%');
+  await expect(overview).not.toContainText('Low balance');
   expect((await stats()).reads).toBe(4);
   await nav.getByRole('button', { name: '首页', exact: true }).click();
   await expect.poll(async () => (await stats()).active).toBe(0);

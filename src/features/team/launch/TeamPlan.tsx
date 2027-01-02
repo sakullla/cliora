@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import type { AdapterDescriptor } from '../../../types/native';
+import { hasAcpChat, type AdapterDescriptor } from '../../../types/native';
 import type { CreateTeamMemberInput } from '../../../types/team';
 import { isTeamTool } from '../teamModel';
 import styles from '../TeamLaunchDialog.module.css';
@@ -19,7 +19,7 @@ export function TeamPlan({ members, tools, autoLaunch, worktrees }: {
   const own = members.filter((member) => !member.sharedDirectory);
   const launchable = tools.filter(isTeamTool);
   const oneTool = members.length > 1 && new Set(members.map((member) => member.toolId)).size === 1 ? launchable.find((tool) => tool.id === members[0].toolId) : undefined;
-  const reason = !oneTool ? '' : launchable.length === 1 ? 'teamPlanOnlyCli' : launchable.filter((tool) => tool.acp?.state === 'supported').length === 1 && oneTool.acp?.state === 'supported' ? 'teamPlanOnlyChatCli' : '';
+  const reason = !oneTool ? '' : launchable.length === 1 ? 'teamPlanOnlyCli' : launchable.filter(hasAcpChat).length === 1 && hasAcpChat(oneTool) ? 'teamPlanOnlyChatCli' : '';
   const summaryParts = [
     t(autoLaunch ? 'sessions.teamPlanSessions' : 'sessions.teamPlanSessionsLater', { count: members.length }),
     own.length > 0 ? t('sessions.teamPlanWorktrees', { count: own.length }) : t('sessions.teamSharedDirectory'),

@@ -360,3 +360,41 @@ test('in English the roles are written in English, and nothing leaves the page a
   const wide = await form(page).evaluate((root) => [...root.querySelectorAll<HTMLElement>('*')].filter((node) => node.getBoundingClientRect().right > innerWidth + 1).map((node) => node.outerHTML.slice(0, 80)));
   expect(wide).toEqual([]);
 });
+
+test('real adapters with unverified ACP state enable chat mode by default and submit launchMode acp', async ({ page }) => {
+  await installAcpMock(page, { conversations: [talk('a1', '甲')] });
+  await installDesktopFeatureStubs(page, { agentTeamsEnabled: true });
+  await prepare(page, { clis: [['pi', 'Pi'], ['codex', 'Codex'], ['legacy', 'Legacy', false]] });
+  // Override ACP capability on chat-capable adapters to 'unverified' to match real Rust adapters.
+  await page.addInitScript(() => {
+    const win = window as unknown as LaunchWindow;
+    const prevInvoke = win.__TAURI_INTERNALS__.invoke;
+    win.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+      const value = await prevInvoke(command, args);
+      if (command !== 'list_cli_adapters') return value;
+      const catalog = value as { registered: Array<Record<string, unknown>> };
+      const registered = catalog.registered.map((item) => (
+        item.id === 'legacy'
+          ? { ...item, acp: { state: 'unsupported', evidence: 'documented', reason: '' } }
+          : { ...item, acp: { state: 'unverified', evidence: 'documented', reason: '' } }
+      ));
+      return { ...catalog, registered };
+    };
+  });
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await openWorkbench(page);
+  await openPaneMenuItem(page, '新建团队');
+
+  // Chat-capable unverified adapters are picked over terminal-only adapters and default to 对话 mode.
+  await member(page, 0).locator('[data-team-member-more]').click();
+  const chatOption = member(page, 0).getByRole('radio', { name: '对话' });
+  await expect(chatOption).toBeEnabled();
+  await expect(chatOption).toBeChecked();
+  await expect(plan(page)).not.toContainText('团队不会自动向终端输入命令');
+
+  await goal(page).fill('修复 ACP 对话模式自动派发');
+  await submit(page).click();
+  await expect(teamPage(page)).toBeVisible();
+  const [input] = await created(page);
+  expect(input.members!.every((item) => item.launchMode === 'acp')).toBe(true);
+});

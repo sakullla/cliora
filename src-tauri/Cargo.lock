@@ -658,6 +658,7 @@ dependencies = [
  "rmcp",
  "rquickjs",
  "rusqlite",
+ "rustls",
  "schemars 1.2.3",
  "security-framework",
  "semver",

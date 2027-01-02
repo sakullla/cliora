@@ -4,7 +4,7 @@ import { FilterSelect } from '../../../components/FilterSelect';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
 import { Button, Segmented } from '../../../components/ui';
-import { launchYoloSupport, type AdapterDescriptor } from '../../../types/native';
+import { hasAcpChat, launchYoloSupport, type AdapterDescriptor } from '../../../types/native';
 import type { CreateTeamMemberInput, MemberLaunchMode } from '../../../types/team';
 import { inferRolePresetId, memberStart, TEAM_ROLES, type RoleText, type TeamRoleId } from '../teamModel';
 import { leavesFilesAlone } from './launchDraft';
@@ -116,7 +116,7 @@ export function TeamMemberRow({ member, index, tools, missing, open, removable, 
         <Segmented<MemberLaunchMode> size="sm" label={t('sessions.teamMemberMode')} value={mode}
           onChange={(launchMode) => onChange({ launchMode, permissionProfile: 'manual', model: '' })}
           options={[
-            { value: 'acp', label: t('sessions.acpModeChat'), disabled: tool?.acp?.state !== 'supported' },
+            { value: 'acp', label: t('sessions.acpModeChat'), disabled: !hasAcpChat(tool) },
             { value: 'terminal', label: t('sessions.acpModeTerminal') },
           ]} />
         <FilterSelect className={styles.select} label={t('sessions.acpPermissionProfileLabel')} value={member.permissionProfile ?? 'manual'}

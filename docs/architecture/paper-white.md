@@ -1,16 +1,16 @@
 # How to use the shared styles
 
-(The file keeps the name of an earlier palette.) The frame, the selection and the primary button are neutral graphite, and each page is one white panel on the frame. Color is left for what matters: blue for focus and links, green, amber and red for states. The dark theme is the same page in dark greys, with a light primary button. Tokens live in `src/styles/tokens.css`; stylesheets use tokens only.
+(The file keeps the name of an earlier palette.) The desktop palette is Slate & Cobalt: a cool-slate frame (`#eef2f8` / `#0e1118`), pure white or deep obsidian-slate reading surfaces, cobalt primary actions (`--accent`) and soft cool-slate selection (`--selected`). Focus (`--focus`) and links (`--link`) share the cobalt blue family; green, amber and red name states. Tokens live in `src/styles/tokens.css`; stylesheets use tokens only.
 
 | Use | Rule |
 | --- | --- |
-| Primary button | Graphite, close to the body ink and inverted in the dark theme (`variant="primary"`, `--accent`). At most one per screen. Everything else is a secondary or `ghost` button. |
-| Blue | Focus (`--focus`), text links (`--link`) and paths in a graph. Never a fill, a selection, a progress bar or a state. |
+| Primary button | Cobalt accent (`variant="primary"`, `--accent`). At most one per screen. Everything else is a secondary or `ghost` button. |
+| Blue | Primary actions (`--accent`), focus (`--focus`), text links (`--link`) and paths in a graph. |
 | Green | Work that runs or succeeded. Marks and progress use `--live`, words use `--success`, a tint is `--live-soft`. Never an action, a selection or a link. |
 | Amber | Something waits for a person. The dot is `--wait`, words use `--warning`. |
 | Red | Failed, or deletes. `--danger`. |
 | State | One dot plus a short word at the end of the row. An idle or normal item says nothing and carries no badge. Color never stands alone: the word or the tooltip names the state. |
-| Selection, hover | `--selected` (and `--selected-hover`) with a heavier title, `--row-hover`. A neutral grey, never blue. No bar, outline or tint. Focus is `--focus-ring`; a text input turns its border to `--focus` instead of adding a ring. A test rejects `--accent` in the outline or border of a focus rule. |
+| Selection, hover | `--selected` (and `--selected-hover`) with a heavier title, `--row-hover`. No bar, outline or tint. Focus is `--focus-ring`; a text input turns its border to `--focus` instead of adding a ring. A test rejects `--accent` in the outline or border of a focus rule. |
 | Rows | One line is `--row-h` (44px), two lines `--row-h-detail` (60px, a record) or `--row-h-config` (64px, a configuration). No surrounding borders or rules between rows. Names stay on one line with an ellipsis. |
 | Session list | `--rail-row-h` (36px) without a gap between rows, `--space-2` between the icon and the name, `--rail-group-h` (28px) headings (no heavy filled pills), `--rail-group-gap` between groups. |
 | Cards | Radius 14 (`--radius-lg`), at most one hairline or one fill, never both. A card inside a card has no frame (no nested grey-in-white-in-grey boxes). A panel is as high as its content. |

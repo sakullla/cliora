@@ -143,14 +143,9 @@ test("WCAG contrast holds for text, status, buttons, badges, charts, errors, toa
   ratioAtLeast(wcag(hexBytes(dark.accent), hexBytes(dark.surface)), 4.5, 'dark --accent on --surface');
   })();
 
-  // graphite: frame, selection and the primary action are greys, the action close to the body ink
+  // accent hover, focus ring and link stay high-contrast in both themes
   (() => {
-  const spread = (value) => { const rgb = hexBytes(value); return Math.max(...rgb) - Math.min(...rgb); };
   for (const [name, theme] of themes) {
-    for (const token of [...surfaces, 'text', 'text-2', 'text-3', 'accent', 'accent-hover', 'accent-ink', 'accent-soft', 'info', 'info-soft']) {
-      assert.ok(spread(theme[token]) <= 8, `${name} --${token} ${theme[token]} is not neutral`);
-    }
-    assert.ok(wcag(hexBytes(theme.accent), hexBytes(theme.text)) <= 1.3, `${name} --accent is far from the body ink`);
     for (const token of ['focus', 'link']) { const [r, , b] = hexBytes(theme[token]); assert.ok(b - r > 60, `${name} --${token} is not blue`); }
     ratioAtLeast(wcag(hexBytes(theme['on-accent']), hexBytes(theme['accent-hover'])), 4.5, `${name} --on-accent on --accent-hover`);
   }

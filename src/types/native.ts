@@ -252,6 +252,11 @@ export type AcpFailureCode =
 
 export type AcpFailure = { code: AcpFailureCode; reason: string; help: string };
 
+/** Whether a CLI adapter declares an ACP chat entry (`supported` or `unverified`, never `unsupported`). */
+export function hasAcpChat(descriptor: Pick<AdapterDescriptor, 'acp'> | null | undefined): boolean {
+  return !!descriptor?.acp && descriptor.acp.state !== 'unsupported';
+}
+
 /**
  * Whether a launch can run in YOLO mode. A conversation follows the ACP entry's own
  * YOLO declaration; a terminal launch follows the adapter's YOLO arguments. The reason

@@ -142,12 +142,12 @@ export function oklchHex(color: Oklch): string {
 const HUE_ANGLES = [25, 152, 82, 260, 316, 200] as const;
 type HueAngles = readonly [number, number, number, number, number, number];
 const BRIGHT_HUE_TURN = 6;
-// Neutral graphite greys in both modes, matching the app's own ink and frame.
-const DARK_NEUTRAL_HUE = 106;
-const LIGHT_NEUTRAL_HUE = 106;
+// Cool slate neutrals in both modes, matching the app's own ink and frame.
+const DARK_NEUTRAL_HUE = 250;
+const LIGHT_NEUTRAL_HUE = 250;
 
 type PaletteSpec = {
-  /** Canvas and cursor are the app's own `--term-bg` and `--term-cursor`, so the chrome matches. */
+  /** Canvas and cursor are the app's own `--term-bg` and `--accent`, so the chrome matches. */
   canvas: string;
   /** Optional per-mode ANSI 1..6 hue angles (red, green, yellow, blue, magenta, cyan). */
   hueAngles?: HueAngles;
@@ -192,16 +192,16 @@ function generateTheme(spec: PaletteSpec): ITheme {
 }
 
 const DARK_THEME = generateTheme({
-  canvas: '#1a1a19',
-  ink: [0.93, 0.004, DARK_NEUTRAL_HUE],
+  canvas: '#151a24',
+  ink: [0.93, 0.008, DARK_NEUTRAL_HUE],
   // Raised surface, so `black` fills (status bars, badges) stay visible on the canvas.
-  black: [0.27, 0.004, DARK_NEUTRAL_HUE],
-  white: [0.83, 0.004, DARK_NEUTRAL_HUE],
-  brightWhite: [0.96, 0.004, DARK_NEUTRAL_HUE],
-  hint: [0.68, 0.004, DARK_NEUTRAL_HUE],
+  black: [0.27, 0.014, DARK_NEUTRAL_HUE],
+  white: [0.83, 0.012, DARK_NEUTRAL_HUE],
+  brightWhite: [0.96, 0.006, DARK_NEUTRAL_HUE],
+  hint: [0.68, 0.018, DARK_NEUTRAL_HUE],
   normal: { l: 0.8, c: 0.125 },
   bright: { l: 0.89, c: 0.085 },
-  cursor: '#f0f0ed',
+  cursor: '#f1f5f9',
   selection: ['2e', '18'],
 });
 
@@ -215,14 +215,14 @@ const DARK_THEME = generateTheme({
 const LIGHT_THEME = generateTheme({
   canvas: '#ffffff',
   hueAngles: [22, 152, 65, 258, 316, 206],
-  ink: [0.235, 0.004, LIGHT_NEUTRAL_HUE],
-  black: [0.235, 0.004, LIGHT_NEUTRAL_HUE],
-  white: [0.62, 0.004, LIGHT_NEUTRAL_HUE],
-  brightWhite: [0.74, 0.004, LIGHT_NEUTRAL_HUE],
-  hint: [0.485, 0.004, LIGHT_NEUTRAL_HUE],
+  ink: [0.235, 0.012, LIGHT_NEUTRAL_HUE],
+  black: [0.235, 0.012, LIGHT_NEUTRAL_HUE],
+  white: [0.62, 0.009, LIGHT_NEUTRAL_HUE],
+  brightWhite: [0.74, 0.007, LIGHT_NEUTRAL_HUE],
+  hint: [0.485, 0.014, LIGHT_NEUTRAL_HUE],
   normal: { l: 0.48, c: 0.165 },
   bright: { l: 0.52, c: 0.185 },
-  cursor: '#1b1b1a',
+  cursor: '#0f172a',
   selection: ['1f', '12'],
 });
 

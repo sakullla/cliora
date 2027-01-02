@@ -2,7 +2,7 @@ import { changedWorkspace, repositoryPlaces, WORKSPACES_CHANGED } from '../works
 import { FOCUS_REFRESH_INTERVAL } from '../../lib/workspaceEvents';
 import { describeReturnedReview } from './TwiglaneReviewResult';
 import type { BusinessWorkspace, WorkspaceSelection, WorkspaceSessionContext } from '../../types/workspaces';
-import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
@@ -28,7 +28,6 @@ import { broadcastToCandidates, terminalBroadcastInput } from './compare/compare
 import type { SavedAsset } from '../../lib/savedAsset';
 import { SessionDistillDialog, type SessionDistillKind, type SessionDistillRequest } from './SessionDistillDialog';
 import { QuickHandoffDialog, type QuickHandoffLaunchPayload, type QuickHandoffSource } from './QuickHandoffDialog';
-import { WorkbenchQuotaHint, WorkbenchQuotaMark } from './WorkbenchQuotaHint';
 import { buildAcpConversationSummary } from './acp/acpSummary';
 import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
@@ -53,7 +52,7 @@ import { cappedLaunchMode, preferredLaunchMode } from '../../types/launch';
 import { emptyEnvironmentSelection, extractSkippedProtectedKeys, formatSkippedProtectedKeysNotice, normalizeEnvironmentSelection } from '../../lib/envVars';
 import type { PromptContext } from '../../types/prompts';
 import { inferWorkspaceScope } from '../../lib/workspaceScope';
-import { defaultAcpProtocol, launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
+import { defaultAcpProtocol, hasAcpChat, launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 import type { HistorySession } from '../../types/history';
 import type { TerminalSemantics } from '../../adapters/contract';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
@@ -739,7 +738,7 @@ const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 const NO_TEAM_STARTS: TeamStarts = { busy: new Set(), errors: {} };
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, toolSetup, onOpenRecords, onOpenQuotaPlace, onSwitchProfile, onOpenLibrary, onOpenSaved, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, toolSetup, onOpenRecords, onOpenLibrary, onOpenSaved, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -800,8 +799,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   onManageTools: () => void;
   toolSetup: ToolSetup;
   onOpenRecords?: () => void;
-  onOpenQuotaPlace?: ComponentProps<typeof WorkbenchQuotaHint>['onOpenPlace'];
-  onSwitchProfile?: ComponentProps<typeof WorkbenchQuotaHint>['onSwitchProfile'];
   onOpenLibrary?: () => void;
   /** Opens a prompt, memory or Skill that was just saved from a session. */
   onOpenSaved?: (asset: SavedAsset) => void;
@@ -8168,6 +8165,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
         ...(remote ? { remoteIntent: { kind: 'new' as const } } : { taskText: firstTaskLine(payload.prompt) }),
         mode: 'normal',
         interaction: payload.interaction,
+        ...(payload.interaction === 'acp'
+          ? { protocol: defaultAcpProtocol(tools.find((item) => item.id === payload.targetToolId)) }
+          : {}),
         initialPrompt: payload.prompt,
       });
       const opened = await adoptLaunchResult(result);
@@ -8195,6 +8195,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       directory: member.worktreePath || team.workspaceDir || null,
       mode: member.permissionProfile === 'auto_yolo' ? 'yolo' : 'normal',
       interaction: member.launchMode,
+      ...(member.launchMode === 'acp'
+        ? { protocol: defaultAcpProtocol(tools.find((item) => item.id === member.toolId)) }
+        : {}),
       worktreeIntent: member.sharedDirectory || member.worktreePath ? 'given' : 'explicit',
       taskText: `${team.name} · ${member.name}`,
       ...(member.launchMode === 'acp' && trimmedModel
@@ -8541,7 +8544,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
         startedAt[index] = Date.now();
         const descriptor = compareTools.find((tool) => tool.id === candidate.toolId);
         const chat = candidate.interaction === 'acp';
-        if (!descriptor || (chat && descriptor.acp?.state !== 'supported')) throw new Error(t('sessions.launchUnavailable'));
+        if (!descriptor || (chat && !hasAcpChat(descriptor))) throw new Error(t('sessions.launchUnavailable'));
         if (!chat && !terminalPrompt.trim()) throw new Error(t('sessions.compareTerminalNeedsText'));
         const request: LaunchRequest = {
           toolId: candidate.toolId, projectId, sessionId: null, directory: repoDir,
@@ -9142,22 +9145,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       });
     }
   }
-  const quotaRemote = selected ? !!selected.projectId?.startsWith('remote:') || (selected.targetId ?? 'local') !== 'local' : activeTargetId !== 'local';
-  const railFooterSlot = railDocked && railSlim ? <WorkbenchQuotaMark active={active} remote={quotaRemote} onOpenPlace={onOpenQuotaPlace} /> : (
-    <div className={styles.railAuxFooter}>
-      <WorkbenchQuotaHint
-        activeToolId={selected?.toolId ?? null}
-        tools={tools}
-        active={active}
-        directory={selected ? selected.directory ?? '' : null}
-        remote={quotaRemote}
-        onOpenPlace={onOpenQuotaPlace}
-        onOpenTool={onOpenTool}
-        onSwitchProfile={onSwitchProfile}
-      />
-    </div>
-  );
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} footerSlot={railFooterSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} teams={railTeams} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onToggleTeam={toggleTeamCollapsed} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onToggleClosedComparisons={toggleClosedCompares} openCompareId={stageView.kind === 'compare' ? stageView.groupId : null} onOpenCompareSummary={railOpenCompare} onFocusCompareGroup={railFocusCompare} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} teams={railTeams} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onToggleTeam={toggleTeamCollapsed} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onToggleClosedComparisons={toggleClosedCompares} openCompareId={stageView.kind === 'compare' ? stageView.groupId : null} onOpenCompareSummary={railOpenCompare} onFocusCompareGroup={railFocusCompare} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   const narrowSwitcher = !railDocked && showRail && (

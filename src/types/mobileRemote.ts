@@ -424,6 +424,8 @@ export type RelayBridgeStatus = {
   roomId?: string | null;
   lastResponseAt?: number | null;
   nextRetryAt?: number | null;
+  retryAttempt?: number;
+  maxRetryAttempts?: number;
 };
 
 export type QuickTunnelState = 'idle' | 'starting' | 'running' | 'error';

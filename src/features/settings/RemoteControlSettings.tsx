@@ -361,6 +361,18 @@ export function RemoteControlSettings({
     }
   }, [t]);
 
+  const relayStatusDetail = useCallback((relay: MobileRemoteStatus['relay']): string => {
+    const base = relayStateLabel(relay.state);
+    if (relay.state !== 'error') return base;
+    if (relay.nextRetryAt && (relay.maxRetryAttempts ?? 0) > 0 && (relay.retryAttempt ?? 0) > 0) {
+      return `${base} · ${t('settings.mobileRemote.relayRetryProgress', { attempt: relay.retryAttempt, max: relay.maxRetryAttempts })}`;
+    }
+    if (!relay.nextRetryAt && typeof relay.maxRetryAttempts === 'number') {
+      return `${base} · ${t('settings.mobileRemote.relayAutoRetryStopped')}`;
+    }
+    return base;
+  }, [relayStateLabel, t]);
+
   const quickTunnelStateLabel = useCallback((state: QuickTunnelState): string => {
     switch (state) {
       case 'running': return t('settings.mobileRemote.quickTunnelStateRunning');
@@ -1462,7 +1474,7 @@ export function RemoteControlSettings({
               </div>
               <span className={styles.disclosureMeta}>
                 {status.relay.state === 'error' && (
-                  <Badge tone="danger" dot>{relayStateLabel(status.relay.state)}</Badge>
+                  <Badge tone="danger" dot>{relayStatusDetail(status.relay)}</Badge>
                 )}
                 {status.relay.state === 'connecting' && (
                   <Badge tone="info" dot>{relayStateLabel(status.relay.state)}</Badge>
@@ -1777,7 +1789,7 @@ export function RemoteControlSettings({
                               <div className={styles.sectionTitleRow}>
                                 <strong>{t('settings.mobileRemote.customRelayTitle')}</strong>
                                 <Badge tone={relayBadgeTone(status.relay.state)} dot={status.relay.state !== 'disabled'}>
-                                  {`${t('settings.mobileRemote.relayStatusLabel')}: ${relayStateLabel(status.relay.state)}`}
+                                  {`${t('settings.mobileRemote.relayStatusLabel')}: ${relayStatusDetail(status.relay)}`}
                                 </Badge>
                               </div>
                               <p>{t('settings.mobileRemote.customRelayHint')}</p>
