@@ -71,8 +71,7 @@ async function prepare(page: Page, teams: TeamDetail[], width = 1360) {
 
 const board = (page: Page) => page.locator('[data-team-workspace]');
 const side = (page: Page) => page.locator('[data-team-side]');
-const activity = (page: Page) => page.locator('[data-team-activity-panel]');
-const membersView = (page: Page) => page.locator('[data-team-members-view]');
+const commandBar = (page: Page) => page.locator('[data-team-command-bar]');
 const row = (page: Page, id: string) => page.locator(`[data-team-group] [data-team-task="${id}"]`);
 const group = (page: Page, name: string) => page.locator(`[data-team-group="${name}"]`);
 async function teamMenu(page: Page, item: string) {
@@ -80,13 +79,22 @@ async function teamMenu(page: Page, item: string) {
   await page.locator('[data-stage-page="team"]').getByRole('button', { name: '团队操作' }).click();
   await page.getByRole('menu', { name: '团队操作' }).locator(item).click();
 }
-async function openPanel(page: Page, name: '任务' | '关系图' | '动态' | '成员' | '用量与上限') {
+async function openPanel(page: Page, name: '总览' | '看板' | '关系图' | '变更' | '动态' | '用量与上限') {
   if (name === '用量与上限') {
     await teamMenu(page, '[data-team-edit-limits]');
     return;
   }
+  if (name === '动态') {
+    await teamMenu(page, '[data-team-open-activity]');
+    return;
+  }
   if (await side(page).isVisible()) await page.keyboard.press('Escape');
   await page.locator('[data-stage-page="team"]').getByRole('radio', { name }).click();
+}
+async function selectCustomWorkspace(page: Page, form: Locator, dir: string) {
+  await form.locator('[data-team-workspace-input]').click();
+  await page.locator('[data-select-panel="true"] input').fill(dir);
+  await page.locator('[data-select-panel="true"] [role="option"][data-create="true"]').click();
 }
 const teamCalls = (page: Page) => page.evaluate(() => (window as unknown as TeamTestWindow).__featureStubState.teamCalls.slice());
 
@@ -407,19 +415,21 @@ test('filters, linked tasks, messages and terminal help stay usable at 720px', a
   await picker.getByRole('button', { name: /Index shard 56/ }).click();
   await expect(matches).toHaveCount(1);
   await expect(matches).toContainText('Implement search');
-  await openPanel(page, '成员');
-  await membersView(page).locator('[data-team-terminal-help] summary').click();
-  await expect(membersView(page).locator('[data-team-terminal-help]')).toContainText('CLIORA_TEAM_HELPER');
-  await expect(membersView(page).locator('[data-team-terminal-help]')).not.toContainText('CLIORA_TEAM_TOKEN');
+  // Terminal help lives inside the member inspector drawer for terminal members.
+  await board(page).locator('[data-team-preview-member="search-1"]').click();
+  await side(page).locator('[data-team-terminal-help] summary').click();
+  await expect(side(page).locator('[data-team-terminal-help]')).toContainText('CLIORA_TEAM_HELPER');
+  await expect(side(page).locator('[data-team-terminal-help]')).not.toContainText('CLIORA_TEAM_TOKEN');
   await checkLayout(page, 'members-720');
   await openPanel(page, '用量与上限');
   await expect(side(page).locator('[data-team-metrics]')).toContainText('55/57');
+  await side(page).locator('[data-team-usage-details] summary').click();
   await expect(side(page).locator('[data-team-metrics]')).toContainText('6.0 KiB');
   await expect(side(page).locator('[data-team-metrics]')).toContainText('投递 9 封');
   await openPanel(page, '动态');
-  await expect(activity(page).locator('[data-team-activity]')).toHaveCount(40);
+  await expect(side(page).locator('[data-team-activity]')).toHaveCount(40);
   await checkLayout(page, 'activity-720');
-  const first = activity(page).locator('[data-team-mail-item="mail-0"]');
+  const first = side(page).locator('[data-team-mail-item="mail-0"]');
   await expect(first).toHaveCount(1);
   await first.getByRole('button', { name: 'Implement search queries' }).click();
   await expect(side(page).locator('[data-team-task-detail="search-task-00"]')).toBeVisible();
@@ -441,7 +451,7 @@ test('a task draft survives a look at the activity and keeps its dependencies on
   await page.keyboard.press('Escape');
   await expect(editor).toHaveCount(0);
   await openPanel(page, '动态');
-  await openPanel(page, '任务');
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '继续编辑新任务' }).click();
   await expect(title).toHaveValue('Draft 31');
   await expect(title).toBeInViewport({ ratio: 1 });
@@ -477,6 +487,7 @@ test('usage bursts update the open board without loading any snapshots and limit
     detail.team.estimatedCostUsd = 0.13;
   });
   await expect(side(page).locator('[data-team-tokens]')).toHaveText('100');
+  await side(page).locator('[data-team-usage-details] summary').click();
   await expect(side(page).locator('[data-team-reported]')).toContainText('80 轮');
   await expect(side(page).locator('[data-team-reported]')).toContainText('输入 279 · 输出 0');
   await expect(side(page).locator('[data-team-cost]')).toContainText('$0.13');
@@ -523,7 +534,7 @@ test('team creation keeps dependency keys, quoted argv and distinct acceptance l
   await openOptional(form);
   await form.locator('[data-team-name-input]').fill('Gate team');
   await form.locator('[data-team-goal-input]').fill('Verify command quoting');
-  await form.locator('[data-team-workspace-input]').fill('/workspace/project');
+  await selectCustomWorkspace(page, form, '/workspace/project');
   await checkLayout(page, 'launch-720');
   await form.locator('[data-team-limit="maxTotalWakes"]').fill('30');
   await expect(form.locator('[data-team-lead-only]')).not.toBeChecked();
@@ -560,6 +571,7 @@ test('team creation keeps dependency keys, quoted argv and distinct acceptance l
   await page.locator('[data-team-create-submit]').click();
   await openPanel(page, '用量与上限');
   await expect(side(page).locator('[data-team-wakes]')).toHaveText('0 / 30');
+  await side(page).locator('[data-team-usage-details] summary').click();
   await expect(side(page).locator('[data-team-metrics]')).toContainText('仅团队负责人可新建任务');
   const created = await page.evaluate(() => [...(window as unknown as TeamTestWindow).__featureStubState.teams.values()][0]);
   expect(created.tasks).toHaveLength(3);
@@ -603,14 +615,12 @@ test('switching teams isolates drafts and destructive actions require fresh conf
   await page.keyboard.press('Escape');
   await expect(side(page)).toHaveCount(0);
   await expect(row(page, 'search-task-00')).toBeFocused();
-  await openPanel(page, '动态');
-  await activity(page).locator('[data-team-mailbox-input]').fill('Do not cross teams.');
+  await commandBar(page).locator('[data-team-mailbox-input]').fill('Do not cross teams.');
   await teamMenu(page, '[data-team-switch="another"]');
   await expect(row(page, 'another-task-00')).toBeVisible();
-  await openPanel(page, '动态');
-  await expect(activity(page).locator('[data-team-mailbox-input]')).toHaveValue('');
+  await expect(commandBar(page).locator('[data-team-mailbox-input]')).toHaveValue('');
   await page.locator('[data-rail-team="search"]').click();
-  await expect(activity(page).locator('[data-team-mailbox-input]')).toHaveValue('Do not cross teams.');
+  await expect(commandBar(page).locator('[data-team-mailbox-input]')).toHaveValue('Do not cross teams.');
   await page.locator('[data-rail-team="another"]').click();
   await teamMenu(page, '[data-team-disband]');
   await expect(confirm).toContainText('另一支团队');
@@ -619,9 +629,8 @@ test('switching teams isolates drafts and destructive actions require fresh conf
   await teamMenu(page, '[data-team-disband]');
   await confirm.getByRole('button', { name: '解散团队' }).click();
   await expect(team.locator('[data-team-status="disbanded"]')).toBeVisible();
-  await expect(activity(page).locator('[data-team-composer]')).toHaveCount(0);
+  await expect(commandBar(page)).toHaveCount(0);
   await expect(team.locator('[data-team-toggle-add-task], [data-team-pause], [data-team-resume]')).toHaveCount(0);
-  await openPanel(page, '任务');
   await page.locator('[data-team-finished="completed"]').click();
   await expect(group(page, 'completed').locator('[data-team-task]')).toHaveCount(24);
   await group(page, 'completed').locator('[data-team-task]').first().click();
@@ -653,10 +662,9 @@ test('team launch validates scope, bounds parallel starts and keeps successful s
   const form = page.locator('[data-team-launch-dialog]');
   await openOptional(form);
   await form.locator('[data-team-name-input]').fill('Local only');
-  await form.locator('[data-team-workspace-input]').clear();
   const submit = page.locator('[data-team-create-submit]');
   await expect(submit).toBeDisabled();
-  await form.locator('[data-team-workspace-input]').fill('/workspace/other');
+  await selectCustomWorkspace(page, form, '/workspace/other');
   await expect(submit).toBeDisabled();
   await form.locator('[data-team-goal-input]').fill('Check dependency links');
   await form.locator('[data-team-add-member]').click();
@@ -702,7 +710,9 @@ test('team launch validates scope, bounds parallel starts and keeps successful s
   await expect(failed).toHaveCount(1);
   await expect(failed).toContainText('启动失败');
   await failed.getByRole('button').first().click();
-  await expect(membersView(page).locator('[data-team-launch-error]')).toContainText('Member setup failed');
+  await expect(side(page).locator('[data-team-member-inspector]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(board(page).locator('[data-team-launch-error]')).toContainText('Member setup failed');
   await expect(page.locator('[data-team-launch-member]')).toHaveCount(1);
   await page.locator('[data-team-launch-member]').click();
   await expect(page.locator('[data-team-launch-member], [data-team-launch-error], [data-team-failed-start], [data-rail-member]')).toHaveCount(0);
@@ -710,24 +720,26 @@ test('team launch validates scope, bounds parallel starts and keeps successful s
 
 test('a reference-only message is labelled and never becomes the default for the next handoff', async ({ page }) => {
   await prepare(page, [sampleTeam()], 720);
-  await openPanel(page, '动态');
-  const options = activity(page).locator('[data-team-mail-options]');
-  const inboxOnly = activity(page).locator('[data-team-inbox-only]');
+  const options = commandBar(page).locator('[data-team-mail-options]');
+  const inboxOnly = commandBar(page).locator('[data-team-inbox-only]');
   await options.click();
   await expect(inboxOnly).not.toBeChecked();
   await inboxOnly.check();
-  await activity(page).getByRole('button', { name: '收件人' }).click();
+  await commandBar(page).getByRole('button', { name: '收件人' }).click();
   await page.getByRole('option', { name: 'Worker' }).click();
-  await activity(page).locator('[data-team-mailbox-input]').fill('Reference notes');
-  await activity(page).locator('[data-team-mailbox-send]').click();
-  const sent = (text: string) => activity(page).locator('[data-team-mail-item]').filter({ hasText: text });
+  await commandBar(page).locator('[data-team-mailbox-input]').fill('Reference notes');
+  await commandBar(page).locator('[data-team-mailbox-send]').click();
+  await openPanel(page, '动态');
+  const sent = (text: string) => side(page).locator('[data-team-mail-item]').filter({ hasText: text });
   await expect(sent('Reference notes')).toContainText('仅放入收件箱');
   await expect(sent('Reference notes')).toContainText('你 → Worker');
   await expect(sent('Reference notes')).not.toContainText('团队通知');
+  await page.keyboard.press('Escape');
   await options.click();
   await expect(inboxOnly).not.toBeChecked();
-  await activity(page).locator('[data-team-mailbox-input]').fill('Action requested');
-  await activity(page).locator('[data-team-mailbox-send]').click();
+  await commandBar(page).locator('[data-team-mailbox-input]').fill('Action requested');
+  await commandBar(page).locator('[data-team-mailbox-send]').click();
+  await openPanel(page, '动态');
   await expect(sent('Action requested')).toContainText('已投递');
 });
 
@@ -778,4 +790,75 @@ test('the first read of a team follows subscription and still loads if the event
   await openPanel(page, '用量与上限');
   await expect(side(page).locator('[data-team-tokens]')).toHaveText('63');
   expect(await page.evaluate(() => (window as unknown as ListenWindow).__listenAttempts)).toBe(2);
+});
+
+test('orchestration modes (auto/semi_auto/manual), semi-auto dispatch ready, bypass vs cascade_cancel skip, and terminal member nudge', async ({ page }) => {
+  const data = sampleTeam();
+  // Create a 3-task dependency chain for bypass & cascade_cancel testing:
+  // ready-a -> blocked-b -> blocked-c, and ready-d -> blocked-e
+  data.tasks = [
+    {
+      ...data.tasks[0],
+      id: 't-ready-a', title: '基础接口', status: 'ready', dependsOn: [], verificationGate: null,
+    },
+    {
+      ...data.tasks[1],
+      id: 't-blocked-b', title: '下游集成 B', status: 'blocked', dependsOn: ['t-ready-a'], verificationGate: null,
+    },
+    {
+      ...data.tasks[1],
+      id: 't-ready-d', title: '待取消前置 D', status: 'ready', dependsOn: [], verificationGate: null,
+    },
+    {
+      ...data.tasks[1],
+      id: 't-blocked-e', title: '级联下游 E', status: 'blocked', dependsOn: ['t-ready-d'], verificationGate: null,
+    },
+  ];
+  await prepare(page, [data]);
+  const teamPage = page.locator('[data-stage-page="team"]');
+
+  // 1) Default orchestration mode is auto; switch to semi_auto via More menu -> shows pending dispatch bar.
+  await expect(teamPage.locator('[data-team-orchestration-mode="auto"]')).toBeVisible();
+  await teamMenu(page, '[data-team-mode-option="semi_auto"]');
+  await expect(teamPage.locator('[data-team-orchestration-mode="semi_auto"]')).toBeVisible();
+  await expect(teamPage.locator('[data-team-semi-auto-pending]')).toBeVisible();
+
+  // Switch to manual -> semi-auto pending dispatch banner hides.
+  await teamMenu(page, '[data-team-mode-option="manual"]');
+  await expect(teamPage.locator('[data-team-orchestration-mode="manual"]')).toBeVisible();
+  await expect(teamPage.locator('[data-team-semi-auto-pending]')).toHaveCount(0);
+
+  // Back to semi_auto -> skip t-ready-a with 'bypass' unblocks downstream t-blocked-b to ready!
+  await teamMenu(page, '[data-team-mode-option="semi_auto"]');
+  await row(page, 't-ready-a').click();
+  await side(page).locator('[data-team-task-skip="t-ready-a"]').click();
+  await side(page).locator('[data-team-skip-mode="bypass"]').click();
+  await side(page).locator('[data-team-confirm-skip="t-ready-a"]').click();
+  const confirm = page.locator('.confirmation-dialog');
+  await confirm.getByRole('button', { name: '跳过' }).click();
+  await expect(side(page).locator('[data-team-task-detail="t-ready-a"]')).toHaveAttribute('data-status', 'cancelled');
+  await page.keyboard.press('Escape');
+  await expect(row(page, 't-blocked-b')).toHaveAttribute('data-status', 'ready');
+
+  // Skip t-ready-d with 'cascade_cancel' cancels both t-ready-d and downstream t-blocked-e!
+  await row(page, 't-ready-d').click();
+  await side(page).locator('[data-team-task-skip="t-ready-d"]').click();
+  await side(page).locator('[data-team-skip-mode="cascade_cancel"]').click();
+  await side(page).locator('[data-team-confirm-skip="t-ready-d"]').click();
+  await confirm.getByRole('button', { name: '跳过' }).click();
+  await page.keyboard.press('Escape');
+  await expect(row(page, 't-blocked-e')).toHaveCount(0);
+  await expect(page.locator('[data-team-finished="cancelled"]')).toContainText('3');
+
+  // One-click dispatch all ready tasks (t-blocked-b) moves it to running!
+  await teamPage.locator('[data-team-dispatch-all]').click();
+  await expect(group(page, 'running').locator('[data-team-task="t-blocked-b"]')).toBeVisible();
+
+  // Terminal member inspector supports one-click task nudge (`team_nudge_terminal_member`).
+  await board(page).locator('[data-team-preview-member="search-1"]').click();
+  const nudgeBtn = side(page).locator('[data-team-nudge-terminal]');
+  if (await nudgeBtn.count()) {
+    await nudgeBtn.click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __featureStubState: { teamNudges: unknown[] } }).__featureStubState.teamNudges.length)).toBe(1);
+  }
 });

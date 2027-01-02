@@ -62,23 +62,34 @@ test('switched off, saved teams have no entry and are not read; the settings row
   await expect(page.locator('[data-stage-agent-team]')).toHaveCount(0);
   await page.keyboard.press('Escape');
   const palette = await openSwitch(page);
-  await expect(palette.getByRole('option')).toHaveCount(1);
-  await expect(palette.getByRole('option')).toContainText('Agent 团队');
+  const teamOption = palette.getByRole('option', { name: /^Agent 团队/ });
+  await expect(teamOption).toHaveCount(1);
   expect(await teamCalls(page)).toEqual([]);
 
-  await palette.getByRole('option').click();
+  await teamOption.click();
   const settings = page.getByRole('dialog', { name: '设置' });
   const row = settings.locator('#settings-agent-teams');
   const toggle = row.getByRole('switch', { name: 'Agent 团队' });
+  const autoResumeToggle = row.locator('[data-agent-team-auto-resume]').getByRole('switch');
   await expect(row).toBeInViewport();
   await expect(row).toContainText('用量高于单个会话');
-  await expect(row.locator('[data-agent-team-count="3"]')).toContainText('需要逐个手动继续');
+  await expect(row.locator('[data-agent-team-count="3"]')).toContainText('手动继续或一键恢复');
   await expect(toggle).not.toBeChecked();
+  await expect(autoResumeToggle).not.toBeChecked();
+  await expect(autoResumeToggle).toBeDisabled();
   // The one read while off: how many teams are saved.
   expect(await teamCalls(page)).toEqual(['team_list']);
 
   await toggle.click();
   await expect(toggle).toBeChecked();
+  // Auto-resume stays off by default even after enabling Agent Teams, and can be toggled on/off.
+  await expect(autoResumeToggle).toBeEnabled();
+  await expect(autoResumeToggle).not.toBeChecked();
+  await autoResumeToggle.click();
+  await expect(autoResumeToggle).toBeChecked();
+  expect(await page.evaluate(() => (window as unknown as { __featureStubState: { agentTeamsAutoResume: boolean } }).__featureStubState.agentTeamsAutoResume)).toBe(true);
+  await autoResumeToggle.click();
+  await expect(autoResumeToggle).not.toBeChecked();
   await expect.poll(() => statuses(page)).toEqual(['paused', 'paused', 'completed']);
   await page.evaluate(() => {
     for (const { team } of (window as unknown as StubWindow).__featureStubState.teams.values()) if (team.status === 'paused') team.status = 'active';
@@ -126,7 +137,7 @@ test('switched off, saved teams have no entry and are not read; the settings row
   expect(await teamCalls(page)).toEqual([]);
 
   // On again: the teams are back and still paused, and the view does not reopen by itself.
-  await (await openSwitch(page)).getByRole('option').click();
+  await (await openSwitch(page)).getByRole('option', { name: /^Agent 团队/ }).click();
   await toggle.click();
   await expect(toggle).toBeChecked();
   await page.keyboard.press('Escape');
@@ -134,6 +145,107 @@ test('switched off, saved teams have no entry and are not read; the settings row
   await expect(teamPage(page)).toHaveCount(0);
   await trigger(page).click();
   await expect(teamPage(page).locator('[data-team-status="paused"]')).toBeVisible();
+});
+
+test('sidebar team section shows active progress, multi-pane grid shortcut, sessionsRead retry, and collapsible history archive with clone and delete warning', async ({ page }) => {
+  const activeDetail = team('live-team', 'active');
+  activeDetail.team.name = '核心交付队';
+  activeDetail.members = [
+    {
+      id: 'lm0', teamId: 'live-team', name: '规划', role: '规划', rolePrompt: '', isLead: true, toolId: 'codex',
+      launchMode: 'acp', model: null, permissionProfile: 'workspace_safe', sessionId: 'a1', worktreePath: null,
+      sharedDirectory: true, status: 'idle', transportMode: 'mcp', autoWakeCount: 0, tokensUsed: 0, estimatedCostUsd: 0,
+      lastActiveAt: null, createdAt: 1, updatedAt: 1,
+    },
+    {
+      id: 'lm1', teamId: 'live-team', name: '后端', role: '实现', rolePrompt: '', isLead: false, toolId: 'codex',
+      launchMode: 'acp', model: null, permissionProfile: 'workspace_safe', sessionId: 'b1', worktreePath: '/workspace/.wt/lm1',
+      sharedDirectory: false, status: 'busy', transportMode: 'mcp', autoWakeCount: 0, tokensUsed: 0, estimatedCostUsd: 0,
+      lastActiveAt: null, createdAt: 1, updatedAt: 1,
+    },
+    {
+      id: 'lm2', teamId: 'live-team', name: '复核', role: '复核', rolePrompt: '', isLead: false, toolId: 'codex',
+      launchMode: 'acp', model: null, permissionProfile: 'workspace_safe', sessionId: null, worktreePath: null,
+      sharedDirectory: true, status: 'idle', transportMode: 'mcp', autoWakeCount: 0, tokensUsed: 0, estimatedCostUsd: 0,
+      lastActiveAt: null, createdAt: 1, updatedAt: 1,
+    },
+  ];
+
+  const doneDetail = team('archived-done', 'completed');
+  doneDetail.team.name = '已验收归档队';
+  doneDetail.team.goal = '完成历史归档与克隆验证';
+  doneDetail.members = [
+    {
+      id: 'am0', teamId: 'archived-done', name: '历史执行', role: '实现', rolePrompt: '执行者', isLead: true, toolId: 'codex',
+      launchMode: 'acp', model: 'gpt-5.4', permissionProfile: 'workspace_safe', sessionId: null, worktreePath: '/workspace/.wt/am0',
+      sharedDirectory: false, status: 'stopped', transportMode: 'mcp', autoWakeCount: 0, tokensUsed: 0, estimatedCostUsd: 0,
+      lastActiveAt: null, createdAt: 1, updatedAt: 1,
+    },
+  ];
+
+  await installAcpMock(page, { conversations: [talk('a1', '甲'), talk('b1', '乙')] });
+  await installDesktopFeatureStubs(page, {
+    agentTeamsEnabled: true,
+    teams: [activeDetail, doneDetail],
+  });
+  // Fail the first list_workbench_sessions call so sessionsRead enters 'failed' with retry affordance.
+  await page.addInitScript(() => {
+    const api = (window as unknown as StubWindow).__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    let failedOnce = false;
+    api.invoke = async (command, args) => {
+      if (command === 'list_workbench_sessions' && !failedOnce) {
+        failedOnce = true;
+        throw { code: 'native_error', message: '会话列表读取超时', action: '' };
+      }
+      return invoke(command, args);
+    };
+  });
+  await openWorkbench(page);
+
+  const section = page.locator('[data-rail-teams-section]');
+  await expect(section).toBeVisible();
+  await expect(section.locator('[data-rail-teams-sessions-read="failed"]')).toBeVisible();
+  await expect(section.locator('[data-rail-team-sync="failed"]')).toBeVisible();
+  await expect(section.locator('[data-rail-member="lm2"]')).toHaveAttribute('data-sessions-read', 'failed');
+  await expect(section.locator('[data-rail-member="lm2"]')).not.toContainText('未启动');
+  await section.locator('[data-rail-teams-retry]').click();
+  await expect(section).toHaveAttribute('data-sessions-read', 'known');
+
+  // Active team shows 2/3 live progress and one-click multi-pane grid trigger.
+  await expect(section.locator('[data-group="team:live-team"]')).toContainText('2/3');
+  const gridBtn = section.locator('[data-rail-team-grid="live-team"]');
+  await expect(gridBtn).toBeAttached();
+  await gridBtn.click({ force: true });
+  await expect(page.locator('[data-grid-topology]')).toHaveAttribute('data-grid-topology', '2h');
+
+  // Collapsible archived history section: expand, view read-only history, clone into launch form, and delete with worktree warning.
+  const archiveGroup = page.locator('[data-group="archived-teams"]');
+  await expect(archiveGroup).toBeVisible();
+  await archiveGroup.locator('[data-group-toggle="archived-teams"]').click();
+  const archivedRow = archiveGroup.locator('[data-rail-archived-team="archived-done"]');
+  await expect(archivedRow).toBeVisible();
+
+  // Open archived team in read-only view.
+  await archivedRow.locator('[data-rail-team="archived-done"]').click();
+  await expect(teamPage(page).locator('[data-team-status="completed"]')).toBeVisible();
+  await expect(teamPage(page).locator('[data-team-command-bar]')).toHaveCount(0);
+
+  // Clone archived team pre-fills TeamLaunchDialog with cloned roster & model (goal starts blank for the new mission).
+  await archivedRow.locator('[data-rail-team-clone="archived-done"]').click({ force: true });
+  const form = page.locator('[data-stage-page="team-new"]');
+  await expect(form).toBeVisible();
+  await expect(form.locator('[data-team-member-draft="0"]')).toContainText('历史执行');
+  await expect(form.locator('[data-team-member-draft="0"]')).toContainText('gpt-5.4');
+  await form.locator('[data-stage-back]').click();
+
+  // Delete archived team prompts with worktree warning before calling team_delete.
+  await archivedRow.locator('[data-rail-team-delete="archived-done"]').click({ force: true });
+  const confirm = page.locator('.confirmation-dialog');
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText('工作树');
+  await confirm.getByRole('button', { name: /删除/ }).click();
+  await expect(archiveGroup).toHaveCount(0);
 });
 
 test('the settings search finds the switch', async ({ page }) => {

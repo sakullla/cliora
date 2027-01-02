@@ -5,10 +5,16 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { translationResources } from '../../src/i18n/catalog.ts';
 import { groupRailSessions } from '../../src/features/sessions/railGroups.ts';
-import { memberStart, suggestedTools, teamLimitUse, wakeLimitReached } from '../../src/features/team/teamModel.ts';
+import {
+  isTeamRestartInterrupted, memberStart, partitionTeamsByLifecycle, resolveMemberDisplayState,
+  suggestedTools, teamLimitUse, wakeLimitReached,
+} from '../../src/features/team/teamModel.ts';
 import { findMentions, insertMention, mailRecipient, mentionAt, mentionChoices } from '../../src/features/team/workspace/mentions.ts';
 import {
-  BROADCAST, canRelease, changeTeamView, clearSentMail, EMPTY_MAIL, groupTasks, listQuery, messageExcerpt, messageLabel, newTeamViewMemory, readOverviewPages, teamWaits,
+  aggregateTeamChanges, BROADCAST, canRelease, changeTeamView, clearSentMail, EMPTY_MAIL,
+  evaluateKanbanTransition, filterActivityItems, groupTasks, groupTasksIntoKanban, listQuery,
+  messageExcerpt, messageLabel, newTeamViewMemory, readOverviewPages, selectPreferredChangeTarget,
+  teamAttentionReason, teamWaits, writeTeamMailDraft,
 } from '../../src/features/team/workspace/workspaceModel.ts';
 
 const task = (id, status, extra = {}) => ({ id, status, title: id, conflict: null, startedAt: null, claimedByMemberId: null, ...extra });
@@ -295,4 +301,106 @@ test('frontend sources never gate ACP chat capability on acp.state === supported
     [],
     `use hasAcpChat(descriptor) instead of checking acp.state === 'supported': ${offenders.join(', ')}`,
   );
+});
+
+test('kanban grouping, legal transitions, restart-interrupted distinction and member display states match R1/R2/R3', () => {
+  const rows = [
+    task('a', 'ready', { openDependencies: 0, gateKind: null }),
+    task('b', 'blocked', { openDependencies: 1, gateKind: null }),
+    task('c', 'in_progress', { startedAt: 10, claimedByMemberId: 'm1', gateKind: null }),
+    task('d', 'verifying', { startedAt: 10, claimedByMemberId: 'm1', gateKind: 'command' }),
+    task('e', 'failed', { gateKind: null }),
+    task('f', 'completed', { gateKind: null }),
+  ];
+  const cols = groupTasksIntoKanban(rows);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(cols).map(([k, list]) => [k, list.map((item) => item.id)])),
+    { todo: ['a', 'b'], in_progress: ['c'], review: ['d', 'e'], done: ['f'] },
+  );
+  assert.deepEqual(evaluateKanbanTransition(rows[0], 'in_progress'), { allowed: true, action: 'dispatch' });
+  assert.deepEqual(evaluateKanbanTransition(rows[1], 'in_progress'), { allowed: false, reason: 'blocked_dependencies' });
+  assert.deepEqual(evaluateKanbanTransition(rows[3], 'done'), { allowed: true, action: 'release' });
+  assert.deepEqual(evaluateKanbanTransition(rows[4], 'in_progress'), { allowed: true, action: 'retry' });
+  assert.deepEqual(evaluateKanbanTransition(rows[0], 'done'), { allowed: true, action: 'skip' });
+  assert.deepEqual(evaluateKanbanTransition(rows[0], 'in_progress', { readOnly: true }), { allowed: false, reason: 'read_only' });
+
+  const interrupted = { status: 'paused', config: { preRestartActive: true } };
+  const manualPaused = { status: 'paused', config: { preRestartActive: false } };
+  assert.equal(isTeamRestartInterrupted(interrupted), true);
+  assert.equal(isTeamRestartInterrupted(manualPaused), false);
+  assert.equal(teamAttentionReason(interrupted, false), 'interrupted');
+  assert.equal(teamAttentionReason(manualPaused, false), null);
+
+  // sessionsRead loading/failed prevents mislabeling a bound member as ended/not started.
+  const boundMember = { id: 'm1', sessionId: 's1', status: 'idle', lastSessionId: null, nativeSessionId: null };
+  assert.equal(resolveMemberDisplayState({ member: boundMember, teamInterrupted: false, session: null, sessionsRead: 'loading' }), 'unknown');
+  assert.equal(resolveMemberDisplayState({ member: boundMember, teamInterrupted: false, session: null, sessionsRead: 'failed' }), 'unknown');
+  // Restart-interrupted member without live session shows interrupted_resumable rather than stopped.
+  const resumedCandidate = { id: 'm2', sessionId: null, status: 'paused', lastSessionId: 'old-s', nativeSessionId: 'nat-1' };
+  assert.equal(resolveMemberDisplayState({ member: resumedCandidate, teamInterrupted: true, session: null, sessionsRead: 'known' }), 'interrupted_resumable');
+
+  const partitioned = partitionTeamsByLifecycle([
+    { id: 't1', status: 'active' },
+    { id: 't2', status: 'paused' },
+    { id: 't3', status: 'completed' },
+    { id: 't4', status: 'disbanded' },
+  ]);
+  assert.deepEqual(partitioned.active.map((t) => t.id), ['t1', 't2']);
+  assert.deepEqual(partitioned.archived.map((t) => t.id), ['t3', 't4']);
+});
+
+test('multi-worktree change aggregation detects cross-worktree overlaps and picks preferred Twiglane target', () => {
+  const members = [
+    { id: 'm0', name: '规划', worktreePath: null, sharedDirectory: true },
+    { id: 'm1', name: '后端', worktreePath: '/repo/.wt/m1', sharedDirectory: false },
+    { id: 'm2', name: '前端', worktreePath: '/repo/.wt/m2', sharedDirectory: false },
+  ];
+  const file = (path, additions = 10, deletions = 2) => ({
+    path, oldPath: null, status: 'modify', staged: false, unstaged: true, additions, deletions,
+  });
+  const aggregated = aggregateTeamChanges(
+    { workspaceDir: '/repo' },
+    members,
+    {
+      '/repo': { available: true, branch: 'main', truncated: false, files: [] },
+      '/repo/.wt/m1': { available: true, branch: 'team/m1', truncated: false, files: [file('src/shared.ts', 12, 3), file('src/api.ts', 20, 1)] },
+      '/repo/.wt/m2': { available: true, branch: 'team/m2', truncated: false, files: [file('src/shared.ts', 8, 4)] },
+    },
+  );
+  assert.deepEqual(aggregated.conflictPaths, ['src/shared.ts']);
+  assert.equal(aggregated.totalFiles, 3);
+  assert.equal(aggregated.totalAdditions, 40);
+  assert.equal(aggregated.totalDeletions, 8);
+  assert.equal(aggregated.files[0].crossWorktreeConflict, true);
+  assert.equal(selectPreferredChangeTarget(aggregated)?.directory, '/repo/.wt/m1');
+});
+
+test('activity denoising folds mechanical prompts by default and TeamCommandBar preserves R11 zero-reflow guards', () => {
+  const items = [
+    { kind: 'message', at: 100, message: { id: 'm1', kind: 'handoff', fromMemberId: null, toMemberId: 'm0', taskId: null }, task: null },
+    { kind: 'message', at: 101, message: { id: 'm2', kind: 'direct', fromMemberId: null, toMemberId: 'm1', taskId: null }, task: null },
+    { kind: 'task_started', at: 102, task: { id: 't1', title: 'T1', status: 'in_progress' }, memberId: 'm1' },
+  ];
+  const denoised = filterActivityItems(items, { showSystem: false, kind: 'all' });
+  assert.equal(denoised.hiddenSystemCount, 1);
+  assert.equal(denoised.visible.length, 2);
+  const full = filterActivityItems(items, { showSystem: true, kind: 'all' });
+  assert.equal(full.hiddenSystemCount, 0);
+  assert.equal(full.visible.length, 3);
+
+  const mem = newTeamViewMemory();
+  let notified = 0;
+  mem.listeners.add(() => { notified += 1; });
+  writeTeamMailDraft(mem, { ...EMPTY_MAIL, body: 'silent draft' });
+  assert.equal(notified, 0, 'writeTeamMailDraft must not notify full-workspace listeners');
+  assert.equal(mem.state.mail.body, 'silent draft');
+
+  const root = new URL('../../', import.meta.url);
+  const commandBarSrc = readFileSync(new URL('src/features/team/workspace/TeamCommandBar.tsx', root), 'utf8');
+  const workspaceSrc = readFileSync(new URL('src/features/team/workspace/TeamWorkspace.tsx', root), 'utf8');
+  assert.match(commandBarSrc, /\bmemo\(/, 'TeamCommandBar should be wrapped in React.memo');
+  assert.match(commandBarSrc, /commandInputMirror/, 'TeamCommandBar should use CSS Grid mirror auto-sizing');
+  assert.match(commandBarSrc, /hasMentionTrigger/, 'TeamCommandBar should short-circuit mention scanning when no @ is present');
+  assert.doesNotMatch(commandBarSrc, /\.scrollHeight\b/, 'TeamCommandBar must not trigger JS scrollHeight reflow on keystrokes');
+  assert.match(workspaceSrc, /\['overview',\s*'board',\s*'graph',\s*'changes'\]/, 'TeamWorkspace must expose the 4 Command Center views');
 });

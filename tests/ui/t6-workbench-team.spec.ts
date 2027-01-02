@@ -67,16 +67,16 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await mc.locator('[data-team-submit-task]').click();
     await expect(mc.locator('[data-team-tasks-panel]')).toContainText('Verify regression suite');
 
-    // The members show their CLI and mode, and NO inline Git commit/merge/PR (R13).
-    await mc.getByRole('radio', { name: '成员' }).click();
+    // The members live in the overview live roster, and NO inline Git commit/merge/PR (R10).
     await expect(mc.locator('[data-team-members-panel]')).toBeVisible();
     await expect(mc.locator('[data-team-members-panel]')).not.toContainText(/Commit|Merge|Create PR|提交代码|合并分支/);
 
-    // Send a message.
-    await mc.getByRole('radio', { name: '动态' }).click();
+    // Send a message via the permanent bottom command bar and verify it in the Activity inspector drawer.
     await mc.locator('[data-team-mailbox-input]').fill('Please review the paths before editing.');
     await mc.locator('[data-team-mailbox-send]').click();
+    await mc.locator('[data-team-open-activity-inline]').click();
     await expect(mc.locator('[data-team-feed]')).toContainText('Please review the paths before editing.');
+    await page.keyboard.press('Escape');
 
     // Verify responsive width at 720px has no horizontal page overflow.
     await page.setViewportSize({ width: 720, height: 820 });
@@ -583,11 +583,13 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await openOptional(dialog);
     await dialog.locator('[data-team-name-input]').fill('Review Gate Squad');
     await dialog.locator('[data-team-member-more="0"]').click();
-    await dialog.locator('[data-team-member-model="0"]').fill('gpt-5.4');
+    await dialog.locator('[data-team-member-model="0"]').click();
+    await page.locator('[data-select-panel="true"] input').fill('gpt-5.4');
+    await page.locator('[data-select-panel="true"] [role="option"]').first().click();
     await dialog.locator('[data-team-member-role-prompt="0"]').fill('Lead architect');
     await dialog.locator('[data-team-member-more="1"]').click();
 
-    // Switch member #2 to Terminal mode so we also verify Inspect Diff is gated for terminal members.
+    // Switch member #2 to Terminal mode.
     await dialog.locator('[data-team-member-draft="1"]').getByRole('radio', { name: '终端' }).click();
 
     // Add task with Reviewer gate.
@@ -606,14 +608,13 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await expect(mc.locator('[data-team-task-detail]')).toContainText(/由 .+ 复核/);
     await page.keyboard.press('Escape');
 
-    // Members: one that is not started says so in quiet words and offers the start.
-    await mc.getByRole('radio', { name: '成员' }).click();
+    // Members live in the Overview live roster: one that is not started says so in quiet words and offers start.
     const memberCards = mc.locator('[data-team-member-card]');
     await expect(memberCards).toHaveCount(3);
     await expect(memberCards.first().locator('[data-team-member-model-badge]')).toContainText('gpt-5.4');
     await expect(memberCards.first().locator('[data-team-member-status="not_started"]')).toHaveAttribute('data-tone', 'quiet');
 
-    // Manually launch ACP member #0 -> sends acpInitialSettings model, systemPrompt rolePrompt and uses the member’s workspace_safe profile during launch.
+    // Manually launch ACP member #0 -> sends acpInitialSettings model, systemPrompt rolePrompt and uses workspace_safe.
     await memberCards.nth(0).locator('[data-team-launch-member]').click();
     await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamPermissionProfiles.length)).toBe(1);
     const launchState = await page.evaluate(() => ({
@@ -625,13 +626,15 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     expect(launchState.profiles[0][1]).toBe('workspace_safe');
     await expect(memberCards.nth(0).locator('[data-team-inspect-diff]')).toBeVisible();
 
-    // Manually launch terminal member #1 -> terminal member omits systemPrompt, hides Inspect Diff (no dead button) and keeps Twiglane review.
+    // Manually launch terminal member #1 -> omits systemPrompt, supports offline directory diff & Twiglane directory review in inspector.
     await memberCards.nth(1).locator('[data-team-launch-member]').click();
     await expect.poll(() => page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests.length)).toBe(2);
     const terminalLaunchReq = await page.evaluate(() => (window as any).__featureStubState.teamLaunchRequests[1].request);
     expect(terminalLaunchReq.systemPrompt).toBeUndefined();
-    await expect(memberCards.nth(1).locator('[data-team-review-twiglane]')).toBeVisible();
-    await expect(memberCards.nth(1).locator('[data-team-inspect-diff]')).toHaveCount(0);
+    await memberCards.nth(1).locator('[data-team-preview-member]').click();
+    await expect(mc.locator('[data-team-member-inspector]')).toBeVisible();
+    await expect(mc.locator('[data-team-member-inspector]').getByRole('button', { name: '交给 Twiglane 审阅' })).toBeVisible();
+    await page.keyboard.press('Escape');
   });
 
   test('R1: Agent Team launchMember forwards trimmed rolePrompt as append systemPrompt for ACP only', async ({ page }) => {
@@ -744,7 +747,6 @@ test.describe('T6 Workbench, Agent Team, Inbox Inline, /btw, Compare, Templates,
     await page.locator('[data-rail-team]').click();
     const mc = page.locator('[data-stage-page="team"]');
     await expect(mc).toBeVisible();
-    await mc.getByRole('radio', { name: '成员' }).click();
 
     const cards = mc.locator('[data-team-member-card]');
     await expect(cards).toHaveCount(3);

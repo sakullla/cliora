@@ -62,7 +62,7 @@ async function open(page: Page, options: Parameters<typeof prepare>[1] = {}, con
 test('a goal is all it takes: the suggestion says what starts, and the team opens while its members start', async ({ page }) => {
   await open(page, { clis: [['one', 'Alpha'], ['two', 'Beta'], ['three', 'Gamma'], ['four', 'Plain', false]] });
   await expect(goal(page)).toBeFocused();
-  await expect(form(page).locator('[data-team-workspace-input]')).not.toHaveValue('');
+  await expect(form(page).locator('[data-team-workspace-input]')).not.toHaveAttribute('data-value', '');
   await expect(submit(page)).toBeDisabled();
   await expect(form(page).locator('[data-team-create-blocked]')).toHaveText('填写团队目标，或添加预设任务。');
   // Each member starts as a single borderless summary row (no 12-box bordered grid).
@@ -73,12 +73,13 @@ test('a goal is all it takes: the suggestion says what starts, and the team open
   await expect(line).toContainText('Beta');
   await expect(line).toContainText('独立工作树');
   await expect(line.locator('[data-team-member-role-prompt]')).toHaveCount(0);
-  // Clicking a member row expands its full settings in place.
+  // Clicking a member row expands its unified single-role control & settings in place.
   await member(page, 0).locator('[data-team-member-more]').click();
-  await expect(member(page, 0).locator('[data-team-member-duty]')).toContainText('按职责不修改文件');
+  await expect(member(page, 0).locator('[data-team-member-role="0"]')).toContainText('规划');
+  await expect(member(page, 0).locator('[data-team-member-role-prompt="0"]')).toBeVisible();
   await member(page, 0).locator('[data-team-member-more]').click();
   // One-line launch summary replaces the 5-line grey disclaimer box.
-  await expect(plan(page).locator('[data-team-plan-sessions="3"]')).toHaveText('将启动 3 个会话 · 1 独立工作树');
+  await expect(plan(page).locator('[data-team-plan-sessions="3"]')).toContainText('将启动 3 个会话 · 1 独立工作树');
   await expect(plan(page)).not.toContainText('按职责不修改文件');
   await expect(plan(page)).toBeInViewport({ ratio: 1 });
 
@@ -87,10 +88,9 @@ test('a goal is all it takes: the suggestion says what starts, and the team open
   await goal(page).press('ControlOrMeta+Enter');
   await expect(teamPage(page)).toBeVisible();
   await expect(teamPage(page).locator('h2')).toHaveText('检索支持中文短词，导出时界面不卡顿');
-  // Three start at a time and every one of them is shown as starting, so none can be started twice.
+  // Three start at a time and every one of them is shown as starting in the Overview live roster.
   await expect(page.locator('[data-rail-member]')).toHaveCount(3);
-  await teamPage(page).getByRole('radio', { name: '成员' }).click();
-  await expect(teamPage(page).locator('[data-team-member-status="not_started"]')).toHaveText(['启动中', '启动中', '启动中']);
+  await expect(teamPage(page).locator('[data-team-member-status="starting"]')).toHaveText(['启动中', '启动中', '启动中']);
   for (const button of await teamPage(page).locator('[data-team-launch-member]').all()) await expect(button).toBeDisabled();
   await hold(page);
   for (let i = 0; i < 3; i++) await answer(page);
@@ -115,8 +115,9 @@ test('from the home page the task, its folder and the CLI come along, and an unf
   await composer.locator('[data-home-team]').click();
   await expect(goal(page)).toHaveValue('订单导出支持断点续传');
   const directory = form(page).locator('[data-team-workspace-input]');
-  await expect(directory).toHaveValue(/^\/Users\/demouser\/work\//);
-  const first = await directory.inputValue();
+  await expect(directory).toHaveAttribute('data-value', /^custom:\/Users\/demouser\/work\//);
+  const rawVal = (await directory.getAttribute('data-value')) ?? '';
+  const first = rawVal.replace(/^custom:/, '');
   await expect(submit(page)).toBeEnabled();
 
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
@@ -206,7 +207,7 @@ test('one CLI fills every combination, and a folder without Git is shared', asyn
   await expect(plan(page)).toContainText('将启动 3 个会话 · 共享目录');
   await expect(plan(page)).toContainText('只有 Codex 可用，所有成员都使用它。');
   await expect(plan(page).locator('[data-team-plan-no-worktree]')).toHaveText('这个目录不能新建工作树，成员会在同一目录中工作。');
-  for (const [combo, names] of [['并行调研', ['规划', '调研 1', '调研 2']], ['前后端分工', ['规划', '前端', '后端']], ['实现并复核', ['规划', '实现', '复核']]] as const) {
+  for (const [combo, names] of [['2 人轻协作', ['实现', '复核']], ['并行调研', ['规划', '调研 1', '调研 2']], ['前后端分工', ['规划', '前端', '后端']], ['实现并复核', ['规划', '实现', '复核']]] as const) {
     await form(page).getByRole('radio', { name: combo }).click();
     for (const [index, name] of names.entries()) await expect(member(page, index)).toContainText(name);
   }
@@ -214,9 +215,9 @@ test('one CLI fills every combination, and a folder without Git is shared', asyn
   await expect(form(page).locator('[data-team-small-goal]')).toContainText('单个会话通常更省用量');
   // Asking for a worktree there is said to fail before it does.
   await member(page, 1).locator('[data-team-member-more]').click();
-  await member(page, 1).locator('[data-team-member-worktree]').check();
+  await member(page, 1).getByRole('radio', { name: '独立工作树' }).click();
   await expect(plan(page).getByRole('alert')).toContainText('实现将无法启动');
-  await member(page, 1).locator('[data-team-member-worktree]').uncheck();
+  await member(page, 1).getByRole('radio', { name: '共享目录' }).click();
   await submit(page).click();
   await expect(teamPage(page).locator('h2')).toHaveText('修正首页的错别字');
   await expect.poll(() => page.evaluate(() => (window as unknown as LaunchWindow).__featureStubState.teamLaunchRequests.map(({ request }) => request.worktreeIntent))).toEqual(['given', 'given', 'given']);
@@ -228,7 +229,8 @@ test('changed members are only replaced after a question, and tasks let go of a 
   await member(page, 2).locator('[data-team-member-more]').click();
   await member(page, 2).getByRole('button', { name: 'CLI' }).click();
   await page.getByRole('option', { name: 'Beta' }).click();
-  await expect(member(page, 2).getByRole('textbox', { name: '模型（可选）' })).toBeDisabled();
+  await expect(member(page, 2).locator('[data-team-member-model="2"]')).toBeDisabled();
+  await expect(member(page, 2).locator('[data-team-model-unsupported]')).toBeVisible();
   await expect(member(page, 2).getByRole('button', { name: '权限档位' })).toContainText('手动审批');
   await expect(plan(page)).toContainText('团队不会自动向终端输入命令');
   await member(page, 2).getByRole('button', { name: 'CLI' }).click();
@@ -397,4 +399,78 @@ test('real adapters with unverified ACP state enable chat mode by default and su
   await expect(teamPage(page)).toBeVisible();
   const [input] = await created(page);
   expect(input.members!.every((item) => item.launchMode === 'acp')).toBe(true);
+});
+
+test('launch dialog supports manual workspace path, base ref & worktree prepare preview, @ file mention, pair preset, orchestration mode, and expand-from-session seeding', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'sess-expand',
+        directory: '/repo/core',
+        info: { title: '登录鉴权改造', updatedAt: null, usage: null },
+        timeline: [agentMessage('m-ex', '已经完成 OAuth 回调解析，下一步需要拆分测试与前端适配。')],
+      }),
+    ],
+    promptFixtures: [
+      { id: 'p-team', version: 1, title: '团队验收清单', body: '交付前确保零水平溢出并补充回归测试。', tags: ['team'], favorite: true },
+    ],
+  });
+  await installDesktopFeatureStubs(page, {
+    agentTeamsEnabled: true,
+    workspaceFiles: ['src/auth/login.ts', 'src/auth/token.ts'],
+    worktreePrepareCommands: { '/repo/custom-app': 'npm ci' },
+  });
+  await page.addInitScript(() => {
+    const win = window as unknown as LaunchWindow;
+    const invoke = win.__TAURI_INTERNALS__.invoke;
+    win.__team = { calls: [], held: [], hold: [] };
+    win.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+      if (command === 'worktree_base_preview') {
+        return { available: true, kind: 'default', reference: 'main', configuredDefault: 'main', candidates: ['main', 'release/v2'] };
+      }
+      if (command.startsWith('team_')) win.__team.calls.push({ command, args: structuredClone(args) });
+      return invoke(command, args);
+    };
+  });
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await openWorkbench(page);
+
+  // 1) Expand active session into a team -> pre-fills goal with session excerpt.
+  await openPaneMenuItem(page, '扩展为团队');
+  await expect(form(page)).toBeVisible();
+  await expect(goal(page)).toContainText('OAuth 回调解析');
+
+  // 2) Manual directory entry via searchable/creatable workspace FilterSelect.
+  await form(page).locator('[data-team-workspace-input]').click();
+  await page.locator('[data-select-panel="true"] input').fill('/repo/custom-app');
+  await page.locator('[data-select-panel="true"] [role="option"][data-create="true"]').click();
+
+  // 3) Git base ref selection and worktree prepare command preview.
+  await expect(plan(page).locator('[data-team-plan-prepare]')).toContainText('npm ci');
+  await form(page).locator('[data-team-base-ref]').click();
+  await page.locator('[data-select-panel="true"] [role="option"]', { hasText: 'release/v2' }).click();
+  await expect(plan(page)).toContainText('release/v2');
+
+  // 4) @ file mention button in goal toolbar inserts workspace file reference.
+  await form(page).locator('[data-team-goal-mention]').click();
+  await page.locator('[role="option"]', { hasText: 'src/auth/login.ts' }).first().click();
+  await expect(goal(page)).toContainText('src/auth/login.ts');
+
+  // 5) Pair preset (2 members) + semi-auto orchestration mode + custom model selection.
+  await form(page).getByRole('radio', { name: '2 人轻协作' }).click();
+  await expect(form(page).locator('[data-team-member-draft]')).toHaveCount(2);
+  await member(page, 0).locator('[data-team-member-more]').click();
+  await member(page, 0).locator('[data-team-member-model="0"]').click();
+  await page.locator('[data-select-panel="true"] input').fill('gpt-5.4');
+  await page.locator('[data-select-panel="true"] [role="option"]').first().click();
+  await form(page).getByRole('radio', { name: '半自动' }).click();
+
+  await submit(page).click();
+  await expect(teamPage(page)).toBeVisible();
+  const [input] = await created(page);
+  expect(input.workspaceDir).toBe('/repo/custom-app');
+  expect(input.baseRef).toBe('release/v2');
+  expect(input.config?.orchestrationMode).toBe('semi_auto');
+  expect(input.members).toHaveLength(2);
+  expect(input.members![0].model).toBe('gpt-5.4');
 });

@@ -77,6 +77,8 @@ export type TeamViewState = {
     subject: string; body: string; inboxOnly: boolean; task: TaskReference | null; optionsOpen: boolean;
     attachments?: readonly AcpAttachment[];
   };
+  /** Monotonic counter incremented when a sent message clears `mail`, so remounted command bars sync immediately. */
+  mailResetSeq: number;
 };
 
 export const BROADCAST = '__broadcast__';
@@ -196,6 +198,7 @@ export function newTeamViewMemory(): TeamViewMemory {
       drafts: {},
       editing: null,
       mail: EMPTY_MAIL,
+      mailResetSeq: 0,
     },
     action: { busy: '', error: '', failed: '', settled: 0 },
     scroll: {},

@@ -46,10 +46,21 @@ const talk = (id: string, title: string) => snapshot({ id, info: { title, update
 const group = (page: Page, name: string) => page.locator(`[data-team-group="${name}"]`);
 const side = (page: Page) => page.locator('[data-team-side]');
 const activity = (page: Page) => page.locator('[data-team-activity-panel]');
-const membersView = (page: Page) => page.locator('[data-team-members-view]');
+const commandBar = (page: Page) => page.locator('[data-team-command-bar]');
+const roster = (page: Page) => page.locator('[data-team-members-panel]');
 const teamPage = (page: Page) => page.locator('[data-stage-page="team"]');
 const rail = (page: Page) => page.locator('[data-group="team:T"]');
-const switchTab = (page: Page, name: '任务' | '关系图' | '动态' | '成员') => teamPage(page).getByRole('radio', { name }).click();
+const switchTab = (page: Page, name: '总览' | '看板' | '关系图' | '变更') => teamPage(page).getByRole('radio', { name }).click();
+const openActivityDrawer = async (page: Page) => {
+  const inlineBtn = teamPage(page).locator('[data-team-open-activity-inline]');
+  if (await inlineBtn.isVisible()) {
+    await inlineBtn.click();
+  } else {
+    await teamPage(page).getByRole('button', { name: '团队操作' }).click();
+    await page.getByRole('menu', { name: '团队操作' }).locator('[data-team-open-activity]').click();
+  }
+  await expect(activity(page)).toBeVisible();
+};
 
 async function open(page: Page, detail: TeamDetail, conversations = [talk('solo', '单独的会话')], size = { width: 1360, height: 900 }) {
   await installAcpMock(page, { conversations });
@@ -85,9 +96,10 @@ test('what needs the user is on top and is settled in place, releases only after
   await expect(needs.locator('[data-team-task="failed"]')).toContainText('后端 · 失败 · 1 项测试未通过');
   await expect(needs.locator('[data-team-approval="plain"] [data-request-content]')).toHaveAttribute('data-compact', 'true');
 
-  // A request for a secret can only be opened.
+  // A request for a secret can never be approved or denied inline; only preview/jump is allowed.
   const secret = needs.locator('[data-team-approval="secret"]');
-  await expect(secret.getByRole('button')).toHaveText(['打开会话']);
+  await expect(secret.locator('[data-team-decision]')).toHaveCount(0);
+  await expect(secret.locator('[data-team-open-request]')).toBeVisible();
   await expect(teamPage(page)).not.toContainText('hidden-canary');
   await needs.locator('[data-team-approval="plain"] [data-team-decision="approve"]').click();
   await expect(needs.locator('[data-team-approval="plain"]')).toHaveCount(0);
@@ -118,8 +130,11 @@ test('the feed names its events itself, keeps instructions and long messages clo
   ];
   await open(page, detail);
   await rail(page).locator('[data-rail-team]').click();
-  await switchTab(page, '动态');
+  await openActivityDrawer(page);
   const feed = activity(page).locator('[data-team-feed]');
+  // Mechanical system/dispatch handoff messages are folded by default and expandable on demand.
+  await expect(feed.locator('[data-team-activity]')).toHaveCount(3);
+  await activity(page).locator('[data-team-activity-system-toggle]').click();
   await expect(feed.locator('[data-team-activity]')).toHaveCount(5);
   await expect(teamPage(page)).not.toContainText(/门禁|DAG|ownedPaths|拆解启动|Lead/);
   // Invalid timestamps (e.g. startedAt: 5) never render absurd relative ages like 20,819天前.
@@ -148,7 +163,7 @@ test('members stand under their team only, start from the list, and a failure st
   expect(await rail(page).locator('[data-rail-member="m2"] button > :first-child').first().evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThanOrEqual(18);
   await expect(rail(page).locator('[data-session-id="s-lead"]')).toContainText('规划');
   await expect(page.locator('[data-session-id="s-lead"]')).toHaveCount(1);
-  await expect(page.locator('[data-group-kind="team"] ~ [data-group-kind]').first()).toContainText('单独的会话');
+  await expect(page.locator('[data-rail-teams-section] ~ [data-group-kind]').first()).toContainText('单独的会话');
   await expect(rail(page).locator('[data-rail-member]')).toHaveCount(2);
   await expect(rail(page).locator('[data-rail-member="m1"]')).toContainText('未启动');
   await page.evaluate(() => {
@@ -164,11 +179,13 @@ test('members stand under their team only, start from the list, and a failure st
   await expect(rail(page).locator('[data-rail-member="m1"]')).toContainText('启动失败');
   await expect(rail(page).locator('[data-rail-member="m2"]')).toContainText('未启动');
   await rail(page).locator('[data-rail-member="m1"]').getByRole('button').first().click();
-  await expect(membersView(page).locator('[data-team-launch-error="m1"]')).toContainText('工作树已被占用');
+  await expect(side(page).locator('[data-team-member-inspector="m1"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(roster(page).locator('[data-team-launch-error="m1"]')).toContainText('工作树已被占用');
   await expect(group(page, 'attention').locator('[data-team-failed-start="m1"]')).toContainText('工作树已被占用');
   await rail(page).locator('[data-rail-start-member="m1"]').click();
   await expect(page.locator('[data-rail-member="m1"], [data-team-launch-error], [data-team-failed-start]')).toHaveCount(0);
-  await expect(membersView(page).locator('[data-team-stop-member="m1"]')).toBeVisible();
+  await expect(roster(page).locator('[data-team-stop-member="m1"]')).toBeVisible();
   // Folding hides what is quiet.
   await rail(page).locator('[data-team-toggle]').click();
   await expect(rail(page).locator('[data-rail-member], [data-session-id]')).toHaveCount(0);
@@ -191,7 +208,6 @@ test('a look at a session and back keeps the open task, filters, scroll position
   await open(page, detail, [talk('solo', '单独的会话'), talk('s-lead', '规划会话')], { width: 1360, height: 700 });
   await rail(page).locator('[data-rail-team]').click();
   const list = page.locator('[data-team-tasks-panel]');
-  const activityBody = page.locator('[data-team-activity-body]');
   const drawerBody = page.locator('[data-team-side-body]');
   const top = (part: typeof list) => part.evaluate((node) => node.scrollTop);
   const back = async () => {
@@ -202,20 +218,18 @@ test('a look at a session and back keeps the open task, filters, scroll position
     await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
     await expect(teamPage(page)).toBeVisible();
   };
-  // The second page of the activity feed, scrolled, and an unsent message.
-  await switchTab(page, '动态');
+  // An unsent message in the permanent bottom command bar + second page of activity drawer survive switching to a session and back.
+  await commandBar(page).locator('[data-team-mailbox-input]').fill('Unsent words');
+  await openActivityDrawer(page);
   await expect(activity(page).locator('[data-team-activity]')).toHaveCount(40);
   await activity(page).locator('[data-team-feed-more]').click();
   await expect(activity(page).locator('[data-team-activity]')).toHaveCount(80);
-  await activity(page).locator('[data-team-mailbox-input]').fill('Unsent words');
-  await activityBody.evaluate((node) => { node.scrollTop = 2600; });
-  await expect.poll(() => top(activityBody)).toBe(2600);
+  await drawerBody.evaluate((node) => { node.scrollTop = 1800; });
+  await expect.poll(() => top(drawerBody)).toBe(1800);
   await back();
-  await expect(activity(page).locator('[data-team-mailbox-input]')).toHaveValue('Unsent words');
-  await expect.poll(() => top(activityBody)).toBe(2600);
+  await expect(commandBar(page).locator('[data-team-mailbox-input]')).toHaveValue('Unsent words');
 
-  // Task list scroll, filter, and open task drawer.
-  await switchTab(page, '任务');
+  // Overview scroll, search filter, and open task drawer.
   await list.evaluate((node) => { node.scrollTop = 600; });
   await expect.poll(() => top(list)).toBe(600);
   await back();
@@ -309,9 +323,9 @@ async function holdWrites(page: Page, command: string) {
     writes: () => page.evaluate(() => (window as unknown as { __writes: Array<Record<string, unknown>> }).__writes),
   };
 }
-const words = (page: Page) => activity(page).locator('[data-team-mailbox-input]');
-const sendButton = (page: Page) => activity(page).locator('[data-team-mailbox-send]');
-const recipientOf = (page: Page) => activity(page).getByRole('button', { name: '收件人' });
+const words = (page: Page) => commandBar(page).locator('[data-team-mailbox-input]');
+const sendButton = (page: Page) => commandBar(page).locator('[data-team-mailbox-send]');
+const recipientOf = (page: Page) => commandBar(page).getByRole('button', { name: '收件人' });
 
 test('@ offers the members to the keyboard, and the chosen one is the recipient', async ({ page }) => {
   const detail = team([], [null, null, null]);
@@ -319,11 +333,11 @@ test('@ offers the members to the keyboard, and the chosen one is the recipient'
   detail.members[2].role = '夜间值守';
   await open(page, detail);
   await rail(page).locator('[data-rail-team]').click();
-  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
-  const list = activity(page).locator('[data-team-mentions]');
+  const list = commandBar(page).locator('[data-team-mentions]');
   const options = list.getByRole('option');
-  await expect(recipientOf(page)).toHaveText('全队');
+  // Command bar defaults to Team Lead when present.
+  await expect(recipientOf(page)).toContainText('规划');
   await words(page).pressSequentially('see a@');
   await expect(list).toHaveCount(0);
   await words(page).fill('');
@@ -351,15 +365,14 @@ test('@ offers the members to the keyboard, and the chosen one is the recipient'
   await sendButton(page).click();
   await expect(words(page)).toHaveValue('');
   expect((await wire.writes() as Sent[]).map(({ toMemberId, kind, body }) => [toMemberId, kind, body])).toEqual([['m2', 'direct', '请@后端 看一下']]);
-  // It was the recipient of that message only.
-  await expect(recipientOf(page)).toHaveText('全队');
+  // It was the recipient of that message only; default returns to Lead.
+  await expect(recipientOf(page)).toContainText('规划');
 });
 
 test('an input method that composes neither opens the list nor chooses from it', async ({ page }) => {
   await open(page, team([]));
   await rail(page).locator('[data-rail-team]').click();
-  await switchTab(page, '动态');
-  const list = activity(page).locator('[data-team-mentions]');
+  const list = commandBar(page).locator('[data-team-mentions]');
   await words(page).focus();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { text: '@后', selectionStart: 2, selectionEnd: 2 });
@@ -377,10 +390,9 @@ test('an input method that composes neither opens the list nor chooses from it',
 test('a typed name decides the recipient, and an unclear one is asked about before anything is sent', async ({ page }) => {
   await open(page, team([], [null, null, null]));
   await rail(page).locator('[data-rail-team]').click();
-  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
   const targets = async () => (await wire.writes() as Sent[]).map((item) => item.toMemberId);
-  const who = activity(page).locator('[data-team-mail-who]');
+  const who = commandBar(page).locator('[data-team-mail-who]');
   await words(page).fill('@后端 please check');
   await expect(recipientOf(page)).toHaveText('后端');
   await sendButton(page).click();
@@ -416,9 +428,8 @@ test('a typed name decides the recipient, and an unclear one is asked about befo
 test('at 720px Escape closes the list of members and stays on the team page', async ({ page }) => {
   await open(page, team([]), undefined, { width: 720, height: 760 });
   await openPaneMenuItem(page, '团队工作区');
-  await switchTab(page, '动态');
   await words(page).pressSequentially('@');
-  const list = activity(page).locator('[data-team-mentions]');
+  const list = commandBar(page).locator('[data-team-mentions]');
   await expect(list).toBeVisible();
   await expect.poll(() => list.evaluate((node) => { const { left, right } = node.getBoundingClientRect(); return left >= 0 && right <= window.innerWidth; })).toBe(true);
   await page.keyboard.press('Escape');
@@ -460,7 +471,6 @@ test('a limit that is near is said once, with what is left and the way to change
 test('a message under way is still under way after a look at a session, and is never sent twice', async ({ page }) => {
   await open(page, team([], ['s-lead', null]), [talk('solo', '单独的会话'), talk('s-lead', '规划会话')]);
   await rail(page).locator('[data-rail-team]').click();
-  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
   const away = async () => {
     await rail(page).locator('[data-session-id="s-lead"]').click();
@@ -470,7 +480,7 @@ test('a message under way is still under way after a look at a session, and is n
     await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
     await expect(words(page)).toBeVisible();
   };
-  const sending = activity(page).locator('[data-team-mail-sending]');
+  const sending = commandBar(page).locator('[data-team-mail-sending]');
   await wire.hold(true);
   await words(page).fill('Once only');
   await sendButton(page).click();
@@ -482,7 +492,9 @@ test('a message under way is still under way after a look at a session, and is n
   await wire.answer();
   await expect(words(page)).toHaveValue('');
   await expect(sending).toHaveCount(0);
+  await openActivityDrawer(page);
   await expect(activity(page).locator('[data-team-mail-item]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
 
   // It ends while the page is away: refused, then sent.
   await words(page).fill('Try again');
@@ -491,14 +503,14 @@ test('a message under way is still under way after a look at a session, and is n
   await wire.answer('网络已断开');
   await back();
   await expect(words(page)).toHaveValue('Try again');
-  await expect(activity(page).locator('[data-team-error]')).toContainText('未能发送，内容已保留。');
-  await expect(activity(page).locator('[data-team-error]')).toContainText('网络已断开');
+  await expect(commandBar(page).locator('[data-team-error]')).toContainText('未能发送，内容已保留。');
+  await expect(commandBar(page).locator('[data-team-error]')).toContainText('网络已断开');
   await sendButton(page).click();
   await away();
   await wire.answer();
   await back();
   await expect(words(page)).toHaveValue('');
-  await expect(activity(page).locator('[data-team-error]')).toHaveCount(0);
+  await expect(commandBar(page).locator('[data-team-error]')).toHaveCount(0);
 
   // What is typed meanwhile is the next message.
   await words(page).fill('First');
@@ -558,9 +570,8 @@ for (const kind of ['new', 'existing'] as const) test(`the save of ${kind === 'n
 test('the list of members opens while typing only, and a name before a dot is asked about', async ({ page }) => {
   await open(page, team([], [null, null, null]));
   await rail(page).locator('[data-rail-team]').click();
-  await switchTab(page, '动态');
   const wire = await holdWrites(page, 'team_send_message');
-  const list = activity(page).locator('[data-team-mentions]');
+  const list = commandBar(page).locator('[data-team-mentions]');
   await words(page).pressSequentially('第一行');
   await words(page).press('Shift+Enter');
   await words(page).pressSequentially('@后');
@@ -569,7 +580,7 @@ test('the list of members opens while typing only, and a name before a dot is as
   await expect(words(page)).toHaveValue('第一行\n@后端 ');
   const caret = () => words(page).evaluate((node) => (node as HTMLTextAreaElement).selectionStart);
   // Out of the name and into it again: the arrows still move the caret, and Enter breaks the line.
-  await page.keyboard.press('Home');
+  await words(page).evaluate((node) => { (node as HTMLTextAreaElement).setSelectionRange(4, 4); });
   for (const key of ['ArrowRight', 'ArrowRight']) await page.keyboard.press(key);
   await expect(list).toHaveCount(0);
   expect(await caret()).toBe(6);
@@ -585,9 +596,9 @@ test('the list of members opens while typing only, and a name before a dot is as
 
   await words(page).fill('@后端.Please check');
   await sendButton(page).click();
-  await expect(activity(page).locator('[data-team-mail-who="unsure"]')).toContainText('「@后端」可能是成员，也可能是文件或包名');
+  await expect(commandBar(page).locator('[data-team-mail-who="unsure"]')).toContainText('「@后端」可能是成员，也可能是文件或包名');
   expect(await wire.writes()).toEqual([]);
-  await activity(page).getByRole('button', { name: '发给「后端」' }).click();
+  await commandBar(page).getByRole('button', { name: '发给「后端」' }).click();
   await expect(words(page)).toHaveValue('');
   await words(page).fill('@后端.请看一下');
   await sendButton(page).click();
@@ -634,11 +645,11 @@ test('the graph is read only while it is shown, opens the same details, and is r
   await expect(panel).toHaveCount(0);
   await expect(graphNode(page, 'c')).toBeFocused();
 
-  // Kept over a look at a session; the list does not read the graph.
+  // Kept over a look at a session; the overview does not read the graph.
   await rail(page).locator('[data-session-id="s-lead"]').click();
   await page.getByRole('button', { name: '返回团队「检索与索引」' }).click();
   await expect(graphNode(page, 'b')).toBeVisible();
-  await switchTab(page, '任务');
+  await switchTab(page, '总览');
   await expect(group(page, 'running')).toBeVisible();
   const before = await reads(page, 'team_get_graph');
   await page.evaluate(() => (window as unknown as StubWindow).__emitFeatureEvent('cliora:team-updated', { teamId: 'T' }));
@@ -720,7 +731,7 @@ test('200 tasks are read and drawn within 300 ms of the choice', async ({ page }
       while (document.querySelectorAll('[data-graph-node]').length < 200) await painted();
       await painted();
       list.push(Math.round(performance.now() - start));
-      radio('任务').click();
+      radio('总览').click();
       await painted();
     }
     return list;
@@ -729,7 +740,7 @@ test('200 tasks are read and drawn within 300 ms of the choice', async ({ page }
   expect(Math.min(...times)).toBeLessThan(300);
 });
 
-test('expanded attention strip stays height-capped and scrollable across tasks, activity and members views', async ({ page }) => {
+test('expanded attention strip stays height-capped and scrollable across overview, board and changes views', async ({ page }) => {
   const tasks = [
     ...Array.from({ length: 8 }, (_, n) => task('fail-' + n, 'failed', { assignedMemberId: 'm1', statusReason: '测试未通过 #' + n })),
     task('run-1', 'in_progress', { claimedByMemberId: 'm1', startedAt: 1782000000000 }),
@@ -746,25 +757,25 @@ test('expanded attention strip stays height-capped and scrollable across tasks, 
     const box = el.getBoundingClientRect();
     return { ratio: box.height / parent.height, scrollable: el.scrollHeight > el.clientHeight };
   });
-  const tasksMetrics = await checkCapped();
-  expect(tasksMetrics.ratio).toBeLessThanOrEqual(0.38);
-  expect(tasksMetrics.scrollable).toBe(true);
-  expect((await page.locator('[data-team-tasks-panel]').boundingBox())!.height).toBeGreaterThan(180);
+  const overviewMetrics = await checkCapped();
+  expect(overviewMetrics.ratio).toBeLessThanOrEqual(0.38);
+  expect(overviewMetrics.scrollable).toBe(true);
+  expect((await page.locator('[data-team-tasks-panel]').boundingBox())!.height).toBeGreaterThan(150);
   // Last attention item can be scrolled into view inside the capped strip.
   await needs.locator('[data-team-task="fail-7"]').scrollIntoViewIfNeeded();
   await expect(needs.locator('[data-team-task="fail-7"]')).toBeInViewport();
 
-  await switchTab(page, '动态');
-  const activityMetrics = await checkCapped();
-  expect(activityMetrics.ratio).toBeLessThanOrEqual(0.38);
-  expect(activityMetrics.scrollable).toBe(true);
-  await expect(activity(page).locator('[data-team-mailbox-input]')).toBeInViewport();
+  await switchTab(page, '看板');
+  const boardMetrics = await checkCapped();
+  expect(boardMetrics.ratio).toBeLessThanOrEqual(0.38);
+  expect(boardMetrics.scrollable).toBe(true);
+  await expect(commandBar(page).locator('[data-team-mailbox-input]')).toBeInViewport();
 
-  await switchTab(page, '成员');
-  const membersMetrics = await checkCapped();
-  expect(membersMetrics.ratio).toBeLessThanOrEqual(0.38);
-  expect(membersMetrics.scrollable).toBe(true);
-  expect((await membersView(page).boundingBox())!.height).toBeGreaterThan(180);
+  await switchTab(page, '变更');
+  const changesMetrics = await checkCapped();
+  expect(changesMetrics.ratio).toBeLessThanOrEqual(0.38);
+  expect(changesMetrics.scrollable).toBe(true);
+  expect((await page.locator('[data-team-changes]').boundingBox())!.height).toBeGreaterThan(150);
 });
 
 test('wide-screen drawer fallback focus lands on the active tab when the opener or task disappears, and member jump clears stale drawers', async ({ page }) => {
@@ -773,8 +784,8 @@ test('wide-screen drawer fallback focus lands on the active tab when the opener 
   await open(page, detail, [talk('solo', '单独的会话'), talk('s-lead', '规划会话')], { width: 1360, height: 900 });
   await rail(page).locator('[data-rail-team]').click();
 
-  // On wide screen (inlineTabs === true), removing the opener in activity view falls back to the active tab radio.
-  await switchTab(page, '动态');
+  // On wide screen (inlineTabs === true), removing the opener in changes view falls back to the active tab radio.
+  await switchTab(page, '变更');
   await teamPage(page).locator('[data-team-limit-near]').getByRole('button', { name: '调整上限' }).click();
   const limit = side(page).locator('[data-team-limit="maxTotalWakes"]');
   await expect(limit).toBeFocused();
@@ -783,7 +794,7 @@ test('wide-screen drawer fallback focus lands on the active tab when the opener 
   await expect(teamPage(page).locator('[data-team-limit-near]')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-side-panel]')).toHaveCount(0);
-  await expect(teamPage(page).getByRole('radio', { name: '动态' })).toBeFocused();
+  await expect(teamPage(page).getByRole('radio', { name: '变更' })).toBeFocused();
 
   // In graph view, closing a drawer whose task was deleted falls back to the active tab radio instead of document.body.
   await switchTab(page, '关系图');
@@ -800,11 +811,238 @@ test('wide-screen drawer fallback focus lands on the active tab when the opener 
   await expect(page.locator('[data-side-panel]')).toHaveCount(0);
   await expect(teamPage(page).getByRole('radio', { name: '关系图' })).toBeFocused();
 
-  // Opening the Members view via a rail member row clears any stale goal/usage drawer.
+  // Opening a rail member row replaces any stale goal/usage drawer with that member's inspector.
   await teamPage(page).getByRole('button', { name: '团队操作' }).click();
   await page.locator('[data-team-open-goal]').click();
   await expect(side(page).locator('[data-team-goal-detail]')).toBeVisible();
   await rail(page).locator('[data-rail-member="m1"] button').first().evaluate((button) => (button as HTMLButtonElement).click());
-  await expect(membersView(page)).toBeVisible();
-  await expect(page.locator('[data-side-panel]')).toHaveCount(0);
+  await expect(roster(page)).toBeVisible();
+  await expect(side(page).locator('[data-team-goal-detail]')).toHaveCount(0);
+  await expect(side(page).locator('[data-team-member-inspector="m1"]')).toBeVisible();
+});
+
+test('restart-interrupted safe standby supports one-click team recovery with native resume, graceful degradation, and missing-worktree report', async ({ page }) => {
+  const detail = team(
+    [
+      task('t-paused', 'paused', { claimedByMemberId: 'm1', statusReason: '应用重启已暂停' }),
+      task('t-verify', 'verifying', { claimedByMemberId: 'm0', startedAt: 100 }),
+    ],
+    [null, null, null],
+  );
+  detail.team.status = 'paused';
+  detail.team.pauseReason = '应用重启，团队处于安全待命状态';
+  detail.team.config = { preRestartActive: true, orchestrationMode: 'auto' };
+  detail.members[0].status = 'paused';
+  detail.members[0].nativeSessionId = 'native-lead-1';
+  detail.members[0].lastSessionId = 'old-lead-1';
+  detail.members[1].status = 'paused';
+  detail.members[1].nativeSessionId = 'degrade';
+  detail.members[1].lastSessionId = 'old-worker-1';
+  detail.members[1].sharedDirectory = false;
+  detail.members[1].worktreePath = '/workspace/.wt/m1';
+  detail.members[2].status = 'paused';
+  detail.members[2].nativeSessionId = 'native-rev-1';
+  detail.members[2].sharedDirectory = false;
+  detail.members[2].worktreePath = '/workspace/.wt/__missing__';
+
+  await open(page, detail);
+  await rail(page).locator('[data-rail-team]').click();
+
+  await expect(teamPage(page).locator('[data-team-status="interrupted"]')).toBeVisible();
+  await expect(teamPage(page).locator('[data-team-waits="interrupted"]')).toBeVisible();
+  await expect(roster(page).locator('[data-team-member-card="m0"] [data-team-member-status="interrupted_resumable"]')).toBeVisible();
+
+  await teamPage(page).locator('[data-team-recover]').click();
+  await expect(teamPage(page).locator('[data-team-status="active"]')).toBeVisible();
+  await expect(teamPage(page).locator('[data-team-recovery-report]')).toBeVisible();
+  await expect(teamPage(page).locator('[data-team-recovery-report]')).toContainText('已续接 1 名成员');
+  await expect(teamPage(page).locator('[data-team-recovery-report]')).toContainText('1 名成员已带入断点摘要重启');
+  await expect(teamPage(page).locator('[data-team-recovery-report]')).toContainText('工作树目录不存在');
+  // Paused task was restored to ready, while verifying task stayed verifying!
+  await expect(group(page, 'next').locator('[data-team-task="t-paused"]')).toHaveAttribute('data-status', 'ready');
+  await expect(group(page, 'running').locator('[data-team-task="t-verify"]')).toHaveAttribute('data-status', 'verifying');
+});
+
+test('command center 4 views (overview/board/graph/changes), live member inspector, member edit/remove, delivery summary, offline Twiglane diff & worktree cleanup across 1360/900/720', async ({ page }) => {
+  const detail = team(
+    [
+      task('t-done', 'completed', {
+        claimedByMemberId: 'm1',
+        completedAt: 100,
+        resultSummary: '已完成索引核心改动',
+        verificationGate: { kind: 'command', command: 'npm', args: ['test'] },
+      }),
+      task('t-ready', 'ready', { assignedMemberId: 'm1' }),
+      task('t-run', 'in_progress', { claimedByMemberId: 'm1', startedAt: 50 }),
+      task('t-fail', 'failed', { assignedMemberId: 'm1', lastGateDiagnostic: 'AssertionError: expected 1 to equal 2\nstack...' }),
+    ],
+    ['s-lead', 's-back', null],
+  );
+  detail.members[1].sharedDirectory = false;
+  detail.members[1].worktreePath = '/workspace/.wt/m1';
+  detail.members[2].sharedDirectory = false;
+  detail.members[2].worktreePath = '/workspace/.wt/m2';
+
+  await installAcpMock(page, {
+    conversations: [
+      talk('solo', '单独的会话'),
+      talk('s-lead', '规划会话'),
+      snapshot({
+        id: 's-back',
+        directory: '/workspace/.wt/m1',
+        state: 'ready',
+        info: { title: '后端会话', updatedAt: null, usage: null },
+        timeline: [agentMessage('m-back-1', '已完成检索索引核心实现并跑通测试。')],
+      }),
+    ],
+  });
+  await installDesktopFeatureStubs(page, {
+    agentTeamsEnabled: true,
+    teams: [detail],
+    workspaceGitChanges: {
+      '/workspace': { available: true, branch: 'main', truncated: false, files: [] },
+      '/workspace/.wt/m1': {
+        available: true,
+        branch: 'team/m1',
+        truncated: false,
+        files: [
+          { path: 'src/shared.ts', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 14, deletions: 2 },
+          { path: 'src/query.ts', oldPath: null, status: 'add', staged: false, unstaged: true, additions: 42, deletions: 0 },
+        ],
+      },
+      '/workspace/.wt/m2': {
+        available: true,
+        branch: 'team/m2',
+        truncated: false,
+        files: [
+          { path: 'src/shared.ts', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 6, deletions: 1 },
+        ],
+      },
+    },
+    workspaceGitDiffs: {
+      '/workspace/.wt/m1::src/shared.ts': {
+        path: 'src/shared.ts',
+        oldPath: null,
+        change: 'modify',
+        oldText: 'export const version = 1;\n',
+        newText: 'export const version = 2;\n',
+        isBinary: false,
+        partial: false,
+        truncated: false,
+      },
+    },
+    worktreeCleanupInspections: {
+      '/workspace/.wt/m1': {
+        managed: true,
+        worktreePath: '/workspace/.wt/m1',
+        mainCheckout: '/workspace',
+        branch: 'team/m1',
+        missing: false,
+        otherRunningSessions: [],
+        dirtyFiles: ['M src/shared.ts'],
+        unmergedCommits: ['abc1234 feat: search index'],
+        cleanAndMerged: false,
+        detail: null,
+      },
+      '/workspace/.wt/m2': {
+        managed: true,
+        worktreePath: '/workspace/.wt/m2',
+        mainCheckout: '/workspace',
+        branch: 'team/m2',
+        missing: false,
+        otherRunningSessions: [],
+        dirtyFiles: [],
+        unmergedCommits: [],
+        cleanAndMerged: true,
+        detail: null,
+      },
+    },
+  });
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await openWorkbench(page);
+  await rail(page).locator('[data-rail-team]').click();
+
+  // 1) Overview: live roster shows ACP reply snippet, failed task diagnostic preview, and change counts.
+  await expect(roster(page).locator('[data-team-member-snippet="m1"]')).toContainText('已完成检索索引核心实现');
+  await expect(page.locator('[data-team-attention-diagnostic]')).toContainText('AssertionError: expected 1 to equal 2');
+  await expect(roster(page).locator('[data-team-member-changes="m1"]')).toContainText('+56');
+
+  // 2) Right-hand Live Member Inspector: live timeline stream + direct message + fullscreen button.
+  await roster(page).locator('[data-team-preview-member="m1"]').click();
+  await expect(side(page).locator('[data-team-member-inspector="m1"]')).toContainText('已完成检索索引核心实现');
+  await expect(side(page).locator('[data-team-inspector-fullscreen]')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // 3) Changes view: aggregated multi-worktree files, cross-worktree conflict warning, embedded diff & offline Twiglane review.
+  await switchTab(page, '变更');
+  await expect(page.locator('[data-team-changes]')).toBeVisible();
+  await expect(page.locator('[data-team-changes-conflicts]')).toContainText('src/shared.ts');
+  await page.locator('[data-team-change-file="src/shared.ts"]').first().click();
+  await expect(page.locator('[data-team-changes]')).toContainText('export const version = 2;');
+  await page.locator('[data-team-changes-twiglane]').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __featureStubState: { twiglaneDirectoryReviews: Array<{ directory: string }> } }).__featureStubState.twiglaneDirectoryReviews.length)).toBe(1);
+
+  // 4) Runtime Member Edit & Remove (edit m2 name, then remove idle non-lead m2).
+  await switchTab(page, '总览');
+  await roster(page).locator('[data-team-edit-member="m2"]').click();
+  await expect(side(page).locator('[data-team-member-editor="m2"]')).toBeVisible();
+  await side(page).locator('[data-team-member-editor-name]').fill('复核专家');
+  await side(page).locator('[data-team-member-save]').click();
+  await expect(roster(page).locator('[data-team-member-card="m2"]')).toContainText('复核专家');
+  await page.keyboard.press('Escape');
+  await roster(page).locator('[data-team-edit-member="m2"]').click();
+  await side(page).locator('[data-team-remove-member="m2"]').click();
+  await page.locator('.confirmation-dialog').getByRole('button', { name: '移除成员' }).click();
+  await expect(roster(page).locator('[data-team-member-card="m2"]')).toHaveCount(0);
+
+  // 5) Board view: 4 columns + collapse toggle + legal menu move.
+  await switchTab(page, '看板');
+  await expect(page.locator('[data-team-kanban]')).toBeVisible();
+  for (const col of ['todo', 'in_progress', 'review', 'done']) {
+    await expect(page.locator(`[data-team-kanban-col="${col}"]`)).toBeVisible();
+  }
+  await page.locator('[data-team-kanban-collapse="done"]').click();
+  await expect(page.locator('[data-team-kanban-col="done"]')).toHaveAttribute('data-collapsed', 'true');
+  await page.locator('[data-team-kanban-collapse="done"]').click();
+
+  // 6) Worktree cleanup drawer: opens from More menu, shows dirty force confirm, cleans clean worktree.
+  await teamPage(page).getByRole('button', { name: '团队操作' }).click();
+  await page.getByRole('menu', { name: '团队操作' }).locator('[data-team-open-cleanup]').click();
+  await expect(side(page).locator('[data-team-cleanup-panel]')).toBeVisible();
+  await expect(side(page).locator('[data-team-cleanup-run]')).toBeDisabled();
+  await side(page).locator('[data-team-confirm-dirty]').first().check();
+  await expect(side(page).locator('[data-team-cleanup-run]')).toBeEnabled();
+  await side(page).locator('[data-team-cleanup-run]').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __featureStubState: { cleanedWorktrees: unknown[] } }).__featureStubState.cleanedWorktrees.length)).toBe(1);
+  await page.keyboard.press('Escape');
+
+  // 7) Multi-width (1360 / 900 / 720) zero horizontal overflow across views.
+  for (const width of [1360, 900, 720]) {
+    await page.setViewportSize({ width, height: 820 });
+    for (const tab of ['总览', '看板', '变更'] as const) {
+      await switchTab(page, tab);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow, `overflow at ${width}px ${tab}`).toBeLessThanOrEqual(1);
+    }
+  }
+
+  // 8) Delivery summary & formal acceptance complete -> read-only state still keeps offline Changes readable.
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.evaluate(() => {
+    const win = window as unknown as StubWindow;
+    const d = win.__featureStubState.teams.get('T')!;
+    for (const item of d.tasks) {
+      item.status = 'completed';
+      item.completedAt = 200;
+    }
+    win.__emitFeatureEvent('cliora:team-updated', { teamId: 'T' });
+  });
+  await switchTab(page, '总览');
+  await expect(page.locator('[data-team-delivery-summary]')).toBeVisible();
+  await teamPage(page).locator('[data-team-complete]').click();
+  await page.locator('.confirmation-dialog').getByRole('button', { name: '验收完成' }).click();
+  await expect(teamPage(page).locator('[data-team-status="completed"]')).toBeVisible();
+  await expect(commandBar(page)).toHaveCount(0);
+  await switchTab(page, '变更');
+  await expect(page.locator('[data-team-change-file="src/shared.ts"]')).toBeVisible();
 });

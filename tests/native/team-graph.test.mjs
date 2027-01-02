@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { layoutGraph } from '../../src/features/team/graph/graphLayout.ts';
 import { foldEdges, foldFinished, moveFrom, readingOrder, relatedTasks } from '../../src/features/team/graph/graphModel.ts';
@@ -208,4 +209,14 @@ test('the arrow keys follow the lines and reach every task', () => {
   assert.deepEqual([...seen].sort(), [...ids].sort());
   assert.equal(moveFrom(order, TWELVE, seen.at(-1), 'Home'), seen[0]);
   assert.equal(moveFrom(order, TWELVE, seen[0], 'End'), seen.at(-1));
+});
+
+test('TeamTaskGraph preserves status filter bar, downstream add hook, and bottom toolbar clearance', () => {
+  const root = new URL('../../', import.meta.url);
+  const src = readFileSync(new URL('src/features/team/graph/TeamTaskGraph.tsx', root), 'utf8');
+  assert.match(src, /data-graph-status-filter=""/, 'status filter bar should be rendered with data-graph-status-filter');
+  assert.match(src, /data-graph-filter=\{status\}/, 'each status filter pill should expose data-graph-filter');
+  assert.match(src, /data-graph-add-downstream=/, 'selected task should expose downstream creation action');
+  assert.match(src, /bottomInset/, 'graph layout viewport should reserve bottomInset clearance for the floating toolbar');
+  assert.match(src, /data-dimmed=/, 'non-matching nodes under an active status filter should dim without collapsing graph topology');
 });

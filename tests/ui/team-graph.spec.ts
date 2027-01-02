@@ -29,16 +29,26 @@ test.beforeAll(async () => {
     function Harness() {
       const [graph, setGraph] = React.useState(null);
       const [selected, setSelected] = React.useState(null);
+      const [statusFilter, setStatusFilter] = React.useState('all');
       const handle = React.useRef(null);
       const back = React.useRef(null);
       const [toDetail, setToDetail] = React.useState(false);
       window.__graph = value => flushSync(() => setGraph(value));
       window.__select = id => flushSync(() => setSelected(id));
+      window.__downstream = [];
       React.useEffect(() => { if (toDetail) { back.current?.focus(); setToDetail(false); } }, [toDetail]);
       const choose = (id, source) => { window.__calls.push([id, source]); setSelected(id); setToDetail(!!id && source === 'keyboard'); };
       return h('div', { style: { display: 'flex', height: '100%', background: 'var(--surface)' } },
-        h('div', { style: { flex: 1, minWidth: 0 } }, graph && h(TeamTaskGraph, { ref: handle, graph, selectedId: selected, onSelect: choose,
-          members: [{ id: 'm1', name: '后端' }, { id: 'm2', name: 'A member with quite a long name for one line' }] })),
+        h('div', { style: { flex: 1, minWidth: 0 } }, graph && h(TeamTaskGraph, {
+          ref: handle,
+          graph,
+          selectedId: selected,
+          statusFilter,
+          onStatusFilterChange: setStatusFilter,
+          onAddDownstream: (task) => { window.__downstream.push(task.id); },
+          onSelect: choose,
+          members: [{ id: 'm1', name: '后端' }, { id: 'm2', name: 'A member with quite a long name for one line' }],
+        })),
         selected && h('aside', { 'aria-label': 'detail', style: { width: 260 } }, selected,
           h('button', { ref: back, onClick: () => handle.current.focusTask(selected) }, 'back')));
     }
@@ -369,4 +379,48 @@ test('floating zoom toolbar never overlaps nodes in fit mode or at bottom-right 
     return { barTop: bar.top, maxBottom };
   });
   expect(clearance.maxBottom).toBeLessThanOrEqual(clearance.barTop);
+});
+
+test('status filter bar never obscures nodes, dims non-matching tasks, supports downstream add and zoom reset', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await open(page, TWELVE);
+
+  const filterBar = page.locator('[data-graph-status-filter]');
+  await expect(filterBar).toBeVisible();
+
+  // Status filter bar does not overlap any graph node.
+  const filterOverlaps = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[data-graph-status-filter]')?.getBoundingClientRect();
+    if (!bar) return -1;
+    let hits = 0;
+    for (const el of document.querySelectorAll<HTMLElement>('[data-graph-node]')) {
+      const r = el.getBoundingClientRect();
+      if (r.left < bar.right && bar.left < r.right && r.top < bar.bottom && bar.top < r.bottom) hits += 1;
+    }
+    return hits;
+  });
+  expect(filterOverlaps).toBe(0);
+
+  // Filter by in_progress dims all non-matching nodes while keeping node b undimmed.
+  await filterBar.locator('[data-graph-filter="in_progress"]').click();
+  await expect(filterBar.locator('[data-graph-filter="in_progress"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(node(page, 'b')).not.toHaveAttribute('data-dimmed', 'true');
+  await expect(node(page, 'a')).toHaveAttribute('data-dimmed', 'true');
+  await expect(node(page, 'c')).toHaveAttribute('data-dimmed', 'true');
+
+  // Reset filter to all restores every node.
+  await filterBar.locator('[data-graph-filter="all"]').click();
+  await expect(page.locator('[data-graph-node][data-dimmed="true"]')).toHaveCount(0);
+
+  // Clicking a node opens detail and exposes downstream add action.
+  await node(page, 'b').click();
+  await expect(page.getByRole('complementary', { name: 'detail' })).toContainText('b');
+  await page.locator('[data-graph-add-downstream="b"]').click();
+  expect(await page.evaluate(() => (window as unknown as { __downstream: string[] }).__downstream)).toEqual(['b']);
+
+  // Keyboard zoom reset (`0`) returns cleanly to fit mode after zooming in.
+  await node(page, 'b').focus();
+  await page.keyboard.press('+');
+  await page.keyboard.press('0');
+  await expect.poll(() => viewport(page).evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
 });

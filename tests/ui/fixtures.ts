@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
-import type { AcpSideQuestionResult } from '../../src/types/acp';
+import type { AcpSideQuestionResult, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../src/types/acp';
 import type { BatchExportResult, FtsBackfillProgress } from '../../src/types/history';
-import type { TrayRepairTarget } from '../../src/types/launch';
+import type { TrayRepairTarget, WorktreeCleanupInspection } from '../../src/types/launch';
 import type {
   BatchConnectionCheckResult,
   DoctorReport,
@@ -25,6 +25,8 @@ import type {
   CreateTeamInput,
   CreateTeamMemberInput,
   CreateTeamTaskInput,
+  OrchestrationMode,
+  SkipTaskMode,
   TeamActivity,
   TeamActivityCursor,
   TeamActivityItem,
@@ -32,14 +34,16 @@ import type {
   TeamBoardQuery,
   TeamDetail,
   TeamGraph,
-  TeamLimits,
+  TeamLimitsUpdate,
   TeamListItem,
   TeamMailboxRecord,
   TeamMemberRecord,
   TeamOverview,
   TeamRecord,
+  TeamRecoveryReport,
   TeamTaskRecord,
   TeamTaskView,
+  UpdateTeamMemberInput,
   UpdateTeamTaskInput,
 } from '../../src/types/team';
 import type { QuotaAlert } from '../../src/types/usage';
@@ -65,7 +69,14 @@ export type DesktopFeatureFixtureOptions = {
   onboardingCompleted?: boolean;
   /** Agent teams are opt-in, so tests that use them have to turn them on. */
   agentTeamsEnabled?: boolean;
+  /** Optional auto-resume after restart; defaults to false. */
+  agentTeamsAutoResume?: boolean;
   teams?: TeamDetail[];
+  workspaceFiles?: string[];
+  workspaceGitChanges?: Record<string, AcpWorktreeChanges>;
+  workspaceGitDiffs?: Record<string, AcpWorktreeFileDiff>;
+  worktreePrepareCommands?: Record<string, string | null>;
+  worktreeCleanupInspections?: Record<string, WorktreeCleanupInspection>;
   compareGroups?: WorkbenchCompareGroupRecord[];
   legacyMigrated?: boolean;
   sessionMeta?: WorkbenchSessionMetaRecord[];
@@ -271,7 +282,13 @@ export async function installDesktopFeatureStubs(
   const seed = {
     onboardingCompleted: options.onboardingCompleted ?? true,
     agentTeamsEnabled: options.agentTeamsEnabled ?? false,
+    agentTeamsAutoResume: options.agentTeamsAutoResume ?? false,
     teams: options.teams ?? [],
+    workspaceFiles: options.workspaceFiles ?? null,
+    workspaceGitChanges: options.workspaceGitChanges ?? {},
+    workspaceGitDiffs: options.workspaceGitDiffs ?? {},
+    worktreePrepareCommands: options.worktreePrepareCommands ?? {},
+    worktreeCleanupInspections: options.worktreeCleanupInspections ?? {},
     compareGroups: options.compareGroups ?? [],
     legacyMigrated: options.legacyMigrated ?? false,
     sessionMeta: options.sessionMeta ?? [],
@@ -387,25 +404,45 @@ export async function installDesktopFeatureStubs(
     let legacyMigrated = init.legacyMigrated;
     let onboardingCompleted = Boolean(init.onboardingCompleted);
     let agentTeamsEnabled = init.agentTeamsEnabled;
+    let agentTeamsAutoResume = Boolean(init.agentTeamsAutoResume);
     let idSeq = 1;
     const nextId = (prefix: string) => `${prefix}-${idSeq++}`;
 
+    const isTaskSatisfied = (task: TeamTaskRecord | undefined) =>
+      !!task && (task.status === 'completed' || (task.status === 'cancelled' && Boolean(task.skipUnblocksDownstream)));
+
     const recomputeMetrics = (detail: TeamDetail) => {
       const tasks = detail.tasks;
+      const completedTasks = tasks.filter((t) => t.status === 'completed').length;
+      const cancelledTasks = tasks.filter((t) => t.status === 'cancelled').length;
+      const pausedTasks = tasks.filter((t) => t.status === 'paused').length;
+      const activeTasks = tasks.filter((t) => t.status === 'in_progress' || t.status === 'verifying').length;
+      const totalTasks = tasks.length;
+      const allTasksCompleted = totalTasks > 0
+        && completedTasks > 0
+        && tasks.every((t) => t.status === 'completed' || t.status === 'cancelled');
+      const teamInterrupted = Boolean(detail.team.config?.preRestartActive) && detail.team.status !== 'active';
+      const interruptedMembers = detail.members.filter((m) =>
+        !m.sessionId && (m.status === 'paused' || (teamInterrupted && Boolean(m.lastSessionId || m.nativeSessionId))),
+      ).length;
       detail.metrics = {
         autoWakeCount: detail.team.autoWakeCount,
         mailboxCount: detail.mailbox.length,
         retryCount: detail.team.retryCount,
         totalTokens: detail.members.reduce((sum, m) => sum + m.tokensUsed, 0),
         estimatedCostUsd: detail.team.estimatedCostUsd,
-        totalTasks: tasks.length,
+        totalTasks,
         readyTasks: tasks.filter((t) => t.status === 'ready').length,
         blockedTasks: tasks.filter((t) => t.status === 'blocked').length,
-        activeTasks: tasks.filter((t) => t.status === 'in_progress' || t.status === 'verifying').length,
+        activeTasks,
         waitingHumanTasks: tasks.filter((t) => t.status === 'waiting_human').length,
-        completedTasks: tasks.filter((t) => t.status === 'completed').length,
+        pausedTasks,
+        completedTasks,
         failedTasks: tasks.filter((t) => t.status === 'failed').length,
+        cancelledTasks,
         activeLeases: detail.activeLeases.filter((l) => l.active).length,
+        allTasksCompleted,
+        interruptedMembers,
       };
     };
 
@@ -416,13 +453,25 @@ export async function installDesktopFeatureStubs(
     const withTeamSwitch = (value: unknown) => {
       const boot = value as { preferences?: Record<string, unknown> } | null | undefined;
       return boot && typeof boot === 'object' && boot.preferences && 'schema_version' in boot.preferences
-        ? { ...boot, preferences: { ...boot.preferences, agent_teams_enabled: agentTeamsEnabled } }
+        ? {
+            ...boot,
+            preferences: {
+              ...boot.preferences,
+              agent_teams_enabled: agentTeamsEnabled,
+              agent_teams_auto_resume: agentTeamsAutoResume,
+            },
+          }
         : value;
     };
 
     const teamSessionIds = new Set<string>();
     const teamLaunchRequests: Array<{ teamId: string; memberId: string; request: unknown }> = [];
     const teamPermissionProfiles: Array<[string, string]> = [];
+    const teamNudges: Array<{ teamId: string; memberId: string; taskId: string | null }> = [];
+    const teamRecoveries: Array<{ teamId: string; memberIds: string[] | null; report: TeamRecoveryReport }> = [];
+    const twiglaneDirectoryReviews: Array<{ directory: string; title: string | null }> = [];
+    const cleanedWorktrees: Array<{ path: string; confirm: boolean }> = [];
+    const recoveredSessions = new Map<string, { id: string; toolId: string; directory: string; name: string; launchMode: 'acp' | 'terminal' }>();
     const previousInvoke = win.__TAURI_INTERNALS__?.invoke?.bind(win.__TAURI_INTERNALS__);
     const hasUpstreamEventBus = Boolean(win.__acpEmit || win.__emitEvent);
     const localCallbacks = new Map<number, (event: { payload: unknown }) => void>();
@@ -463,14 +512,114 @@ export async function installDesktopFeatureStubs(
       unregisterListener: () => {},
     };
     const teamCalls: string[] = [];
-    /** As `team::feature` in Rust: reading, pausing, stopping, skipping and disbanding stay possible. */
+    /** As `team::feature` in Rust: reading, pausing, stopping and disbanding stay possible. */
     const refusedWhenOff = new Set([
-      'team_create', 'team_add_member', 'team_launch_member', 'team_bind_member_session', 'team_resume',
-      'team_create_tasks', 'team_update_task', 'team_claim_task', 'team_complete_task', 'team_approve_task_gate',
-      'team_retry_task', 'team_reassign_task', 'team_send_message',
+      'team_create', 'team_add_member', 'team_update_member', 'team_remove_member',
+      'team_launch_member', 'team_bind_member_session', 'team_resume', 'team_recover',
+      'team_auto_resume_pending', 'team_set_orchestration_mode', 'team_dispatch_ready',
+      'team_nudge_terminal_member', 'team_create_tasks', 'team_update_task', 'team_claim_task',
+      'team_complete_task', 'team_approve_task_gate', 'team_retry_task', 'team_reassign_task',
+      'team_skip_task', 'team_send_message',
     ]);
     const workbenchEdits: WorkbenchEdit[][] = [];
-    win.__featureStubState = { teams, compareGroups, sessionMeta, workbenchEdits, quotaAlerts, teamLaunchRequests, teamPermissionProfiles, teamCalls };
+    const workspaceFilesList = init.workspaceFiles as string[] | null;
+    const workspaceGitChangesMap = init.workspaceGitChanges as Record<string, AcpWorktreeChanges>;
+    const workspaceGitDiffsMap = init.workspaceGitDiffs as Record<string, AcpWorktreeFileDiff>;
+    const worktreePrepareMap = init.worktreePrepareCommands as Record<string, string | null>;
+    const worktreeCleanupMap = init.worktreeCleanupInspections as Record<string, WorktreeCleanupInspection>;
+    win.__featureStubState = {
+      teams,
+      compareGroups,
+      sessionMeta,
+      workbenchEdits,
+      quotaAlerts,
+      teamLaunchRequests,
+      teamPermissionProfiles,
+      teamCalls,
+      teamNudges,
+      teamRecoveries,
+      twiglaneDirectoryReviews,
+      cleanedWorktrees,
+      get agentTeamsAutoResume() { return agentTeamsAutoResume; },
+    };
+
+    const recoverTeamDetail = (detail: TeamDetail, memberIds: string[] | null): TeamRecoveryReport => {
+      const targetMembers = memberIds && memberIds.length > 0
+        ? detail.members.filter((m) => memberIds.includes(m.id))
+        : detail.members.filter((m) => !m.sessionId && m.status !== 'stopped');
+      const recovered: TeamRecoveryReport['recovered'] = [];
+      const degradedToFresh: TeamRecoveryReport['degradedToFresh'] = [];
+      const failed: TeamRecoveryReport['failed'] = [];
+
+      for (const member of targetMembers) {
+        const worktree = member.worktreePath ?? detail.team.workspaceDir;
+        if (!member.sharedDirectory && member.worktreePath && member.worktreePath.includes('__missing__')) {
+          member.status = 'failed';
+          failed.push({
+            memberId: member.id,
+            memberName: member.name,
+            code: 'worktree_missing',
+            detail: `工作树目录不存在：${member.worktreePath}`,
+          });
+          continue;
+        }
+        const sid = nextId('recovered-session');
+        teamSessionIds.add(sid);
+        const resumedNative = Boolean(member.nativeSessionId && member.nativeSessionId !== 'degrade');
+        member.lastSessionId = member.sessionId ?? member.lastSessionId ?? null;
+        member.sessionId = sid;
+        member.status = 'idle';
+        member.updatedAt = nowMs();
+        if (!resumedNative) member.costWatermarkUsd = 0;
+        recoveredSessions.set(sid, {
+          id: sid,
+          toolId: member.toolId,
+          directory: worktree,
+          name: member.name,
+          launchMode: member.launchMode,
+        });
+        const outcome = {
+          memberId: member.id,
+          memberName: member.name,
+          sessionId: sid,
+          nativeSessionId: resumedNative ? (member.nativeSessionId ?? null) : null,
+          resumedNative,
+          worktreePath: worktree,
+          detail: resumedNative ? null : '原生会话历史不可续接，已新建会话并投递断点摘要',
+        };
+        if (resumedNative) recovered.push(outcome);
+        else degradedToFresh.push(outcome);
+      }
+
+      const resumedTasks: string[] = [];
+      for (const task of detail.tasks) {
+        if (task.status === 'paused') {
+          task.status = 'ready';
+          task.statusReason = null;
+          task.updatedAt = nowMs();
+          resumedTasks.push(task.id);
+        }
+      }
+      if (recovered.length > 0 || degradedToFresh.length > 0) {
+        detail.team.status = 'active';
+        detail.team.pauseReason = null;
+        detail.team.config = { ...detail.team.config, preRestartActive: false };
+        detail.team.updatedAt = nowMs();
+      }
+      recomputeMetrics(detail);
+      const report: TeamRecoveryReport = {
+        teamId: detail.team.id,
+        teamName: detail.team.name,
+        recovered,
+        degradedToFresh,
+        failed,
+        resumedTasks,
+        dispatchedTasks: [],
+      };
+      teamRecoveries.push({ teamId: detail.team.id, memberIds, report: structuredClone(report) });
+      emitFeatureEvent('cliora:team-updated', { teamId: detail.team.id });
+      return report;
+    };
 
     const handleCommand = async (cmd: string, args: Record<string, unknown> = {}): Promise<{ handled: boolean; value?: unknown }> => {
       if (cmd.startsWith('team_')) teamCalls.push(cmd);
@@ -530,10 +679,20 @@ export async function installDesktopFeatureStubs(
             tools: [],
           } };
         }
+        case 'set_agent_teams_auto_resume': {
+          agentTeamsAutoResume = Boolean(args.enabled);
+          const boot = previousInvoke ? await previousInvoke('get_bootstrap', {}) : null;
+          return { handled: true, value: boot ?? {
+            preferences: { schema_version: 1, managed_tools: ['codex', 'claude_code'], theme: 'light', remote_ssh_enabled: false },
+            tools: [],
+          } };
+        }
         case 'team_list':
           return { handled: true, value: structuredClone([...teams.values()].map((d): TeamListItem => ({
             ...d.team,
-            members: d.members.map(({ id, name, isLead, toolId, sessionId, status }) => ({ id, name, isLead, toolId, sessionId, status })),
+            members: d.members.map(({ id, name, isLead, toolId, sessionId, status, lastSessionId, nativeSessionId }) => ({
+              id, name, isLead, toolId, sessionId, status, lastSessionId: lastSessionId ?? null, nativeSessionId: nativeSessionId ?? null,
+            })),
           }))) };
         case 'team_get_overview': {
           const detail = teams.get(String(args.teamId));
@@ -548,17 +707,26 @@ export async function installDesktopFeatureStubs(
             .sort((a, b) => rank(a) - rank(b) || b.priority - a.priority || a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
           const offset = Number(args.offset ?? 0);
           const tasks = open.slice(offset, offset + 200);
+          const stalledMins = typeof detail.team.config?.stalledTaskMinutes === 'number' && detail.team.config.stalledTaskMinutes > 0
+            ? detail.team.config.stalledTaskMinutes
+            : null;
+          const explicitStalled = (detail as TeamDetail & { stalledTaskIds?: string[] }).stalledTaskIds;
+          const stalledTaskIds = explicitStalled ?? (stalledMins != null
+            ? open.filter((task) => task.status === 'in_progress' && (nowMs() - (task.updatedAt || task.startedAt || 0)) >= stalledMins * 60_000).map((t) => t.id)
+            : []);
           const value: TeamOverview = {
             team: detail.team, members: detail.members, metrics: detail.metrics, statusCounts, offset,
             remaining: Math.max(0, open.length - offset - tasks.length),
+            stalledTaskIds,
             tasks: tasks.map((task) => ({
               id: task.id, title: task.title, status: task.status, priority: task.priority,
               assignedMemberId: task.assignedMemberId, claimedByMemberId: task.claimedByMemberId,
               gateKind: task.verificationGate?.kind ?? null,
               reviewerMemberId: task.verificationGate?.kind === 'reviewer' ? task.verificationGate.reviewerMemberId : null,
+              lastGateDiagnostic: task.lastGateDiagnostic ?? null,
               statusReason: task.statusReason, gateRetries: task.gateRetries, maxRetries: task.maxRetries,
               startedAt: task.startedAt, updatedAt: task.updatedAt,
-              openDependencies: task.dependsOn.filter((id) => detail.tasks.some((other) => other.id === id && other.status !== 'completed')).length,
+              openDependencies: task.dependsOn.filter((id) => !isTaskSatisfied(detail.tasks.find((other) => other.id === id))).length,
               conflict: conflictOf(task),
             })),
           };
@@ -694,7 +862,10 @@ export async function installDesktopFeatureStubs(
             retryCount: 0,
             estimatedCostUsd: 0,
             pauseReason: null,
-            config: input.config ?? {},
+            config: {
+              ...(input.config ?? {}),
+              ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+            },
             createdAt: now,
             updatedAt: now,
           };
@@ -796,6 +967,9 @@ export async function installDesktopFeatureStubs(
             model: m.model ?? null,
             permissionProfile: m.permissionProfile ?? 'manual',
             sessionId: null,
+            nativeSessionId: null,
+            lastSessionId: null,
+            costWatermarkUsd: 0,
             worktreePath: m.worktreePath ?? null,
             sharedDirectory: Boolean(m.sharedDirectory),
             status: 'idle',
@@ -809,6 +983,36 @@ export async function installDesktopFeatureStubs(
           };
           detail.members.push(rec);
           return { handled: true, value: structuredClone(rec) };
+        }
+        case 'team_update_member': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const member = detail.members.find((m) => m.id === String(args.memberId));
+          if (!member) throw new Error('成员不存在');
+          const patch = (args.patch ?? {}) as UpdateTeamMemberInput;
+          if (patch.name !== undefined) member.name = patch.name;
+          if (patch.role !== undefined) member.role = patch.role;
+          if (patch.rolePrompt !== undefined) member.rolePrompt = patch.rolePrompt;
+          if (patch.model !== undefined) member.model = patch.model;
+          if (patch.permissionProfile !== undefined) member.permissionProfile = patch.permissionProfile;
+          if (patch.sharedDirectory !== undefined) member.sharedDirectory = patch.sharedDirectory;
+          if (patch.worktreePath !== undefined) member.worktreePath = patch.worktreePath;
+          member.updatedAt = nowMs();
+          return { handled: true, value: structuredClone(member) };
+        }
+        case 'team_remove_member': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const idx = detail.members.findIndex((m) => m.id === String(args.memberId));
+          if (idx < 0) throw new Error('成员不存在');
+          const member = detail.members[idx];
+          if (member.isLead) throw new Error('不能移除团队负责人');
+          if (member.sessionId) throw new Error('请先停止该成员的运行会话');
+          if (detail.tasks.some((t) => (t.status === 'in_progress' || t.status === 'verifying') && (t.claimedByMemberId === member.id || t.assignedMemberId === member.id))) {
+            throw new Error('该成员仍有进行中的任务');
+          }
+          detail.members.splice(idx, 1);
+          return { handled: true, value: undefined };
         }
         case 'team_launch_member': {
           const detail = teams.get(String(args.teamId));
@@ -875,14 +1079,71 @@ export async function installDesktopFeatureStubs(
         case 'team_update_limits': {
           const detail = teams.get(String(args.teamId));
           if (!detail) throw new Error('团队不存在');
-          const { maxTotalWakes, ...rest } = args.limits as TeamLimits;
+          const { maxTotalWakes, orchestrationMode, stalledTaskMinutes, ...rest } = args.limits as TeamLimitsUpdate;
           Object.assign(detail.team, rest);
-          detail.team.config = { ...detail.team.config, maxTotalWakes };
+          detail.team.config = {
+            ...detail.team.config,
+            maxTotalWakes,
+            ...(orchestrationMode !== undefined ? { orchestrationMode } : {}),
+            ...(stalledTaskMinutes !== undefined ? { stalledTaskMinutes } : {}),
+          };
           if (detail.team.status === 'active' && (
             (maxTotalWakes != null && detail.team.autoWakeCount >= maxTotalWakes)
             || (rest.costBudgetUsd != null && detail.team.estimatedCostUsd >= rest.costBudgetUsd)
           )) detail.team.status = 'waiting_human';
           return { handled: true, value: structuredClone(detail.team) };
+        }
+        case 'team_set_orchestration_mode': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          detail.team.config = {
+            ...detail.team.config,
+            orchestrationMode: args.mode as OrchestrationMode,
+          };
+          detail.team.updatedAt = nowMs();
+          return { handled: true, value: structuredClone(detail.team) };
+        }
+        case 'team_dispatch_ready': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const targetId = (args.taskId as string | null) ?? null;
+          const dispatched: string[] = [];
+          for (const task of detail.tasks) {
+            if (task.status !== 'ready') continue;
+            if (targetId && task.id !== targetId) continue;
+            task.status = 'in_progress';
+            task.startedAt = task.startedAt ?? nowMs();
+            task.updatedAt = nowMs();
+            dispatched.push(task.id);
+          }
+          recomputeMetrics(detail);
+          return { handled: true, value: dispatched };
+        }
+        case 'team_nudge_terminal_member': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const memberId = String(args.memberId ?? '');
+          const taskId = (args.taskId as string | null) ?? null;
+          teamNudges.push({ teamId: detail.team.id, memberId, taskId });
+          return { handled: true, value: '已向终端成员发送任务摘要' };
+        }
+        case 'team_recover': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          const memberIds = Array.isArray(args.memberIds) ? (args.memberIds as string[]) : null;
+          return { handled: true, value: structuredClone(recoverTeamDetail(detail, memberIds)) };
+        }
+        case 'team_auto_resume_pending': {
+          if (!agentTeamsEnabled || !agentTeamsAutoResume) {
+            return { handled: true, value: [] };
+          }
+          const reports: TeamRecoveryReport[] = [];
+          for (const detail of teams.values()) {
+            if (detail.team.config?.preRestartActive && detail.team.status !== 'active') {
+              reports.push(recoverTeamDetail(detail, null));
+            }
+          }
+          return { handled: true, value: structuredClone(reports) };
         }
         case 'team_pause': {
           const detail = teams.get(String(args.teamId));
@@ -910,6 +1171,15 @@ export async function installDesktopFeatureStubs(
           if (!detail) throw new Error('团队不存在');
           detail.team.status = 'completed';
           return { handled: true, value: structuredClone(detail.team) };
+        }
+        case 'team_delete': {
+          const detail = teams.get(String(args.teamId));
+          if (!detail) throw new Error('团队不存在');
+          if (!['completed', 'failed', 'disbanded'].includes(detail.team.status)) {
+            throw new Error('仅终态团队可删除');
+          }
+          teams.delete(detail.team.id);
+          return { handled: true, value: undefined };
         }
         case 'team_create_tasks': {
           const detail = teams.get(String(args.teamId));
@@ -1059,8 +1329,39 @@ export async function installDesktopFeatureStubs(
           const detail = teams.get(String(args.teamId));
           const task = detail?.tasks.find((t) => t.id === String(args.taskId));
           if (!detail || !task) throw new Error('任务不存在');
+          const mode = (args.mode as SkipTaskMode | undefined) ?? 'bypass';
           task.status = 'cancelled';
           task.statusReason = String(args.reason ?? '人工跳过任务');
+          task.skipUnblocksDownstream = mode === 'bypass';
+          task.updatedAt = nowMs();
+          if (mode === 'bypass') {
+            for (const candidate of detail.tasks) {
+              if (
+                candidate.status === 'blocked'
+                && candidate.dependsOn.every((depId) => isTaskSatisfied(detail.tasks.find((d) => d.id === depId)))
+              ) {
+                candidate.status = 'ready';
+                candidate.updatedAt = nowMs();
+              }
+            }
+          } else if (mode === 'cascade_cancel') {
+            const queue = [task.id];
+            const visited = new Set<string>(queue);
+            while (queue.length > 0) {
+              const currentId = queue.shift()!;
+              for (const candidate of detail.tasks) {
+                if (visited.has(candidate.id)) continue;
+                if (candidate.dependsOn.includes(currentId) && candidate.status !== 'completed' && candidate.status !== 'cancelled') {
+                  candidate.status = 'cancelled';
+                  candidate.skipUnblocksDownstream = false;
+                  candidate.statusReason = `前置任务「${task.title}」已连带取消`;
+                  candidate.updatedAt = nowMs();
+                  visited.add(candidate.id);
+                  queue.push(candidate.id);
+                }
+              }
+            }
+          }
           recomputeMetrics(detail);
           return { handled: true, value: structuredClone(task) };
         }
@@ -1104,6 +1405,165 @@ export async function installDesktopFeatureStubs(
           return { handled: true, value: [] };
         case 'team_record_member_usage':
           return { handled: true, value: false };
+
+        // ---- Offline Directory Review, Git Changes & Worktree Helpers ----
+        case 'twiglane_start_directory_review': {
+          const directory = String(args.directory ?? '');
+          const title = (args.title as string | null) ?? null;
+          twiglaneDirectoryReviews.push({ directory, title });
+          return {
+            handled: true,
+            value: {
+              reviewId: nextId('dir-review'),
+              sessionId: '11111111-2222-4333-8444-555555555555',
+              worktreePath: directory,
+              baseline: null,
+              status: 'opening',
+              reason: null,
+              outcome: null,
+              headOid: null,
+              createdAt: nowMs(),
+            },
+          };
+        }
+        case 'workspace_list_files': {
+          if (Array.isArray(workspaceFilesList)) {
+            const query = String(args.query ?? '').trim().toLowerCase();
+            const limit = Number(args.limit ?? 50);
+            const matched = workspaceFilesList
+              .filter((file) => !query || file.toLowerCase().includes(query))
+              .slice(0, limit);
+            return { handled: true, value: { files: matched, truncated: false, root: String(args.directory ?? '') } };
+          }
+          return { handled: false };
+        }
+        case 'workspace_git_changes': {
+          const dir = String(args.directory ?? '');
+          if (dir in workspaceGitChangesMap) {
+            return { handled: true, value: structuredClone(workspaceGitChangesMap[dir]) };
+          }
+          return { handled: false };
+        }
+        case 'workspace_git_file_diff': {
+          const dir = String(args.directory ?? '');
+          const filePath = String(args.path ?? '');
+          const compositeKey = `${dir}::${filePath}`;
+          const pipeKey = `${dir}|${filePath}`;
+          if (compositeKey in workspaceGitDiffsMap) {
+            return { handled: true, value: structuredClone(workspaceGitDiffsMap[compositeKey]) };
+          }
+          if (pipeKey in workspaceGitDiffsMap) {
+            return { handled: true, value: structuredClone(workspaceGitDiffsMap[pipeKey]) };
+          }
+          if (filePath in workspaceGitDiffsMap) {
+            return { handled: true, value: structuredClone(workspaceGitDiffsMap[filePath]) };
+          }
+          return { handled: false };
+        }
+        case 'worktree_prepare': {
+          const dir = String(args.directory ?? '');
+          if (dir in worktreePrepareMap) {
+            return { handled: true, value: worktreePrepareMap[dir] };
+          }
+          if (!previousInvoke) return { handled: true, value: null };
+          return { handled: false };
+        }
+        case 'inspect_worktree_cleanup': {
+          const dir = String(args.path ?? '');
+          if (dir in worktreeCleanupMap) {
+            return { handled: true, value: structuredClone(worktreeCleanupMap[dir]) };
+          }
+          return { handled: false };
+        }
+        case 'cleanup_worktree': {
+          const dir = String(args.path ?? '');
+          if (dir in worktreeCleanupMap) {
+            cleanedWorktrees.push({ path: dir, confirm: Boolean(args.confirm) });
+            return { handled: true, value: { removed: true, needsConfirmation: false, detail: '' } };
+          }
+          return { handled: false };
+        }
+        case 'acp_session': {
+          const sid = String(args.sessionId ?? '');
+          const rec = recoveredSessions.get(sid);
+          if (rec && rec.launchMode === 'acp') {
+            return {
+              handled: true,
+              value: {
+                id: rec.id,
+                hasSshOwner: false,
+                toolId: rec.toolId,
+                projectId: null,
+                directory: rec.directory,
+                mode: 'normal',
+                interaction: 'acp',
+                state: 'ready',
+                nativeSessionId: null,
+                resume: 'none',
+                authError: null,
+                timeline: [],
+                pending: [],
+                grants: [],
+                terminals: [],
+                omittedTerminalIds: [],
+                plans: [],
+                plan: [],
+                commands: [],
+                config: { modes: null, options: [], models: null },
+                info: { title: rec.name, updatedAt: nowMs(), usage: null },
+                agent: {
+                  protocolVersion: 1,
+                  agentInfo: null,
+                  promptCapabilities: { image: true, audio: false, embeddedContext: true },
+                  sessionCapabilities: { list: false, resume: true, delete: false, close: false, fork: false },
+                  loadSession: true,
+                  authMethods: [],
+                  systemPrompt: { append: true, override: false },
+                  logout: false,
+                },
+                connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+                foreground: { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } },
+                background: { known: false, items: [] },
+                media: [],
+                diagnostics: [],
+                lastTurnReason: '',
+                endReason: '',
+                seq: 1,
+                services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+                transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+                queue: { items: [], paused: false, error: '' },
+                suggestions: [],
+                autoApprove: false,
+                autoApproveToggle: false,
+                permissionProfile: 'workspace_safe',
+                permissionProfileLocked: false,
+                stoppingSince: null,
+              },
+            };
+          }
+          return { handled: false };
+        }
+        case 'list_workbench_sessions': {
+          if (recoveredSessions.size > 0 && previousInvoke) {
+            const base = ((await previousInvoke(cmd, args)) as Array<Record<string, unknown>>) ?? [];
+            const seen = new Set(base.map((item) => String(item.id ?? '')));
+            const extra = [...recoveredSessions.values()]
+              .filter((rec) => !seen.has(rec.id))
+              .map((rec) => ({
+                id: rec.id,
+                toolId: rec.toolId,
+                projectId: null,
+                directory: rec.directory,
+                mode: 'normal',
+                interaction: rec.launchMode,
+                running: true,
+                exitCode: null,
+                startedAt: nowMs(),
+              }));
+            return { handled: true, value: [...base, ...extra] };
+          }
+          return { handled: false };
+        }
 
         // ---- Workbench Meta & Compare Groups ----
         case 'read_workbench_meta':

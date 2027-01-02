@@ -169,7 +169,6 @@ function TeamPage({
 
   const [recoveryNotice, setRecoveryNotice] = useState<TeamRecoveryReport | null>(null);
   const [cleanedIds, setCleanedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [mailResetSeq, setMailResetSeq] = useState(0);
 
   const root = useRef<HTMLDivElement>(null);
   const inlineThreshold = INLINE_TABS_WIDTH
@@ -621,9 +620,11 @@ function TeamPage({
         kind: recipient ? 'direct' : 'broadcast',
         attachments: attachments?.length ? [...attachments] : undefined,
       });
-      writeTeamMailDraft(memory, clearSentMail(memory.state.mail, sent));
       delete memory.scroll.activity;
-      if (mounted.current) setMailResetSeq((seq) => seq + 1);
+      changeTeamView(memory, {
+        mail: clearSentMail(memory.state.mail, sent),
+        mailResetSeq: memory.state.mailResetSeq + 1,
+      });
     });
   }, [run, memory, teamId, t]);
 
@@ -1420,7 +1421,7 @@ function TeamPage({
           members={overview.members}
           hasTasks={overview.metrics.totalTasks > 0}
           readDraft={readMailDraft}
-          resetSeq={mailResetSeq}
+          resetSeq={view.mailResetSeq}
           busy={!!busy}
           sending={busy === 'send'}
           error={sendFailed ? error : ''}
