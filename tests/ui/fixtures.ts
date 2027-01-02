@@ -512,11 +512,11 @@ export async function installDesktopFeatureStubs(
       unregisterListener: () => {},
     };
     const teamCalls: string[] = [];
-    /** As `team::feature` in Rust: reading, pausing, stopping and disbanding stay possible. */
+    /** As `team::feature` in Rust: reading, pausing, stopping, disbanding and `team_auto_resume_pending` stay non-throwing. */
     const refusedWhenOff = new Set([
       'team_create', 'team_add_member', 'team_update_member', 'team_remove_member',
       'team_launch_member', 'team_bind_member_session', 'team_resume', 'team_recover',
-      'team_auto_resume_pending', 'team_set_orchestration_mode', 'team_dispatch_ready',
+      'team_set_orchestration_mode', 'team_dispatch_ready',
       'team_nudge_terminal_member', 'team_create_tasks', 'team_update_task', 'team_claim_task',
       'team_complete_task', 'team_approve_task_gate', 'team_retry_task', 'team_reassign_task',
       'team_skip_task', 'team_send_message',

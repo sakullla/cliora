@@ -125,7 +125,7 @@ function sampleTeam(): TeamDetail {
   };
 }
 
-test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth, avoids sync localStorage blocking writes, and keeps / and @ popovers accurate', async ({ page }) => {
+test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth, avoids sync localStorage blocking writes, keeps timeline/toolbar DOM & scroll stable, and guards IME & / @ popovers', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -150,12 +150,33 @@ test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth
         id: 'perf-a1',
         directory: 'C:/work',
         info: { title: '长会话输入测试', updatedAt: null, usage: null },
+        config: {
+          currentModeId: 'code',
+          modes: [
+            { id: 'code', name: 'Code', description: null },
+            { id: 'plan', name: 'Plan', description: null },
+          ],
+          options: [
+            {
+              id: 'model',
+              name: 'Model',
+              description: null,
+              category: 'model',
+              type: 'select',
+              currentValue: 'gpt-5',
+              options: [
+                { value: 'gpt-5', name: 'GPT-5', description: null, group: null },
+                { value: 'gpt-5-mini', name: 'GPT-5 Mini', description: null, group: null },
+              ],
+            },
+          ],
+        },
         commands: [
           { name: 'review', description: '审查改动', inputHint: '<scope>' },
           { name: 'compact', description: '压缩上下文', inputHint: null },
         ],
-        timeline: Array.from({ length: 12 }, (_, idx) =>
-          agentMessage(`msg-${idx}`, `第 ${idx + 1} 轮回复：验证输入热路径与滚动稳定。`),
+        timeline: Array.from({ length: 24 }, (_, idx) =>
+          agentMessage(`msg-${idx}`, `第 ${idx + 1} 轮回复：验证输入热路径、零外围 DOM 突变与时间线底部滚动锚定稳定性。`),
         ),
       }),
       snapshot({
@@ -173,14 +194,98 @@ test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth
 
   const input = page.locator('[data-acp-body="perf-a1"] [data-acp-input-wrap] textarea');
   const mirror = page.locator('[data-acp-body="perf-a1"] [data-acp-input-mirror]');
+  const timelineLog = page.locator('[data-acp-body="perf-a1"] [role="log"]');
+  const settingsToolbar = page.locator('[data-acp-body="perf-a1"] [data-acp-settings]');
   await expect(input).toBeVisible();
   await expect(mirror).toBeAttached();
+  await expect(timelineLog).toBeVisible();
+  await expect(settingsToolbar).toBeVisible();
+  await expect(timelineLog).toContainText('第 24 轮回复');
+
+  // Wait for progressive timeline fill & sticky bottom scroll to settle before measuring isolation.
+  await expect.poll(async () => timelineLog.evaluate((node) => ({
+    busy: node.getAttribute('aria-busy'),
+    overflow: node.scrollHeight - node.clientHeight,
+    distanceFromBottom: Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop),
+  }))).toMatchObject({ busy: null });
+
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    const body = document.querySelector('[data-acp-body="perf-a1"]');
+    const log = body?.querySelector('[role="log"]');
+    const settings = body?.querySelector('[data-acp-settings]');
+    let quietFrames = 0;
+    let dirty = false;
+    const obs = new MutationObserver(() => { dirty = true; });
+    if (log) obs.observe(log, { childList: true, subtree: true, attributes: true, characterData: true });
+    if (settings) obs.observe(settings, { childList: true, subtree: true, attributes: true, characterData: true });
+    const tick = () => {
+      if (dirty) { dirty = false; quietFrames = 0; }
+      else quietFrames += 1;
+      if (quietFrames >= 6) { obs.disconnect(); resolve(); }
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
 
   const initialHeight = (await input.boundingBox())!.height;
+  const scrollBefore = await timelineLog.evaluate((node) => ({
+    scrollTop: node.scrollTop,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+    distanceFromBottom: Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop),
+  }));
+  expect(scrollBefore.scrollHeight).toBeGreaterThan(scrollBefore.clientHeight + 80);
+  expect(scrollBefore.distanceFromBottom).toBeLessThanOrEqual(4);
 
-  // Reset write log before typing burst.
+  // Reset write log and install MutationObservers on timeline, settings toolbar, and textarea inline style.
   await page.evaluate(() => {
     (window as unknown as StoragePerfWindow).__draftWrites.length = 0;
+    const body = document.querySelector('[data-acp-body="perf-a1"]');
+    const log = body?.querySelector('[role="log"]');
+    const settings = body?.querySelector('[data-acp-settings]');
+    const textarea = body?.querySelector<HTMLTextAreaElement>('[data-acp-input-wrap] textarea');
+    const timelineMutations: string[] = [];
+    const settingsMutations: string[] = [];
+    const textareaStyleMutations: string[] = [];
+
+    const timelineObs = new MutationObserver((records) => {
+      for (const rec of records) {
+        const target = rec.target instanceof Element ? `${rec.target.tagName}[${rec.attributeName ?? ''}]` : rec.type;
+        timelineMutations.push(`${rec.type}@${target}`);
+      }
+    });
+    const settingsObs = new MutationObserver((records) => {
+      for (const rec of records) {
+        const target = rec.target instanceof Element ? `${rec.target.tagName}[${rec.attributeName ?? ''}]` : rec.type;
+        settingsMutations.push(`${rec.type}@${target}`);
+      }
+    });
+    const styleObs = new MutationObserver((records) => {
+      for (const rec of records) {
+        textareaStyleMutations.push(`${rec.attributeName}=${(rec.target as HTMLElement).getAttribute('style') ?? ''}`);
+      }
+    });
+
+    if (log) timelineObs.observe(log, { childList: true, subtree: true, attributes: true, characterData: true });
+    if (settings) settingsObs.observe(settings, { childList: true, subtree: true, attributes: true, characterData: true });
+    if (textarea) styleObs.observe(textarea, { attributes: true, attributeFilter: ['style'] });
+
+    (window as unknown as {
+      __composerPerf: {
+        stop: () => { timeline: string[]; settings: string[]; textareaStyle: string[] };
+      };
+    }).__composerPerf = {
+      stop: () => {
+        timelineObs.disconnect();
+        settingsObs.disconnect();
+        styleObs.disconnect();
+        return {
+          timeline: timelineMutations,
+          settings: settingsMutations,
+          textareaStyle: textareaStyleMutations,
+        };
+      },
+    };
   });
 
   await input.click();
@@ -191,6 +296,17 @@ test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth
     await input.press('Shift+Enter');
     await input.pressSequentially(`Multiline paragraph ${line} keeping mirror synchronized`, { delay: 0 });
   }
+
+  // Zero DOM mutations in timeline or settings toolbar, and zero inline style.height writes on textarea.
+  const domMutations = await page.evaluate(() => (
+    window as unknown as {
+      __composerPerf: {
+        stop: () => { timeline: string[]; settings: string[]; textareaStyle: string[] };
+      };
+    }
+  ).__composerPerf.stop());
+  expect(domMutations).toEqual({ timeline: [], settings: [], textareaStyle: [] });
+  expect(await input.evaluate((el: HTMLTextAreaElement) => el.style.height)).toBe('');
 
   // Zero synchronous localStorage.setItem writes during the rapid typing burst (600ms idle debounce).
   const writesDuringBurst = await page.evaluate(() => (window as unknown as StoragePerfWindow).__draftWrites.length);
@@ -204,6 +320,18 @@ test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth
   const mirrorHeight = (await mirror.boundingBox())!.height;
   expect(grownHeight).toBeGreaterThan(initialHeight + 24);
   expect(Math.abs(grownHeight - mirrorHeight)).toBeLessThanOrEqual(4);
+
+  // Timeline stays cleanly anchored to bottom across multiline composer growth without scroll jumps.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const scrollAfter = await timelineLog.evaluate((node) => ({
+    scrollTop: node.scrollTop,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+    distanceFromBottom: Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop),
+  }));
+  expect(scrollAfter.clientHeight).toBeLessThan(scrollBefore.clientHeight - 16);
+  expect(scrollAfter.distanceFromBottom).toBeLessThanOrEqual(4);
+  expect(Math.abs((scrollAfter.scrollTop + scrollAfter.clientHeight) - (scrollBefore.scrollTop + scrollBefore.clientHeight))).toBeLessThanOrEqual(4);
 
   // No horizontal overflow.
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
@@ -248,6 +376,27 @@ test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth
   await page.locator('[role="tab"][data-session-id="perf-a1"]').click();
   await expect(input).toHaveValue(persistedAfterHide.draft);
   expect((await input.boundingBox())!.height).toBeGreaterThan(initialHeight + 24);
+  expect(await input.evaluate((el: HTMLTextAreaElement) => el.style.height)).toBe('');
+
+  // CDP Chinese IME composition (`Input.imeSetComposition`) never triggers phantom `@` or `/` popovers while composing.
+  await input.click();
+  await input.fill('');
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Input.imeSetComposition', { text: '@cache', selectionStart: 6, selectionEnd: 6 });
+    await expect(input).toHaveValue('@cache');
+    await expect(page.locator('[data-acp-menu]')).toHaveCount(0);
+
+    await cdp.send('Input.imeSetComposition', { text: '/rev', selectionStart: 4, selectionEnd: 4 });
+    await expect(input).toHaveValue('/rev');
+    await expect(page.locator('[data-acp-menu]')).toHaveCount(0);
+
+    await cdp.send('Input.insertText', { text: '中文组合确认文本' });
+    await expect(input).toHaveValue('中文组合确认文本');
+    await expect(page.locator('[data-acp-menu]')).toHaveCount(0);
+  } finally {
+    await cdp.detach();
+  }
 
   // Slash command menu opens at active caret and closes when moving caret out or typing plain text.
   await input.fill('/rev');

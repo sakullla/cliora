@@ -54,10 +54,16 @@ function sampleTeam(id = 'search'): TeamDetail {
   };
 }
 
-async function prepare(page: Page, teams: TeamDetail[], width = 1360) {
+async function prepare(
+  page: Page,
+  teams: TeamDetail[],
+  width = 1360,
+  sessions: Array<Record<string, unknown>> = [],
+) {
   await installAcpMock(page, {
     theme: width <= 720 ? 'dark' : 'light',
     conversations: [snapshot({ id: 'conversation', info: { title: '检索', updatedAt: null, usage: null }, timeline: [agentMessage('m1', 'Ready')] })],
+    sessions,
   });
   await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams });
   await page.setViewportSize({ width, height: 850 });
@@ -137,7 +143,35 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
         localStorage.setItem('cliora:interface-density', density);
       }, { language, density });
       await installAcpMock(page, { theme, conversations: [snapshot({ id: 'scan', timeline: [agentMessage('m', 'Ready')] })] });
-      await installDesktopFeatureStubs(page, { agentTeamsEnabled: true, teams: [team] });
+      await installDesktopFeatureStubs(page, {
+        agentTeamsEnabled: true,
+        teams: [team],
+        workspaceFiles: ['src/search/0.ts', 'src/search/1.ts'],
+        workspaceGitChanges: {
+          '/workspace/project': {
+            available: true,
+            branch: 'main',
+            truncated: false,
+            files: [{ path: 'src/search/0.ts', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 8, deletions: 2 }],
+          },
+          [team.members[1].worktreePath!]: {
+            available: true,
+            branch: 'team/worker',
+            truncated: false,
+            files: [{ path: 'src/search/0.ts', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 4, deletions: 1 }],
+          },
+        },
+        workspaceGitDiffs: {
+          'src/search/0.ts': {
+            path: 'src/search/0.ts',
+            oldPath: null,
+            oldText: 'export function search(query: string) {\n  return query.trim();\n}\n',
+            newText: 'export function search(query: string) {\n  return query.trim().toLowerCase();\n}\n',
+            isBinary: false,
+            truncated: false,
+          },
+        },
+      });
       await page.setViewportSize({ width: 1360, height: 900 });
       await page.goto('/');
       const nav = page.getByRole('navigation', { name: language === 'en' ? 'Pages' : '页面' });
@@ -160,8 +194,9 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
             const out = [];
             if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1) out.push('dialog');
             for (const el of root.querySelectorAll<HTMLElement>(
-              '[data-stage-body], [data-stage-page] > footer, [data-stage-page] > header, [data-team-workspace], [data-team-tasks-panel], [data-team-activity-panel], [data-team-activity-body], [data-team-members-view], [data-team-side], [data-team-side-body], [data-team-launch-dialog], section, li, [data-team-limits], [data-team-inline-task-form], [data-team-composer]',
+              '[data-stage-body], [data-stage-page] > footer, [data-stage-page] > header, [data-team-workspace], [data-team-overview], [data-team-roster], [data-team-tasks-panel], [data-team-kanban], [data-team-changes], [data-team-activity-panel], [data-team-side], [data-team-side-body], [data-team-launch-dialog], section, li, [data-team-limits], [data-team-inline-task-form], [data-team-composer], [data-team-command-bar]',
             )) {
+              if (el.closest('[data-team-changes-diff]') && el.matches('section, li')) continue;
               if (el.scrollWidth > el.clientWidth + 1) out.push(el.className + ' overflows by ' + (el.scrollWidth - el.clientWidth));
             }
             for (const el of root.querySelectorAll<HTMLElement>('button, input, textarea, [role="radio"]')) {
@@ -172,9 +207,12 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
               // A label that breaks after every character.
               if (el.matches('button') && !el.matches('[data-team-dep]') && rect.width < 24 && rect.height > 48) out.push('vertical ' + el.outerHTML.slice(0, 90));
             }
-            // The parts of one line never lie over each other.
+            // The parts of one line never lie over each other (skip aria-hidden CSS Grid sizing mirrors).
             for (const line of root.querySelectorAll<HTMLElement>('[data-team-task], [data-team-member-card] > div, [data-team-composer] > div, [data-team-composer] label, [data-stage-page] > footer, [data-stage-page] > header, [data-stage-page] > header > div')) {
-              const parts = [...line.children].map((el) => el.getBoundingClientRect()).filter((rect) => rect.width && rect.height);
+              const parts = [...line.children]
+                .filter((el) => el.getAttribute('aria-hidden') !== 'true')
+                .map((el) => el.getBoundingClientRect())
+                .filter((rect) => rect.width && rect.height);
               parts.forEach((a, i) => parts.slice(i + 1).forEach((b) => {
                 if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) out.push('overlap in ' + line.outerHTML.slice(0, 120));
               }));
@@ -187,48 +225,65 @@ if (scanFolder) for (const language of ['zh', 'en']) for (const theme of ['light
           }
         }
       };
-      const switchTo = async (tab: 'tasks' | 'graph' | 'activity' | 'members') => {
+      const switchTo = async (tab: 'overview' | 'board' | 'graph' | 'changes') => {
         if (await side(page).isVisible()) await page.keyboard.press('Escape');
         await page.locator(`[data-team-tab="${tab}"]`).click();
       };
+      const openMenu = async (itemSelector: string) => {
+        if (await side(page).isVisible()) await page.keyboard.press('Escape');
+        await page.locator('[data-stage-page="team"]').getByRole('button', { name: language === 'en' ? 'Team actions' : '团队操作' }).click();
+        await page.locator(itemSelector).click();
+      };
+      await expect(page.locator('[data-team-roster]')).toBeVisible();
       await expect(page.locator('[data-team-task="search-task-02"]')).toBeVisible();
       await page.locator('[data-team-filters]').click();
       await page.locator('[data-team-finished="completed"]').click();
-      await scan('list');
-      await switchTo('graph');
-      await expect(page.locator('[data-graph-node]').first()).toBeVisible();
-      await scan('graph');
-      await switchTo('activity');
-      await activity(page).locator('[data-team-mail-options]').click();
-      await activity(page).locator('[data-team-message-toggle]').first().click();
-      await scan('activity');
-      const words = activity(page).locator('[data-team-mailbox-input]');
+      await scan('overview');
+      await commandBar(page).locator('[data-team-mail-options]').click();
+      const words = commandBar(page).locator('[data-team-mailbox-input]');
       await scan('recipient', async () => {
         await words.fill('@' + team.members[1].name + ' @Planner ');
-        await activity(page).locator('[data-team-mailbox-send]').click();
-        await expect(activity(page).locator('[data-team-mail-who]')).toBeVisible();
+        await commandBar(page).locator('[data-team-mailbox-send]').click();
+        await expect(commandBar(page).locator('[data-team-mail-who]')).toBeVisible();
       });
       await scan('mention', async () => {
         await words.fill('');
         await words.pressSequentially('@');
-        await expect(activity(page).locator('[data-team-mentions]')).toBeVisible();
+        await expect(commandBar(page).locator('[data-team-mentions]')).toBeVisible();
       });
       await words.fill('');
-      await switchTo('members');
-      await membersView(page).locator('[data-team-terminal-help] summary').click();
-      await scan('members');
-      await page.getByRole('button', { name: language === 'en' ? 'Team actions' : '团队操作' }).click();
-      await page.locator('[data-team-edit-limits]').click();
+      await commandBar(page).locator('[data-team-mail-options]').click();
+      await switchTo('board');
+      await expect(page.locator('[data-team-kanban]')).toBeVisible();
+      await scan('board');
+      await switchTo('graph');
+      await expect(page.locator('[data-graph-node]').first()).toBeVisible();
+      await scan('graph');
+      await switchTo('changes');
+      await expect(page.locator('[data-team-changes]')).toBeVisible();
+      await scan('changes');
+      await openMenu('[data-team-open-activity]');
+      await expect(side(page).locator('[data-team-activity-panel]')).toBeVisible();
+      await side(page).locator('[data-team-message-toggle]').first().click();
+      await scan('activity');
+      await page.keyboard.press('Escape');
+      await switchTo('overview');
+      await board(page).locator('[data-team-preview-member="search-1"]').click();
+      await expect(side(page).locator('[data-team-terminal-help]')).toBeVisible();
+      await side(page).locator('[data-team-terminal-help] summary').click();
+      await scan('terminal-help');
+      await page.keyboard.press('Escape');
+      await openMenu('[data-team-edit-limits]');
+      await expect(side(page).locator('[data-team-limits]')).toBeVisible();
       await scan('usage');
       await page.keyboard.press('Escape');
-      await switchTo('tasks');
+      await switchTo('overview');
       await page.locator('button[data-team-task="search-task-01"]').click();
       await scan('task');
       await side(page).locator('[data-team-edit-task]').click();
       await scan('editor');
       await page.keyboard.press('Escape');
-      await page.getByRole('button', { name: language === 'en' ? 'Team actions' : '团队操作' }).click();
-      await page.locator('[data-team-open-create]').click();
+      await openMenu('[data-team-open-create]');
       await openOptional(page);
       for (const index of [0, 1]) await page.locator(`[data-team-member-more="${index}"]`).click();
       await page.locator('[data-team-goal-input]').fill('Rename the button ' + long);
@@ -794,6 +849,8 @@ test('the first read of a team follows subscription and still loads if the event
 
 test('orchestration modes (auto/semi_auto/manual), semi-auto dispatch ready, bypass vs cascade_cancel skip, and terminal member nudge', async ({ page }) => {
   const data = sampleTeam();
+  // Bind a live terminal session to terminal member `search-1` so TeamMemberInspector renders `[data-team-nudge-terminal]`.
+  data.members[1].sessionId = 'term-worker';
   // Create a 3-task dependency chain for bypass & cascade_cancel testing:
   // ready-a -> blocked-b -> blocked-c, and ready-d -> blocked-e
   data.tasks = [
@@ -803,7 +860,7 @@ test('orchestration modes (auto/semi_auto/manual), semi-auto dispatch ready, byp
     },
     {
       ...data.tasks[1],
-      id: 't-blocked-b', title: '下游集成 B', status: 'blocked', dependsOn: ['t-ready-a'], verificationGate: null,
+      id: 't-blocked-b', title: '下游集成 B', status: 'blocked', assignedMemberId: 'search-1', dependsOn: ['t-ready-a'], verificationGate: null,
     },
     {
       ...data.tasks[1],
@@ -814,7 +871,15 @@ test('orchestration modes (auto/semi_auto/manual), semi-auto dispatch ready, byp
       id: 't-blocked-e', title: '级联下游 E', status: 'blocked', dependsOn: ['t-ready-d'], verificationGate: null,
     },
   ];
-  await prepare(page, [data]);
+  await prepare(page, [data], 1360, [{
+    id: 'term-worker',
+    toolId: 'codex',
+    projectId: null,
+    directory: data.members[1].worktreePath ?? '/workspace/project',
+    mode: 'normal',
+    running: true,
+    exitCode: null,
+  }]);
   const teamPage = page.locator('[data-stage-page="team"]');
 
   // 1) Default orchestration mode is auto; switch to semi_auto via More menu -> shows pending dispatch bar.
@@ -854,11 +919,17 @@ test('orchestration modes (auto/semi_auto/manual), semi-auto dispatch ready, byp
   await teamPage.locator('[data-team-dispatch-all]').click();
   await expect(group(page, 'running').locator('[data-team-task="t-blocked-b"]')).toBeVisible();
 
-  // Terminal member inspector supports one-click task nudge (`team_nudge_terminal_member`).
+  // Terminal member inspector unconditionally renders and triggers one-click task nudge (`team_nudge_terminal_member`).
   await board(page).locator('[data-team-preview-member="search-1"]').click();
   const nudgeBtn = side(page).locator('[data-team-nudge-terminal]');
-  if (await nudgeBtn.count()) {
-    await nudgeBtn.click();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __featureStubState: { teamNudges: unknown[] } }).__featureStubState.teamNudges.length)).toBe(1);
-  }
+  await expect(nudgeBtn).toBeVisible();
+  await expect(nudgeBtn).toBeEnabled();
+  await nudgeBtn.click();
+  await expect.poll(() => page.evaluate(() => (
+    window as unknown as {
+      __featureStubState: { teamNudges: Array<{ teamId: string; memberId: string; taskId: string | null }> };
+    }
+  ).__featureStubState.teamNudges)).toEqual([
+    { teamId: 'search', memberId: 'search-1', taskId: 't-blocked-b' },
+  ]);
 });

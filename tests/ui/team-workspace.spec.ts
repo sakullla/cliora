@@ -228,6 +228,10 @@ test('a look at a session and back keeps the open task, filters, scroll position
   await expect.poll(() => top(drawerBody)).toBe(1800);
   await back();
   await expect(commandBar(page).locator('[data-team-mailbox-input]')).toHaveValue('Unsent words');
+  await openActivityDrawer(page);
+  await expect(activity(page).locator('[data-team-activity]')).toHaveCount(80);
+  await expect.poll(() => top(drawerBody)).toBe(1800);
+  await page.keyboard.press('Escape');
 
   // Overview scroll, search filter, and open task drawer.
   await list.evaluate((node) => { node.scrollTop = 600; });

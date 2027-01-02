@@ -139,6 +139,7 @@
 .link:hover:not(:disabled) { background: transparent; box-shadow: none; text-decoration: underline; }
 
 .comboHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-body); }
+.comboHead [role='radiogroup'] { flex-wrap: wrap; overflow-x: visible; }
 .memberList { display: grid; gap: var(--space-0_5); margin: 0; padding: 0; list-style: none; }
 .member { display: grid; gap: var(--space-2); min-width: 0; border-radius: var(--radius-lg); transition: background-color var(--fast) var(--ease); }
 .member[data-open] { padding: var(--space-2) var(--space-2_5) var(--space-3); background: var(--surface-2); }
