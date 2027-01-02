@@ -225,10 +225,24 @@ export function baseName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** Whether the draft may be inside a `/` command or `@` mention context that
+ *  depends on the live caret position. Plain prose skips caret state updates. */
+export function hasCompletionTrigger(draft: string): boolean {
+  return draft.length > 0 && (draft.charCodeAt(0) === 47 || draft.includes('@'));
+}
+
+/** Whether a caret change needs to update React state (only while a completion menu
+ *  is open or the caret sits inside an active `/` or `@` completion token). */
+export function needsCaretSync(draft: string, caret: number, menuOpen: boolean): boolean {
+  if (menuOpen) return true;
+  if (!hasCompletionTrigger(draft)) return false;
+  return slashQuery(draft, caret) !== null || mentionQuery(draft, caret) !== null;
+}
+
 /** The `/command` being typed: only at the very start of the draft, before the
  *  first blank, with the caret inside it. */
 export function slashQuery(draft: string, caret: number): string | null {
-  if (!draft.startsWith('/') || caret < 1) return null;
+  if (!draft || caret < 1 || draft.charCodeAt(0) !== 47) return null;
   const head = draft.slice(0, caret);
   if (/\s/.test(head)) return null;
   return head.slice(1);
@@ -251,14 +265,17 @@ export function matchCommands(commands: AcpAvailableCommand[], query: string): A
 
 /** A bare mention ends at whitespace. A quoted path may contain blanks or another @. */
 export function mentionQuery(draft: string, caret: number): { start: number; query: string } | null {
-  const head = draft.slice(0, caret);
+  if (!draft || caret <= 0 || !draft.includes('@')) return null;
+  const end = Math.min(caret, draft.length);
+  const at = draft.lastIndexOf('@', end - 1);
+  if (at < 0) return null;
+  const head = draft.slice(0, end);
   const quote = head.lastIndexOf('@"');
   if (quote >= 0 && (quote === 0 || /\s/.test(head[quote - 1]))) {
     const path = head.slice(quote + 2);
     if (!/["\r\n]/.test(path)) return { start: quote, query: path };
   }
-  const at = head.lastIndexOf('@');
-  if (at < 0 || (at > 0 && !/\s/.test(head[at - 1]))) return null;
+  if (at > 0 && !/\s/.test(head[at - 1])) return null;
   const query = head.slice(at + 1);
   return /[\s"]/.test(query) ? null : { start: at, query };
 }
@@ -1214,6 +1231,7 @@ export function mentionOptions(files: readonly string[], query: string, recent: 
 /** The `@path` references a draft currently holds, in order, with the text span each
  *  one covers: the composer shows them as removable chips. */
 export function draftReferences(draft: string): Array<{ path: string; start: number; end: number }> {
+  if (!draft || !draft.includes('@')) return [];
   const found: Array<{ path: string; start: number; end: number }> = [];
   const pattern = /(^|[\s])@(?:"([^"\n]+)"|([^\s"@]+))/g;
   let match: RegExpExecArray | null;
@@ -1607,6 +1625,7 @@ export function insertImageReference(draft: string, caret: number, token: string
 
 /** Finds all inline `[图片 N]` / `[Image N]` reference spans currently in a draft. */
 export function findImageReferences(draft: string, labelPrefixes?: readonly string[]): ImageReferenceSpan[] {
+  if (!draft || !draft.includes('[')) return [];
   const spans: ImageReferenceSpan[] = [];
   const pattern = buildImageRefPattern(labelPrefixes);
   let match: RegExpExecArray | null;
@@ -1753,6 +1772,7 @@ export function insertFileReference(draft: string, caret: number, token: string)
 
 /** Finds all inline `[文件 N]` / `[File N]` reference spans currently in a draft. */
 export function findFileReferences(draft: string, labelPrefixes?: readonly string[]): FileReferenceSpan[] {
+  if (!draft || !draft.includes('[')) return [];
   const spans: FileReferenceSpan[] = [];
   const pattern = buildFileRefPattern(labelPrefixes);
   let match: RegExpExecArray | null;
@@ -1889,6 +1909,7 @@ function textBlockPattern(labelPrefixes?: readonly string[]): RegExp {
 
 /** Every block reference in a draft, in text order. */
 export function findTextBlockReferences(draft: string, labelPrefixes?: readonly string[]): TextBlockReferenceSpan[] {
+  if (!draft || !draft.includes('[')) return [];
   const spans: TextBlockReferenceSpan[] = [];
   const pattern = textBlockPattern(labelPrefixes);
   let match: RegExpExecArray | null;
@@ -2008,19 +2029,30 @@ export function draftTokens(
   textPrefixes?: readonly string[],
   filePrefixes?: readonly string[],
 ): DraftToken[] {
+  if (!draft) return [];
+  const hasSlash = commandNames.length > 0 && draft.includes('/');
+  const hasAt = draft.includes('@');
+  const hasBracket = draft.includes('[');
+  if (!hasSlash && !hasAt && !hasBracket) return [];
   const tokens: DraftToken[] = [];
-  const command = /^\s*(\/[^\s/]+)(?=\s|$)/.exec(draft);
-  if (command && commandNames.length) {
-    const name = command[1].slice(1);
-    if (commandNames.some((item) => item === name || item.replace(/^\//, '') === name)) {
-      const start = command[0].length - command[1].length;
-      tokens.push({ kind: 'command', start, end: command[0].length });
+  if (hasSlash) {
+    const command = /^\s*(\/[^\s/]+)(?=\s|$)/.exec(draft);
+    if (command) {
+      const name = command[1].slice(1);
+      if (commandNames.some((item) => item === name || item.replace(/^\//, '') === name)) {
+        const start = command[0].length - command[1].length;
+        tokens.push({ kind: 'command', start, end: command[0].length });
+      }
     }
   }
-  for (const reference of draftReferences(draft)) tokens.push({ kind: 'file', start: reference.start, end: reference.end });
-  for (const reference of findFileReferences(draft, filePrefixes)) tokens.push({ kind: 'file', start: reference.start, end: reference.end });
-  for (const reference of findImageReferences(draft, imagePrefixes)) tokens.push({ kind: 'image', start: reference.start, end: reference.end });
-  for (const reference of findTextBlockReferences(draft, textPrefixes)) tokens.push({ kind: 'text', start: reference.start, end: reference.end });
+  if (hasAt) {
+    for (const reference of draftReferences(draft)) tokens.push({ kind: 'file', start: reference.start, end: reference.end });
+  }
+  if (hasBracket) {
+    for (const reference of findFileReferences(draft, filePrefixes)) tokens.push({ kind: 'file', start: reference.start, end: reference.end });
+    for (const reference of findImageReferences(draft, imagePrefixes)) tokens.push({ kind: 'image', start: reference.start, end: reference.end });
+    for (const reference of findTextBlockReferences(draft, textPrefixes)) tokens.push({ kind: 'text', start: reference.start, end: reference.end });
+  }
   tokens.sort((a, b) => a.start - b.start);
   const ordered: DraftToken[] = [];
   for (const token of tokens) {

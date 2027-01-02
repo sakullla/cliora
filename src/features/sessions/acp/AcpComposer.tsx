@@ -3,7 +3,7 @@ import { reviewReceipt, reconcileReviewQueue } from './diffCommentsModel';
 import { deliveryUncertain } from './acpBatchApproval';
 import { useRunningSend } from '../../../components/RunningSend';
 import type { TurnAction } from '../../../lib/acpSendPolicy';
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { displayPath, distinctPaths } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
@@ -33,11 +33,13 @@ import { suggestionKeyAction, suggestionsKey, visibleSuggestions } from './sugge
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import {
   ACP_DRAFT_ATTACHMENTS_MOVED_EVENT,
+  ACP_DRAFT_DEBOUNCE_MS,
   clearAcpDraft,
   clearUnsavedAcpDraftAttachments,
   hasUnsavedAcpDraftAttachments,
   markUnsavedAcpDraftAttachments,
   readAcpDraft,
+  scheduleIdleDraftFlush,
   writeAcpDraft,
 } from './acpDraftStorage';
 import { resolveRetryDegradation } from './acpSummary';
@@ -56,7 +58,7 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerCapabilities, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, extractClipboardFiles, fileReferenceTag, filesUnavailableKey, findFileReferences, foldsPastedText,
   enterMentionDirectory, formatGitDiffContextContent, formatTerminalContextContent, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertFileReference, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
-  mentionHeadKey, mentionLabelMono, mentionQuery, nextFileIndex, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, remapFileReferences, remapImageReferences, removeFileReference, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, startComposerPicker, stripFileReferences, stripImageReferences, submittedAttachmentText, validateImageDataUrl, withImageDataUrl,
+  mentionHeadKey, mentionLabelMono, mentionQuery, needsCaretSync, nextFileIndex, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, remapFileReferences, remapImageReferences, removeFileReference, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, startComposerPicker, stripFileReferences, stripImageReferences, submittedAttachmentText, validateImageDataUrl, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
 import {
@@ -230,7 +232,11 @@ type PendingEnqueue = {
  * thumbnails. While the agent waits for a login the composer (and its queue) stays
  * mounted but hidden, so what it holds survives the login.
  */
-export const AcpComposer = forwardRef<AcpComposerHandle, {
+const EMPTY_SUGGESTIONS: readonly AcpPromptSuggestion[] = Object.freeze([]);
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
+
+export const AcpComposer = memo(forwardRef<AcpComposerHandle, {
   snapshot: AcpSessionSnapshot;
   toolName: string;
   live: boolean;
@@ -354,8 +360,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   draftRef.current = draft;
   const draftSessionRef = useRef(snapshot.id);
   const [caret, setCaret] = useState(() => draft.length);
-  const caretRef = useRef(caret);
-  caretRef.current = caret;
+  const caretRef = useRef(draft.length);
   const pendingCaret = useRef<{ text: string; at: number; sessionId: string } | null>(null);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
@@ -482,13 +487,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const draftRestoringRef = useRef(false);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  // Restore persisted plain-text draft when switching session id, and debounce-persist edits (R9).
+  const cancelScheduledDraftFlushRef = useRef<(() => void) | null>(null);
+  const expandedDraftRef = useRef<() => string>(() => '');
+  expandedDraftRef.current = () => expandedDraft();
+
+  function flushDraftNow(targetSessionId: string) {
+    cancelScheduledDraftFlushRef.current?.();
+    cancelScheduledDraftFlushRef.current = null;
+    if (!draftDirtyRef.current) return;
+    draftDirtyRef.current = false;
+    const text = expandedDraftRef.current();
+    if (text.trim()) writeAcpDraft(targetSessionId, text);
+    else clearAcpDraft(targetSessionId, { keepUnsavedAttachments: true });
+  }
+
+  // Restore persisted plain-text draft when switching session id, and debounce-persist edits (R9, R11).
   useEffect(() => {
     if (draftSessionRef.current === sessionId) return;
-    if (draftDirtyRef.current && draftRef.current.trim()) {
-      writeAcpDraft(draftSessionRef.current, expandedDraft());
-      draftDirtyRef.current = false;
-    }
+    flushDraftNow(draftSessionRef.current);
     pickerInsertion.current = null;
     setDismissed(null);
     // The restored draft is saved expanded: its blocks are ordinary text now.
@@ -504,10 +520,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   useEffect(() => {
     const flushIfDirty = () => {
-      if (!draftDirtyRef.current) return;
-      draftDirtyRef.current = false;
-      if (draftRef.current.trim()) writeAcpDraft(sessionIdRef.current, expandedDraft());
-      else clearAcpDraft(sessionIdRef.current, { keepUnsavedAttachments: true });
+      flushDraftNow(sessionIdRef.current);
     };
     window.addEventListener('pagehide', flushIfDirty);
     window.addEventListener('beforeunload', flushIfDirty);
@@ -524,19 +537,28 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       draftRestoringRef.current = false;
       return undefined;
     }
+    cancelScheduledDraftFlushRef.current?.();
+    cancelScheduledDraftFlushRef.current = null;
     if (!draft.trim()) {
       draftDirtyRef.current = false;
       clearAcpDraft(sessionId, { keepUnsavedAttachments: true });
       return undefined;
     }
     draftDirtyRef.current = true;
-    const timer = window.setTimeout(() => {
+    const cancel = scheduleIdleDraftFlush(() => {
+      cancelScheduledDraftFlushRef.current = null;
+      if (!draftDirtyRef.current || sessionIdRef.current !== sessionId) return;
       draftDirtyRef.current = false;
-      if (draftRef.current.trim()) writeAcpDraft(sessionId, expandedDraft());
+      const text = expandedDraftRef.current();
+      if (text.trim()) writeAcpDraft(sessionId, text);
       else clearAcpDraft(sessionId, { keepUnsavedAttachments: true });
-    }, 180);
+    }, ACP_DRAFT_DEBOUNCE_MS);
+    cancelScheduledDraftFlushRef.current = cancel;
     return () => {
-      window.clearTimeout(timer);
+      cancel();
+      if (cancelScheduledDraftFlushRef.current === cancel) {
+        cancelScheduledDraftFlushRef.current = null;
+      }
     };
   }, [sessionId, draft]);
 
@@ -655,33 +677,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The one phase the status line and the main button both read (R21). */
   const phase = acpRunPhase(snapshot);
 
-  /** The height the input takes for its content: grows cleanly up to a comfortable bound,
-   *  then scrolls inside. Lock the wrapper's minimum height around the temporary `auto`
-   *  measurement so the bottom dock never collapses and clamps the timeline's `scrollTop`. */
-  function fitInput(node: HTMLTextAreaElement) {
-    const wrap = node.parentElement;
-    const prevWrapHeight = wrap ? wrap.getBoundingClientRect().height : 0;
-    const prevScrollTop = node.scrollTop;
-    if (wrap && prevWrapHeight > 0) wrap.style.minHeight = `${prevWrapHeight}px`;
-    node.style.overflowY = 'hidden';
-    node.style.height = 'auto';
-    const raw = node.scrollHeight + 2;
-    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const maxH = Math.min(240, Math.max(160, Math.round(viewportH * 0.28)));
-    const height = Math.min(maxH, Math.max(40, raw));
-    node.style.height = `${height}px`;
-    if (wrap) wrap.style.minHeight = '';
-    // A plan, queue or attachment tray can also shrink the draft below this height.
-    node.style.overflowY = 'auto';
-    if (prevScrollTop > 0) node.scrollTop = prevScrollTop;
-  }
-
-  useLayoutEffect(() => {
-    const node = inputRef.current;
-    if (!node) return;
-    fitInput(node);
-  }, [draft, composerWidth]);
-
   // When other rows take space from the draft, keep the last line visible only
   // for a writer who was already there. Leave a scrolled-back draft alone.
   useLayoutEffect(() => {
@@ -744,14 +739,20 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setSuggestionsDismissed(null);
     setSuggestionsConsumed(null);
   }, [sessionId]);
-  const shownSuggestions = visibleSuggestions({
-    suggestions: snapshot.suggestions,
-    idle: live && !hidden && !turnBusy && snapshot.state === 'ready',
-    draft,
-    hasAttachments: attachments.length > 0 || textBlocks.length > 0 || reading.length > 0 || pendingImages.length > 0,
-    dismissedKey: suggestionsDismissed,
-    consumedKey: suggestionsConsumed,
-  });
+  const hasDraftText = draft.length > 0;
+  const hasDraftAttachments = attachments.length > 0 || textBlocks.length > 0 || reading.length > 0 || pendingImages.length > 0;
+  const suggestionsIdle = live && !hidden && !turnBusy && snapshot.state === 'ready';
+  const shownSuggestions = useMemo(() => {
+    const next = visibleSuggestions({
+      suggestions: snapshot.suggestions,
+      idle: suggestionsIdle,
+      draft: hasDraftText ? 'x' : '',
+      hasAttachments: hasDraftAttachments,
+      dismissedKey: suggestionsDismissed,
+      consumedKey: suggestionsConsumed,
+    });
+    return next.length ? next : EMPTY_SUGGESTIONS;
+  }, [snapshot.suggestions, suggestionsIdle, hasDraftText, hasDraftAttachments, suggestionsDismissed, suggestionsConsumed]);
   /** A suggestion only becomes the draft: the person still decides to send it. */
   function acceptSuggestion(suggestion: AcpPromptSuggestion) {
     setSuggestionsDismissed(currentSuggestionsKey);
@@ -1080,11 +1081,17 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   function setText(text: string, at = text.length) {
     const node = inputRef.current;
-    if (node?.value === text && draft === text && caret === at) {
+    if (node?.value === text && draftRef.current === text) {
       node.focus();
       node.setSelectionRange(at, at);
       pendingCaret.current = null;
-    } else pendingCaret.current = { text, at, sessionId };
+      caretRef.current = at;
+      if (needsCaretSync(text, at, menuOpen)) {
+        setCaret((prev) => (prev === at ? prev : at));
+      }
+      return;
+    }
+    pendingCaret.current = { text, at, sessionId };
     draftRef.current = text;
     caretRef.current = at;
     setDraft(text);
@@ -1900,6 +1907,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       setNotices([]);
       if (draftRef.current.trim() === text.trim()) {
         draftRef.current = '';
+        caretRef.current = 0;
         draftDirtyRef.current = false;
         clearAcpDraft(sessionId);
         clearUnsavedAcpDraftAttachments(sessionId);
@@ -2010,6 +2018,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       }
       if (draftRef.current === sentDraft) {
         draftRef.current = '';
+        caretRef.current = 0;
         draftDirtyRef.current = false;
         clearAcpDraft(sessionId);
         clearUnsavedAcpDraftAttachments(sessionId);
@@ -2576,10 +2585,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
-  const inputHint = composerPlaceholder(capabilities, {
+  const inputHint = useMemo(() => composerPlaceholder(capabilities, {
     base: t('sessions.acpPlaceholderBase'), command: t('sessions.acpPlaceholderCommand'), file: t('sessions.acpPlaceholderFile'), image: t('sessions.acpPlaceholderImage'),
     lead: t('sessions.acpPlaceholderLead'), separator: t('sessions.acpPlaceholderSeparator'),
-  });
+  }), [capabilities.commands, capabilities.files, capabilities.image, t]);
   const hasDraft = !!savedDraft().trim() || attachments.length > 0;
   const sendable = canSend && !pickerPending && !unresolved && !turnBusy && !sending && !imagesBusy && hasDraft;
   const isStopping = snapshot.state === 'stopping';
@@ -2728,11 +2737,84 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   // removable chips under the input, and removing one deletes its text. While the `@`
   // picker is open for the token under the caret, that half-typed fragment is omitted
   // until the person selects a file or closes the picker.
-  const trayPaths = new Set(attachments.flatMap((item) => (item.type === 'file' ? [item.path] : item.type === 'image' && item.source ? [item.source] : [])));
+  const trayPaths = useMemo(() => {
+    if (!attachments.length) return EMPTY_STRING_SET;
+    const set = new Set<string>();
+    for (const item of attachments) {
+      if (item.type === 'file') set.add(item.path);
+      else if (item.type === 'image' && item.source) set.add(item.source);
+    }
+    return set.size ? set : EMPTY_STRING_SET;
+  }, [attachments]);
   const activeMentionStart = mentionOpen && mention ? mention.start : -1;
-  const looseReferences = references.filter((reference) => !trayPaths.has(reference.path) && reference.start !== activeMentionStart);
-  const referencedPaths = new Set(references.map((reference) => reference.path));
-  const referencedFileIndices = new Set(findFileReferences(draft, [t('sessions.acpFilePrefix'), '文件', 'File']).map((ref) => ref.index));
+  const looseReferences = useMemo(
+    () => (references.length
+      ? references.filter((reference) => !trayPaths.has(reference.path) && reference.start !== activeMentionStart)
+      : references),
+    [references, trayPaths, activeMentionStart],
+  );
+  const referencedPaths = useMemo(
+    () => (references.length ? new Set(references.map((reference) => reference.path)) : EMPTY_STRING_SET),
+    [references],
+  );
+  const hasFileAttachments = useMemo(
+    () => attachments.some((item) => item.type === 'file'),
+    [attachments],
+  );
+  const fileRefPrefix = t('sessions.acpFilePrefix');
+  const referencedFileIndices = useMemo(() => {
+    if (!hasFileAttachments || !draft.includes('[')) return EMPTY_NUMBER_SET;
+    const found = findFileReferences(draft, [fileRefPrefix, '文件', 'File']);
+    return found.length ? new Set(found.map((ref) => ref.index)) : EMPTY_NUMBER_SET;
+  }, [hasFileAttachments, draft, fileRefPrefix]);
+
+  // Stable callbacks for memoized child controls so plain typing never re-renders them.
+  const childHandlersRef = useRef({
+    changeQueue,
+    editQueued,
+    sendQueuedNow,
+    acceptSuggestion,
+    insertPromptBody,
+    setError,
+  });
+  childHandlersRef.current = {
+    changeQueue,
+    editQueued,
+    sendQueuedNow,
+    acceptSuggestion,
+    insertPromptBody,
+    setError,
+  };
+  const handleQueueChange = useCallback((op: AcpQueueOp) => childHandlersRef.current.changeQueue(op), []);
+  const handleQueueEdit = useCallback((entry: QueuedPrompt, text: string) => {
+    void childHandlersRef.current.editQueued(entry, text);
+  }, []);
+  const handleQueueSendNow = useCallback((entry: QueuedPrompt) => {
+    childHandlersRef.current.sendQueuedNow(entry);
+  }, []);
+  const handleQueueResume = useCallback(() => {
+    void childHandlersRef.current.changeQueue({ op: 'resume' });
+  }, []);
+  const handleQueueClearAll = useCallback(() => {
+    const currentSessionId = sessionIdRef.current;
+    const ids = queueOf(snapshotRef.current).items.map((item) => item.id);
+    void (async () => {
+      for (const id of ids) {
+        try {
+          await changeAcpQueue(currentSessionId, { op: 'remove', id });
+        } catch (value) {
+          childHandlersRef.current.setError(errorText(value));
+          break;
+        }
+      }
+    })();
+  }, []);
+  const handleAcceptSuggestion = useCallback((suggestion: AcpPromptSuggestion) => {
+    childHandlersRef.current.acceptSuggestion(suggestion);
+  }, []);
+  const handlePromptPick = useCallback((prompt: { body: string }) => {
+    childHandlersRef.current.insertPromptBody(prompt.body);
+  }, []);
   const mentionCategoryLabel = (id: MentionCategory): string => {
     switch (id) {
       case 'all': return isZh ? '全部' : 'All';
@@ -2965,24 +3047,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       queue={queue}
       hasPendingApproval={snapshot.pending.length > 0 || snapshot.state === 'waiting_permission'}
       nativeSteerSupported={Boolean(snapshot.agent?.sessionCapabilities?.steer)}
-      onChange={changeQueue}
-      onEdit={(entry, text) => void editQueued(entry, text)}
-      onSendNow={delivery.alternative || (snapshot.state === 'ready' && !snapshot.pending.length) ? sendQueuedNow : undefined}
+      onChange={handleQueueChange}
+      onEdit={handleQueueEdit}
+      onSendNow={delivery.alternative || (snapshot.state === 'ready' && !snapshot.pending.length) ? handleQueueSendNow : undefined}
       immediateLabel={delivery.alternative ? delivery.labels[delivery.alternative] : undefined}
-      onResume={() => changeQueue({ op: 'resume' })}
-      onClearAll={() => {
-        const ids = queue.items.map((item) => item.id);
-        void (async () => {
-          for (const id of ids) {
-            try {
-              await changeAcpQueue(sessionId, { op: 'remove', id });
-            } catch (value) {
-              setError(errorText(value));
-              break;
-            }
-          }
-        })();
-      }}
+      onResume={handleQueueResume}
+      onClearAll={handleQueueClearAll}
     />}
     {live && pendingEnqueue && (() => {
       const hasAttachments = pendingEnqueue.imageCount > 0 || pendingEnqueue.fileCount > 0;
@@ -3018,7 +3088,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <span className={styles.queuePendingBar} aria-hidden="true" />
       </div>;
     })()}
-    <AcpSuggestions suggestions={shownSuggestions} onAccept={acceptSuggestion} />
+    <AcpSuggestions suggestions={shownSuggestions} onAccept={handleAcceptSuggestion} />
     <div className={styles.composerCard} data-acp-composer-card="">
       {chipCount > 0 && <ul
         ref={trayRef}
@@ -3190,6 +3260,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       </p>}
       <div className={styles.inputWrap} data-acp-input-wrap="">
       {inputMenu}
+      <div className={styles.inputGrid}>
+      <div aria-hidden="true" className={styles.inputMirror} data-acp-input-mirror="">
+        {draft ? `${draft}\u200b` : '\u200b'}
+      </div>
       <textarea
         ref={inputRef}
         className={styles.input}
@@ -3217,7 +3291,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           draftRef.current = nextValue;
           caretRef.current = nextPos;
           setDraft(nextValue);
-          setCaret(nextPos);
+          const isComposing = ime.composingRef.current
+            || Boolean((event.nativeEvent as InputEvent | undefined)?.isComposing);
+          if (!isComposing && needsCaretSync(nextValue, nextPos, menuOpen)) {
+            setCaret((prev) => (prev === nextPos ? prev : nextPos));
+          }
           // Bidirectional sync: deleting the last `@path` text for a mention-added file
           // also detaches that mention attachment unless an explicit `[文件 N]` / `[File N]`
           // reference to it still remains in the draft (leaving manually dropped/uploaded files intact).
@@ -3236,17 +3314,32 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               resetFileSeqIfEmpty(filtered);
             }
           }
-          setDismissed(null);
-          setError('');
+          if (dismissed !== null) setDismissed(null);
+          if (error) setError('');
           // Typing puts the suggestions away for good; they stand in only for an empty input.
           if (nextValue && shownSuggestions.length) setSuggestionsDismissed(currentSuggestionsKey);
           // The next keystroke ends what the last submit said.
-          setAnnouncement('');
+          if (announcement) setAnnouncement('');
           if (blocked) setBlocked(null);
         }}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+        onSelect={(event) => {
+          const nextPos = event.currentTarget.selectionStart ?? 0;
+          caretRef.current = nextPos;
+          if (ime.composingRef.current) return;
+          if (needsCaretSync(draftRef.current, nextPos, menuOpen)) {
+            setCaret((prev) => (prev === nextPos ? prev : nextPos));
+          }
+        }}
         onCompositionStart={ime.onCompositionStart}
-        onCompositionEnd={ime.onCompositionEnd}
+        onCompositionEnd={(event) => {
+          ime.onCompositionEnd();
+          const nextValue = event.currentTarget.value;
+          const nextPos = event.currentTarget.selectionStart ?? nextValue.length;
+          caretRef.current = nextPos;
+          if (needsCaretSync(nextValue, nextPos, menuOpen)) {
+            setCaret((prev) => (prev === nextPos ? prev : nextPos));
+          }
+        }}
         onBlur={() => {
           ime.reset();
           // Leaving the input closes its menu; options keep focus on the input while clicked.
@@ -3279,6 +3372,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         onKeyDown={onKeyDown}
       />
       </div>
+      </div>
       <div className={styles.actions} data-acp-actions="">
         <div ref={actionsRowRef} className={styles.actionsRow} data-acp-actions-row="" data-fold={fold || undefined}>
           <div className={styles.tools}>
@@ -3294,7 +3388,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   sourceKey={snapshot.id}
                   workspaces={workspaces}
                   disabled={!live}
-                  onPick={(prompt) => insertPromptBody(prompt.body)}
+                  onPick={handlePromptPick}
                 />
               </span>
               {(isLocalSession || imageAllowed) && <input
@@ -3686,4 +3780,4 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       />, document.body);
     })()}
   </div>;
-});
+}));

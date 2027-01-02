@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AcpPromptSuggestion } from '../../../types/acp';
 import { visibleControls } from './acpView';
@@ -9,7 +10,7 @@ import styles from './acpComposer.module.css';
  * nothing is sent until the person sends it. Renders nothing for an empty list, so an
  * agent that never publishes suggestions shows no trace of the feature.
  */
-export function AcpSuggestions({ suggestions, onAccept }: {
+export const AcpSuggestions = memo(function AcpSuggestions({ suggestions, onAccept }: {
   suggestions: readonly AcpPromptSuggestion[];
   onAccept: (suggestion: AcpPromptSuggestion) => void;
 }) {
@@ -30,4 +31,4 @@ export function AcpSuggestions({ suggestions, onAccept }: {
       <span className={styles.suggestionLabel}>{visibleControls(suggestion.label)}</span>
     </button>)}
   </div>;
-}
+});

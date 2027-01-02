@@ -16,6 +16,9 @@
   /* One height for every control of the action row, so they share one baseline. */
   --composer-control-h: var(--control-h-sm);
   --draft-min-height: 40px;
+  --draft-max-height: clamp(160px, 28vh, 240px);
+  /* Keep style recalculation scoped without creating a fixed-position containing block for popovers. */
+  contain: style;
   transition: none;
 }
 .composer[hidden] { display: none; }
@@ -37,19 +40,59 @@
 }
 .composer[data-drag] .composerCard { border-color: var(--accent); border-style: dashed; }
 
+.inputWrap { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: var(--draft-min-height); }
+/* Zero-JS-reflow auto-sizing via CSS Grid mirror: `.inputMirror` sizes the shared
+   cell while `.input` overlays it at 100% height and scrolls past `--draft-max-height`.
+   Local `contain: layout style` isolates typing layout inside the input box alone. */
+.inputGrid {
+  position: relative;
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: var(--draft-min-height);
+  max-height: var(--draft-max-height, clamp(160px, 28vh, 240px));
+  contain: layout style;
+}
+.inputMirror {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  min-width: 0;
+  min-height: var(--draft-min-height);
+  max-height: var(--draft-max-height, clamp(160px, 28vh, 240px));
+  overflow: hidden;
+  padding: var(--space-2_5) var(--space-4) var(--space-1);
+  border: 0;
+  font: inherit;
+  font-size: var(--acp-fs-base, var(--fs-control));
+  line-height: var(--acp-line-height, 1.58);
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  box-sizing: border-box;
+}
 .input,
 .input:focus {
-  display: block; width: 100%; min-height: 0; resize: none;
+  grid-area: 1 / 1;
+  position: relative; z-index: 1;
+  display: block; width: 100%; height: 100%; min-width: 0; min-height: 0;
+  max-height: var(--draft-max-height, clamp(160px, 28vh, 240px));
+  overflow-y: auto; resize: none;
   padding: var(--space-2_5) var(--space-4) var(--space-1);
   border: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: transparent; color: var(--text); caret-color: var(--accent);
   /* The draft reads at the same base size as the reply it answers (R16). */
   font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.58);
+  letter-spacing: normal;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word;
+  box-sizing: border-box;
   box-shadow: none; outline: none;
   scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
-.inputWrap { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: var(--draft-min-height); }
-.inputWrap > .input { position: relative; z-index: 1; }
 .input::placeholder { color: var(--text-3); }
 .input:disabled { color: var(--text-3); opacity: 1; }
 
@@ -1668,11 +1711,12 @@ button.historyMain:focus-visible::before { outline: var(--focus-ring); outline-o
 @container acp-body (max-height: 255px) {
   .composer {
     --draft-min-height: max(28px, 1.7em);
+    --draft-max-height: min(24cqh, 3.2em);
     --composer-control-h: var(--control-h-xs);
     gap: var(--space-0_5);
   }
   .inputWrap { max-height: min(24cqh, 3.2em); }
-  .input, .input:focus { padding: var(--space-0_5) var(--space-2_5); }
+  .input, .input:focus, .inputMirror { padding: var(--space-0_5) var(--space-2_5); }
   .actions { padding: var(--space-0_5) var(--space-1_5) var(--space-1); }
   .composerCard {
     min-height: calc(var(--draft-min-height) + var(--tray-min-height, 0px) + var(--composer-control-h) + var(--space-1_5) + 2px);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../../components/GuideDialog';
 import { Icon } from '../../../components/Icon';
@@ -119,7 +119,7 @@ function QueueEditor({ entry, initialText, onChange, onSave, onCancel, onMoveToI
  * the list is what the queue sends next, after this turn ends, and the heading says so.
  * A paused queue says why a send failed and waits for "continue sending".
  */
-export function AcpQueue({ queue, hidden = false, hasPendingApproval = false, nativeSteerSupported = false, onChange, onEdit, onSendNow, immediateLabel, onResume, onClearAll }: {
+export const AcpQueue = memo(function AcpQueue({ queue, hidden = false, hasPendingApproval = false, nativeSteerSupported = false, onChange, onEdit, onSendNow, immediateLabel, onResume, onClearAll }: {
   /** The queue the host holds for this session. */
   queue: AcpQueueState;
   hidden?: boolean;
@@ -449,7 +449,7 @@ export function AcpQueue({ queue, hidden = false, hasPendingApproval = false, na
       <div className={styles.queueSheet} data-acp-queue-sheet="">{content}</div>
     </GuideDialog>}
   </section>;
-}
+});
 
 function UnsentMessage({ text, copyLabel, attachments = 0 }: { text: string; copyLabel: string; attachments?: number }) {
   const { t } = useTranslation();

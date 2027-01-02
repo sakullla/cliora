@@ -512,7 +512,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 
   const onSend = useCallback((text: string, attachments: AcpAttachment[]) => bridge.current.send(sessionId, text, attachments), [bridge, sessionId]);
   const onStop = useCallback(() => bridge.current.stop(sessionId), [bridge, sessionId]);
-  const onForceStop = useCallback(() => bridge.current.forceStop(sessionId, snapshot.foreground?.actionTurnId), [bridge, sessionId, snapshot.foreground?.actionTurnId]);
+  const onForceStop = useCallback(() => bridge.current.forceStop(sessionId, snapshotRef.current.foreground?.actionTurnId), [bridge, sessionId]);
   const onAnswer = useCallback((requestId: string, optionId: string | null) => bridge.current.answer(sessionId, requestId, optionId), [bridge, sessionId]);
   const onAnswerAccess = useCallback((accessId: string, decision: AccessAnswer) => bridge.current.answerAccess(sessionId, accessId, decision), [bridge, sessionId]);
   const onRevokeGrants = useCallback((kinds: AcpAccessKind[]) => bridge.current.revokeGrants(sessionId, kinds), [bridge, sessionId]);
@@ -1790,8 +1790,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       }
     }
   }
+  const runRef = useRef(run);
+  runRef.current = run;
 
-  async function refreshCurrentSession() {
+  const refreshCurrentSession = useCallback(async () => {
     const fresh = await acp.session(sessionId);
     const current = store.get(sessionId)?.snapshot;
     if (!current || fresh?.id !== sessionId || fresh.seq < current.seq || current.nativeSessionId !== fresh.nativeSessionId) {
@@ -1799,7 +1801,63 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     }
     store.register(fresh);
     return store.get(sessionId)?.snapshot ?? fresh;
-  }
+  }, [sessionId, store, t]);
+
+  const stablePromptContext = useMemo<PromptContext | null>(
+    () => (promptContext
+      ? {
+        targetId: promptContext.targetId,
+        workspaceId: promptContext.workspaceId ?? null,
+        repositoryId: promptContext.repositoryId ?? null,
+      }
+      : null),
+    [promptContext?.targetId, promptContext?.workspaceId, promptContext?.repositoryId],
+  );
+  const composerOnSend = useCallback(async (text: string, attachments: AcpAttachment[]) => {
+    timelineRef.current?.jumpToLatest();
+    await onSend(text, attachments);
+  }, [onSend]);
+  const composerOnLocateMessage = useCallback((id: string) => {
+    timelineRef.current?.scrollToItem(id, { focus: false });
+  }, []);
+  const composerCanRemoveReview = useCallback((text: string) => (
+    !!insertedReview.current && insertedReview.current.id === sessionId && text.includes(insertedReview.current.block)
+  ), [sessionId]);
+  const composerOnImmediateSend = useCallback(() => {
+    timelineRef.current?.jumpToLatest();
+  }, []);
+  const composerOnStop = useCallback(() => {
+    void runRef.current('stop', onStop);
+  }, [onStop]);
+  const composerOnForceStop = useCallback(() => {
+    void runRef.current('forceStop', onForceStop);
+  }, [onForceStop]);
+  const isEndpointTarget = snapshot.transport?.target === 'endpoint' || snapshot.connection?.target === 'endpoint';
+  const composerOnHistoryReference = useMemo(() => {
+    if (isEndpointTarget) return undefined;
+    return (insert: (text: string) => void) => {
+      const currentSnap = snapshotRef.current;
+      // Read only the already-loaded history of the same project or exact folder.
+      // Never load a native transcript or reach into another host for a mention.
+      const sources: AcpSessionSnapshot[] = [];
+      for (const id of store.summaries().keys()) {
+        const other = store.get(id)?.snapshot;
+        if (!other || id === currentSnap.id || !other.timeline.length) continue;
+        if (other.transport?.target === 'endpoint' || other.connection?.target === 'endpoint') continue;
+        if (other.hasSshOwner !== currentSnap.hasSshOwner || other.projectId !== currentSnap.projectId) continue;
+        if (currentSnap.hasSshOwner && !currentSnap.projectId?.startsWith('remote:')) continue;
+        if (!currentSnap.projectId && (!currentSnap.directory || currentSnap.directory !== other.directory)) continue;
+        sources.push(other);
+      }
+      setReference({ target: currentSnap.id, sources, insert });
+    };
+  }, [isEndpointTarget, store]);
+  const composerOnWithdrawAccess = useCallback((requestId: string) => onAnswerAccess(requestId, 'deny'), [onAnswerAccess]);
+  const hasOpenLibrary = Boolean(bridge.current.openLibrary);
+  const composerOnOpenLibrary = useMemo(
+    () => (hasOpenLibrary ? () => bridge.current.openLibrary?.() : undefined),
+    [hasOpenLibrary, bridge],
+  );
 
   async function answerDockedPermission(requestId: string, optionId: string | null, batch = false) {
     if (pendingRef.current) throw new Error('busy');
@@ -2235,42 +2293,22 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               busy={!!pending}
               stopPending={pending === 'stop'}
               canSend={canSend}
-              promptContext={promptContext}
+              promptContext={stablePromptContext}
               workspaces={workspaces}
               dragActive={showDropOverlay}
-              onSend={async (text, attachments) => {
-                timelineRef.current?.jumpToLatest();
-                await onSend(text, attachments);
-              }}
+              onSend={composerOnSend}
               onRefreshSession={refreshCurrentSession}
-              onLocateMessage={(id) => timelineRef.current?.scrollToItem(id, { focus: false })}
+              onLocateMessage={composerOnLocateMessage}
               onCheckReview={checkReview}
-              canRemoveReview={text => !!insertedReview.current && insertedReview.current.id === sessionId && text.includes(insertedReview.current.block)}
+              canRemoveReview={composerCanRemoveReview}
               onRemoveReview={removeDraftReview}
-              onImmediateSend={() => {
-                timelineRef.current?.jumpToLatest();
-              }}
-              onStop={() => void run('stop', onStop)}
-              onForceStop={() => void run('forceStop', onForceStop)}
-              onHistoryReference={snapshot.transport?.target === 'endpoint' || snapshot.connection?.target === 'endpoint'
-                ? undefined : insert => {
-                  // Read only the already-loaded history of the same project or exact folder.
-                  // Never load a native transcript or reach into another host for a mention.
-                  const sources: AcpSessionSnapshot[] = [];
-                  for (const id of store.summaries().keys()) {
-                    const other = store.get(id)?.snapshot;
-                    if (!other || id === snapshot.id || !other.timeline.length) continue;
-                    if (other.transport?.target === 'endpoint' || other.connection?.target === 'endpoint') continue;
-                    if (other.hasSshOwner !== snapshot.hasSshOwner || other.projectId !== snapshot.projectId) continue;
-                    if (snapshot.hasSshOwner && !snapshot.projectId?.startsWith('remote:')) continue;
-                    if (!snapshot.projectId && (!snapshot.directory || snapshot.directory !== other.directory)) continue;
-                    sources.push(other);
-                  }
-                  setReference({ target: snapshot.id, sources, insert });
-                }}
+              onImmediateSend={composerOnImmediateSend}
+              onStop={composerOnStop}
+              onForceStop={composerOnForceStop}
+              onHistoryReference={composerOnHistoryReference}
               onListFiles={onListFiles}
               onReadImage={onReadImage}
-              onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
+              onWithdrawAccess={composerOnWithdrawAccess}
               onSetMode={onSetMode}
               onSetConfig={onSetConfig}
               worktreeChanges={worktreeChanges}
@@ -2279,7 +2317,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               canCompact={canCompact}
               onCompact={compactContext}
               onSummary={summaryFromNotice}
-              onOpenLibrary={bridge.current.openLibrary}
+              onOpenLibrary={composerOnOpenLibrary}
             />
           </AcpAutoApproveContext.Provider>
         </div>

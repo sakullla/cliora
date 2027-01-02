@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FocusEvent as ReactFocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState, type FocusEvent as ReactFocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpUsage } from '../../../types/acp';
@@ -19,7 +19,7 @@ const HOVER_CLOSE_DELAY_MS = 220;
  * and shows exact used/total/remaining tokens, high-usage guidance, cost, live/average
  * estimated TPS, `/compact` (when declared by the agent), and "New conversation with summary".
  */
-export function AcpContextRing({
+export const AcpContextRing = memo(function AcpContextRing({
   usage,
   rate,
   rateFits = true,
@@ -466,4 +466,4 @@ export function AcpContextRing({
       )}
     </span>
   );
-}
+});

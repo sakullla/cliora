@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../lib/native';
@@ -24,7 +24,7 @@ export type PromptPickerHandle = {
   open: () => void;
 };
 
-export const PromptPicker = forwardRef<PromptPickerHandle, {
+export const PromptPicker = memo(forwardRef<PromptPickerHandle, {
   context: PromptContext | null;
   sourceKey: string;
   active?: boolean;
@@ -340,4 +340,4 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
     {dialog}
     {templateDialog && createPortal(templateDialog, document.body)}
   </div>;
-});
+}));

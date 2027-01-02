@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { memo, useContext, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpPermissionProfile, type AcpSessionConfig } from '../../../types/acp';
@@ -31,7 +31,7 @@ type OpenState = { key: string; filter: string; group: string; active: number; a
  * plus a clean overflow popover for extra negotiated options; collapses to a single
  * compact menu trigger on narrow panes.
  */
-export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden = false, disabled, onSetMode, onSetConfig, onError }: {
+export const AcpSettings = memo(function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden = false, disabled, onSetMode, onSetConfig, onError }: {
   config: AcpSessionConfig;
   compact: boolean;
   /** How many primary pickers the row has room for (at most 2); the rest fold into the more menu. */
@@ -660,7 +660,7 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
       onClose={closeList}
     />}
   </div>;
-}
+});
 
 /**
  * One selector's open list, fixed against the window so it is not clipped by the input
