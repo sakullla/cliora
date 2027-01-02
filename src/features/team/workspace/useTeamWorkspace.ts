@@ -8,7 +8,8 @@ import type {
 import { mergeTeamUsage, mergeTokenUsage } from '../teamModel';
 import { useTeamEvents, useTeamRead } from '../useTeamData';
 import {
-  activityKey, aggregateTeamChanges, collectTeamChangeTargets, readOverviewPages,
+  activityKey, aggregateTeamChanges, collectTeamChangeTargets, createDirectoryChangesRuntime,
+  readOverviewPages, syncDirectoryChangeEntries,
   type TeamAggregatedChanges, type TeamViewMemory,
 } from './workspaceModel';
 
@@ -129,7 +130,7 @@ export function useTeamSnapshots(
   readSnapshot?: (sessionId: string) => AcpSessionSnapshot | undefined,
   subscribeSnapshot?: (sessionId: string, listener: () => void) => () => void,
 ): (sessionId: string | null | undefined) => AcpSessionSnapshot | undefined {
-  const [, setRevision] = useState(0);
+  const [revision, setRevision] = useState(0);
   const ids = JSON.stringify(members.flatMap((member) => (member.sessionId ? [member.sessionId] : [])));
   useEffect(() => {
     if (!subscribeSnapshot) return undefined;
@@ -151,8 +152,11 @@ export function useTeamSnapshots(
   }, [ids, subscribeSnapshot]);
 
   return useCallback(
-    (sessionId: string | null | undefined) => (sessionId && readSnapshot ? readSnapshot(sessionId) : undefined),
-    [readSnapshot],
+    (sessionId: string | null | undefined) => {
+      void revision;
+      return sessionId && readSnapshot ? readSnapshot(sessionId) : undefined;
+    },
+    [readSnapshot, revision],
   );
 }
 
@@ -181,9 +185,21 @@ export function useTeamDirectoryChanges(
   const [changesByDirectory, setChangesByDirectory] = useState<Record<string, AcpWorktreeChanges | null>>({});
   const [loadingCount, setLoadingCount] = useState(0);
   const [revision, setRevision] = useState(0);
-  const seen = useRef(new Map<string, string>());
+  const runtimeRef = useRef<ReturnType<typeof createDirectoryChangesRuntime> | null>(null);
+  if (runtimeRef.current === null) {
+    runtimeRef.current = createDirectoryChangesRuntime();
+  }
   const latestFetch = useRef(fetchChanges);
   latestFetch.current = fetchChanges;
+  const hasCustomFetch = Boolean(fetchChanges);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current!;
+    runtime.mounted = true;
+    return () => {
+      runtime.mounted = false;
+    };
+  }, []);
 
   const targets = useMemo(
     () => (team ? collectTeamChangeTargets(team, members) : []),
@@ -192,35 +208,17 @@ export function useTeamDirectoryChanges(
   const targetKeys = JSON.stringify(targets.map((target) => [target.directory, activitySignature, revision]));
 
   useEffect(() => {
-    if (!enabled || !nativeAvailable) return undefined;
-    let alive = true;
+    if (!enabled || (!latestFetch.current && !nativeAvailable)) return undefined;
     const reader = latestFetch.current ?? ((dir: string) => native.workspaceGitChanges(dir));
     const entries = JSON.parse(targetKeys) as Array<[string, string, number]>;
-    const activeDirs = new Set(entries.map(([dir]) => dir));
-    for (const key of [...seen.current.keys()]) {
-      if (!activeDirs.has(key)) seen.current.delete(key);
-    }
-    for (const [directory, sig, rev] of entries) {
-      const stamp = `${sig}#${rev}`;
-      if (seen.current.get(directory) === stamp) continue;
-      seen.current.set(directory, stamp);
-      setLoadingCount((count) => count + 1);
-      void reader(directory)
-        .catch(() => null)
-        .then((value) => {
-          if (!alive) return;
-          if (seen.current.get(directory) === stamp) {
-            setChangesByDirectory((before) => ({ ...before, [directory]: value }));
-          }
-        })
-        .finally(() => {
-          if (alive) setLoadingCount((count) => Math.max(0, count - 1));
-        });
-    }
-    return () => {
-      alive = false;
-    };
-  }, [enabled, targetKeys]);
+    syncDirectoryChangeEntries(runtimeRef.current!, entries, reader, {
+      onLoadingChange: setLoadingCount,
+      onDirectoryResult: (directory, value) => {
+        setChangesByDirectory((before) => ({ ...before, [directory]: value }));
+      },
+    });
+    return undefined;
+  }, [enabled, hasCustomFetch, targetKeys]);
 
   const aggregated = useMemo(
     () =>
@@ -231,7 +229,7 @@ export function useTeamDirectoryChanges(
   );
 
   const reload = useCallback(() => {
-    seen.current.clear();
+    runtimeRef.current?.seen.clear();
     setRevision((value) => value + 1);
   }, []);
 

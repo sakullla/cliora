@@ -674,3 +674,65 @@ export function aggregateTeamChanges(
     totalDeletions,
   };
 }
+
+export type DirectoryChangesRuntime = {
+  mounted: boolean;
+  inFlight: number;
+  seen: Map<string, string>;
+};
+
+export function createDirectoryChangesRuntime(): DirectoryChangesRuntime {
+  return {
+    mounted: true,
+    inFlight: 0,
+    seen: new Map(),
+  };
+}
+
+/**
+ * Synchronizes on-demand Git directory change fetches against a component-lived runtime.
+ * Never cancels in-flight loading decrements on effect re-runs: only `runtime.mounted` gates
+ * post-unmount state writes, while `runtime.seen.get(directory) === stamp` filters stale responses.
+ */
+export function syncDirectoryChangeEntries(
+  runtime: DirectoryChangesRuntime,
+  entries: ReadonlyArray<readonly [directory: string, sig: string, rev: number]>,
+  reader: (directory: string) => Promise<AcpWorktreeChanges | null>,
+  callbacks: {
+    onLoadingChange: (inFlight: number) => void;
+    onDirectoryResult: (directory: string, value: AcpWorktreeChanges | null) => void;
+  },
+): Promise<void>[] {
+  const activeDirs = new Set(entries.map(([dir]) => dir));
+  for (const key of [...runtime.seen.keys()]) {
+    if (!activeDirs.has(key)) runtime.seen.delete(key);
+  }
+  const pending: Promise<void>[] = [];
+  for (const [directory, sig, rev] of entries) {
+    const stamp = `${sig}#${rev}`;
+    if (runtime.seen.get(directory) === stamp) continue;
+    runtime.seen.set(directory, stamp);
+    runtime.inFlight += 1;
+    callbacks.onLoadingChange(runtime.inFlight);
+    let request: Promise<AcpWorktreeChanges | null>;
+    try {
+      request = Promise.resolve(reader(directory));
+    } catch {
+      request = Promise.resolve(null);
+    }
+    const settled = request
+      .catch(() => null)
+      .then((value) => {
+        if (!runtime.mounted) return;
+        if (runtime.seen.get(directory) === stamp) {
+          callbacks.onDirectoryResult(directory, value);
+        }
+      })
+      .finally(() => {
+        runtime.inFlight = Math.max(0, runtime.inFlight - 1);
+        if (runtime.mounted) callbacks.onLoadingChange(runtime.inFlight);
+      });
+    pending.push(settled);
+  }
+  return pending;
+}

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { translationResources } from '../../src/i18n/catalog.ts';
 import {
   computeCoordinationOverhead,
@@ -28,19 +29,26 @@ import {
 import {
   aggregateTeamChanges,
   collectTeamChangeTargets,
+  createDirectoryChangesRuntime,
   evaluateKanbanTransition,
   filterActivityItems,
   groupTasksIntoKanban,
   isValidActivityTimestamp,
   KANBAN_COLUMNS,
   kanbanColumnForStatus,
+  syncDirectoryChangeEntries,
   teamAttentionReason,
 } from '../../src/features/team/workspace/workspaceModel.ts';
 import {
+  beginLocalCleanupRun,
   buildTeamCleanupCandidates,
+  closeLocalCleanupScope,
+  createLocalCleanupScope,
+  EMPTY_WORKTREE_CLEANUP_STATE,
   executeWorktreeCleanupBatch,
   isOwnSoleRunningSession,
   planWorktreeCleanup,
+  switchLocalCleanupScope,
 } from '../../src/features/sessions/worktreeCleanup.ts';
 import {
   buildBusinessRepositoryOptions,
@@ -698,4 +706,250 @@ test('shared workspaceOptions builds grouped local/remote options and resolves p
     ['remote:rp1', true],
     ['rpath:/srv/custom', false],
   ]);
+});
+
+test('syncDirectoryChangeEntries handles mid-flight target additions, reload races, removals, unmount, and sync throws', async () => {
+  const runtime = createDirectoryChangesRuntime();
+  const loadingHistory = [];
+  const results = {};
+  const callbacks = {
+    onLoadingChange: (count) => loadingHistory.push(count),
+    onDirectoryResult: (dir, value) => { results[dir] = value; },
+  };
+  const makeChanges = (file) => ({
+    available: true,
+    reason: null,
+    branch: 'main',
+    truncated: false,
+    files: [{ path: file, oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 1, deletions: 0 }],
+  });
+
+  // 1. Mid-flight target addition (simulates new worktree or member status shift while /repo is in flight).
+  const req1 = Promise.withResolvers();
+  const req2 = Promise.withResolvers();
+  const calls = [];
+  const reader = (dir) => {
+    calls.push(dir);
+    return dir === '/repo' ? req1.promise : req2.promise;
+  };
+  const batch1 = syncDirectoryChangeEntries(runtime, [['/repo', 'busy', 0]], reader, callbacks);
+  assert.equal(runtime.inFlight, 1);
+
+  // Second effect run adds /repo/.wt/w1 with same stamp for /repo: must NOT duplicate /repo or drop req1.
+  const batch2 = syncDirectoryChangeEntries(
+    runtime,
+    [['/repo', 'busy', 0], ['/repo/.wt/w1', 'busy', 0]],
+    reader,
+    callbacks,
+  );
+  assert.deepEqual(calls, ['/repo', '/repo/.wt/w1']);
+  assert.equal(runtime.inFlight, 2);
+
+  req1.resolve(makeChanges('src/root.ts'));
+  req2.resolve(makeChanges('src/w1.ts'));
+  await Promise.all([...batch1, ...batch2]);
+  assert.equal(runtime.inFlight, 0);
+  assert.equal(loadingHistory.at(-1), 0);
+  assert.equal(results['/repo']?.files[0].path, 'src/root.ts');
+  assert.equal(results['/repo/.wt/w1']?.files[0].path, 'src/w1.ts');
+
+  // 2. Out-of-order response across reload/activitySignature shift: stale response is ignored, loading settles to 0.
+  const staleReq = Promise.withResolvers();
+  const freshReq = Promise.withResolvers();
+  let callIdx = 0;
+  const raceReader = () => (callIdx++ === 0 ? staleReq.promise : freshReq.promise);
+  const pStale = syncDirectoryChangeEntries(runtime, [['/repo', 'sig1', 1]], raceReader, callbacks);
+  runtime.seen.clear();
+  const pFresh = syncDirectoryChangeEntries(runtime, [['/repo', 'sig1', 2]], raceReader, callbacks);
+  assert.equal(runtime.inFlight, 2);
+
+  freshReq.resolve(makeChanges('src/fresh.ts'));
+  await Promise.all(pFresh);
+  assert.equal(results['/repo']?.files[0].path, 'src/fresh.ts');
+  assert.equal(runtime.inFlight, 1);
+
+  staleReq.resolve(makeChanges('src/stale.ts'));
+  await Promise.all(pStale);
+  assert.equal(results['/repo']?.files[0].path, 'src/fresh.ts', 'stale response must never overwrite fresh result');
+  assert.equal(runtime.inFlight, 0);
+  assert.equal(loadingHistory.at(-1), 0);
+
+  // 3. Removing a directory mid-flight discards late response and decrements inFlight cleanly.
+  const removedReq = Promise.withResolvers();
+  const pRemoved = syncDirectoryChangeEntries(runtime, [['/repo/.wt/gone', 'sig', 0]], () => removedReq.promise, callbacks);
+  syncDirectoryChangeEntries(runtime, [], () => Promise.resolve(null), callbacks);
+  removedReq.resolve(makeChanges('src/ghost.ts'));
+  await Promise.all(pRemoved);
+  assert.equal(results['/repo/.wt/gone'], undefined);
+  assert.equal(runtime.inFlight, 0);
+
+  // 4. Synchronous throw from custom reader is caught and never leaks loadingCount.
+  const pThrow = syncDirectoryChangeEntries(
+    runtime,
+    [['/repo/.wt/err', 'sig', 0]],
+    () => { throw new Error('sync boom'); },
+    callbacks,
+  );
+  await Promise.all(pThrow);
+  assert.equal(runtime.inFlight, 0);
+  assert.equal(results['/repo/.wt/err'], null);
+
+  // 5. Unmount suppresses post-unmount state callbacks.
+  const unmountReq = Promise.withResolvers();
+  const pUnmount = syncDirectoryChangeEntries(runtime, [['/repo/.wt/late', 'sig', 0]], () => unmountReq.promise, callbacks);
+  const countBeforeUnmount = loadingHistory.length;
+  runtime.mounted = false;
+  unmountReq.resolve(makeChanges('src/late.ts'));
+  await Promise.all(pUnmount);
+  assert.equal(runtime.inFlight, 0);
+  assert.equal(loadingHistory.length, countBeforeUnmount);
+  assert.equal(results['/repo/.wt/late'], undefined);
+});
+
+test('useTeamWorkspace hooks wire revision into useTeamSnapshots and allow custom fetchChanges without nativeAvailable', () => {
+  const src = readFileSync(new URL('../../src/features/team/workspace/useTeamWorkspace.ts', import.meta.url), 'utf8');
+  assert.match(src, /const \[revision, setRevision\] = useState\(0\);/);
+  assert.match(src, /useCallback\(\s*\(sessionId: string \| null \| undefined\) => \{\s*void revision;[\s\S]*?\},\s*\[readSnapshot, revision\],?\s*\)/);
+  assert.match(src, /if \(!enabled \|\| \(!latestFetch\.current && !nativeAvailable\)\) return undefined;/);
+  assert.doesNotMatch(src, /let alive = true;/, 'useTeamDirectoryChanges must not use per-effect alive flag');
+  assert.match(src, /syncDirectoryChangeEntries\(runtimeRef\.current!/);
+});
+
+test('buildTeamCleanupCandidates filters all members sharing a cleaned normalized worktree path', () => {
+  const team = { workspaceDir: '/repo' };
+  const members = [
+    { id: 'm1', name: 'Backend API', sessionId: null, worktreePath: '/repo/.wt/shared', sharedDirectory: false },
+    { id: 'm2', name: 'API', sessionId: 's2', worktreePath: '/repo/.wt/SHARED/', sharedDirectory: false },
+    { id: 'm3', name: 'Docs', sessionId: null, worktreePath: '/repo/.wt/docs', sharedDirectory: false },
+  ];
+
+  const initial = buildTeamCleanupCandidates(team, members);
+  assert.equal(initial.length, 2);
+  assert.equal(initial[0].id, 'm1');
+  assert.equal(initial[0].label, 'Backend API · API', 'exact name dedup keeps substring member names');
+  assert.equal(initial[0].sessionId, 's2');
+
+  // After cleaning m1 (the representative id), m2 on the same normalized worktree path must NOT reappear.
+  const afterM1Cleaned = buildTeamCleanupCandidates(team, members, new Set(['m1']));
+  assert.deepEqual(afterM1Cleaned.map((c) => c.id), ['m3']);
+
+  // Symmetric: if cleanedIds holds m2 instead, m1 must also be suppressed.
+  const afterM2Cleaned = buildTeamCleanupCandidates(team, members, new Set(['m2']));
+  assert.deepEqual(afterM2Cleaned.map((c) => c.id), ['m3']);
+});
+
+test('local worktree cleanup scope switching resets state and isolates in-flight runs across scopes and round-trips', async () => {
+  const scope = createLocalCleanupScope('team-A');
+  const snapshots = [];
+  const onStateChange = (scopeKey, state) => snapshots.push({ scopeKey, state });
+
+  const mkInspection = (worktreePath) => ({
+    managed: true,
+    worktreePath,
+    mainCheckout: '/repo',
+    branch: 'team/a',
+    missing: false,
+    otherRunningSessions: [],
+    dirtyFiles: [],
+    unmergedCommits: [],
+    cleanAndMerged: true,
+    detail: null,
+  });
+
+  const targetA1 = {
+    id: 'mA1',
+    label: 'A1',
+    sessionId: null,
+    worktreePath: '/repo/.wt/a1',
+    branch: 'team/a1',
+    inspection: mkInspection('/repo/.wt/a1'),
+    requiresForceConfirm: false,
+    blockedReason: null,
+  };
+  const targetA2 = {
+    id: 'mA2',
+    label: 'A2',
+    sessionId: null,
+    worktreePath: '/repo/.wt/a2',
+    branch: 'team/a2',
+    inspection: mkInspection('/repo/.wt/a2'),
+    requiresForceConfirm: false,
+    blockedReason: null,
+  };
+
+  // Start runA in team-A and pause inside remove(a1).
+  const removeA1 = Promise.withResolvers();
+  const cleanedEvents = [];
+  let removeA2Called = 0;
+
+  const runA = beginLocalCleanupRun(scope, onStateChange);
+  assert.equal(runA.write({ running: true }), true);
+
+  const runAPromise = (async () => {
+    try {
+      await executeWorktreeCleanupBatch({
+        targets: [targetA1, targetA2],
+        confirmed: new Set(),
+        port: {
+          inspect: async (path) => mkInspection(path),
+          remove: async (path) => {
+            if (path === targetA1.worktreePath) return removeA1.promise;
+            removeA2Called += 1;
+            return { removed: true };
+          },
+          closeSession: async () => {},
+          onCleaned: (ids) => {
+            if (runA.isActive()) cleanedEvents.push([...ids]);
+          },
+        },
+        texts: { changed: 'changed', confirm: (name) => name },
+        isAllowed: () => runA.isActive(),
+        onReport: (item, outcome, detail = '') => {
+          if (!runA.isActive()) return;
+          runA.write({
+            results: {
+              ...runA.read().results,
+              [item.id]: { label: item.label, path: item.worktreePath, outcome, detail },
+            },
+          });
+        },
+      });
+    } finally {
+      runA.write({ running: false });
+    }
+  })();
+
+  // Wait a tick so runA reaches remove(a1).
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Switch scope from team-A to team-B while runA is in flight.
+  closeLocalCleanupScope(scope);
+  const resetState = switchLocalCleanupScope(scope, 'team-B');
+  assert.deepEqual(resetState, EMPTY_WORKTREE_CLEANUP_STATE);
+  assert.equal(scope.state.running, false);
+
+  // Start runB in team-B (so team-B is now running: true).
+  const runB = beginLocalCleanupRun(scope, onStateChange);
+  assert.equal(runB.write({ running: true }), true);
+  assert.equal(scope.state.running, true);
+
+  // Now resolve runA's in-flight remove(a1).
+  removeA1.resolve({ removed: true });
+  await runAPromise;
+
+  // runA must NOT have touched team-B's running flag, results, onCleaned, or removed targetA2.
+  assert.equal(removeA2Called, 0);
+  assert.deepEqual(cleanedEvents, []);
+  assert.equal(scope.scopeKey, 'team-B');
+  assert.equal(scope.state.running, true, 'stale runA finally must not clear team-B running');
+  assert.deepEqual(scope.state.results, {}, 'stale runA must not write results or skipped into team-B');
+
+  // Even after switching back team-B -> team-A, monotonic runId keeps old runA inactive.
+  closeLocalCleanupScope(scope);
+  switchLocalCleanupScope(scope, 'team-A');
+  assert.equal(runA.isActive(), false);
+  assert.equal(runB.isActive(), false);
+  assert.equal(runA.write({ error: 'stale' }), false);
+  assert.deepEqual(scope.state, EMPTY_WORKTREE_CLEANUP_STATE);
 });

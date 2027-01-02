@@ -157,7 +157,15 @@ export function buildTeamCleanupCandidates(
 ): WorktreeCleanupCandidate[] {
   const workspaceRoot = team.workspaceDir.trim();
   const protectedPaths = workspaceRoot ? [workspaceRoot] : [];
-  const seen = new Map<string, WorktreeCleanupCandidate>();
+  const cleanedPaths = new Set<string>();
+  if (cleanedIds && cleanedIds.size > 0) {
+    for (const member of members) {
+      if (member.sharedDirectory || !cleanedIds.has(member.id)) continue;
+      const key = normalizePathKey(member.worktreePath ?? '');
+      if (key) cleanedPaths.add(key);
+    }
+  }
+  const seen = new Map<string, { candidate: WorktreeCleanupCandidate; names: Set<string> }>();
 
   for (const member of members) {
     if (member.sharedDirectory) continue;
@@ -165,27 +173,32 @@ export function buildTeamCleanupCandidates(
     const worktreePath = member.worktreePath?.trim();
     if (!worktreePath) continue;
     const key = normalizePathKey(worktreePath);
+    if (!key || cleanedPaths.has(key)) continue;
     const existing = seen.get(key);
     if (existing) {
-      if (!existing.label.includes(member.name)) {
-        existing.label = `${existing.label} · ${member.name}`;
+      if (!existing.names.has(member.name)) {
+        existing.names.add(member.name);
+        existing.candidate.label = `${existing.candidate.label} · ${member.name}`;
       }
-      if (!existing.sessionId && member.sessionId) {
-        existing.sessionId = member.sessionId;
+      if (!existing.candidate.sessionId && member.sessionId) {
+        existing.candidate.sessionId = member.sessionId;
       }
       continue;
     }
     seen.set(key, {
-      id: member.id,
-      label: member.name,
-      sessionId: member.sessionId,
-      worktreePath,
-      branch: null,
-      protectedPaths,
+      candidate: {
+        id: member.id,
+        label: member.name,
+        sessionId: member.sessionId,
+        worktreePath,
+        branch: null,
+        protectedPaths,
+      },
+      names: new Set([member.name]),
     });
   }
 
-  return [...seen.values()];
+  return [...seen.values()].map((entry) => entry.candidate);
 }
 
 /**
@@ -287,6 +300,52 @@ export type WorktreeCleanupHandle = {
   checked: (id: string) => boolean;
 };
 
+export type LocalCleanupScope = {
+  scopeKey: string;
+  open: boolean;
+  runId: number;
+  state: WorktreeCleanupState;
+};
+
+export function createLocalCleanupScope(scopeKey: string): LocalCleanupScope {
+  return { scopeKey, open: true, runId: 0, state: EMPTY_WORKTREE_CLEANUP_STATE };
+}
+
+export function switchLocalCleanupScope(scope: LocalCleanupScope, nextScopeKey: string): WorktreeCleanupState {
+  scope.runId += 1;
+  scope.scopeKey = nextScopeKey;
+  scope.open = true;
+  scope.state = EMPTY_WORKTREE_CLEANUP_STATE;
+  return scope.state;
+}
+
+export function closeLocalCleanupScope(scope: LocalCleanupScope): void {
+  scope.open = false;
+  scope.runId += 1;
+}
+
+/**
+ * Starts a monotonic run bound to the current `scope.scopeKey` and `scope.runId`.
+ * Any scope switch or unmount invalidates `isActive()`, blocking stale writes, `onCleaned`,
+ * and `running: false` resets from leaking into a newer scope.
+ */
+export function beginLocalCleanupRun(
+  scope: LocalCleanupScope,
+  onStateChange: (scopeKey: string, state: WorktreeCleanupState) => void,
+) {
+  const runScope = scope.scopeKey;
+  const runId = ++scope.runId;
+  const isActive = () => scope.open && scope.scopeKey === runScope && scope.runId === runId;
+  const read = () => (scope.scopeKey === runScope ? scope.state : EMPTY_WORKTREE_CLEANUP_STATE);
+  const write = (patch: Partial<WorktreeCleanupState>) => {
+    if (!isActive()) return false;
+    scope.state = { ...scope.state, ...patch };
+    onStateChange(runScope, scope.state);
+    return true;
+  };
+  return { runId, runScope, isActive, read, write };
+}
+
 /**
  * Shared safe worktree cleanup hook used by both `CompareFinish` and `TeamCleanupPanel`.
  * Consent covers exactly the inspection on screen: every worktree is re-inspected immediately
@@ -303,40 +362,63 @@ export function useWorktreeCleanup({
   externalState,
   explainError = () => texts.changed,
 }: UseWorktreeCleanupOptions): WorktreeCleanupHandle {
-  const [localState, setLocalState] = useState<WorktreeCleanupState>(EMPTY_WORKTREE_CLEANUP_STATE);
-  const localStateRef = useRef(localState);
-  localStateRef.current = localState;
-  const localStopRef = useRef(false);
+  const [localScoped, setLocalScoped] = useState<{ scopeKey: string; state: WorktreeCleanupState }>(() => ({
+    scopeKey,
+    state: EMPTY_WORKTREE_CLEANUP_STATE,
+  }));
+  const localScopeRef = useRef<LocalCleanupScope | null>(null);
+  if (localScopeRef.current === null) {
+    localScopeRef.current = createLocalCleanupScope(scopeKey);
+  }
+  const localState = localScoped.scopeKey === scopeKey ? localScoped.state : EMPTY_WORKTREE_CLEANUP_STATE;
 
   const state = externalState ? externalState.state : localState;
   const { running } = state;
 
   const [inspections, setInspections] = useState<Record<string, WorktreeCleanupInspection | null>>({});
   const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(new Set());
-  const [closing, setClosing] = useState(false);
+  const [closingOp, setClosingOp] = useState<{ scopeKey: string; opId: number } | null>(null);
+  const closing = closingOp?.scopeKey === scopeKey;
   const [revision, setRevision] = useState(0);
-  const open = useRef(false);
+
+  const updateLocalState = (patch: Partial<WorktreeCleanupState>) => {
+    const scope = localScopeRef.current!;
+    const base = scope.scopeKey === scopeKey ? scope.state : EMPTY_WORKTREE_CLEANUP_STATE;
+    const next = { ...base, ...patch };
+    scope.scopeKey = scopeKey;
+    scope.state = next;
+    setLocalScoped({ scopeKey, state: next });
+  };
 
   const updateState = (patch: Partial<WorktreeCleanupState>) => {
     if (externalState) {
       externalState.updateState(patch);
       return;
     }
-    const next = { ...localStateRef.current, ...patch };
-    localStateRef.current = next;
-    setLocalState(next);
+    updateLocalState(patch);
   };
-  const readState = () => (externalState ? externalState.getState() : localStateRef.current);
+
+  const readState = () => {
+    const ext = latest.current.externalState;
+    if (ext) return ext.getState();
+    const scope = localScopeRef.current!;
+    return scope.scopeKey === scopeKey ? scope.state : EMPTY_WORKTREE_CLEANUP_STATE;
+  };
 
   const latest = useRef({ candidates, port, texts, externalState, explainError });
   latest.current = { candidates, port, texts, externalState, explainError };
 
   useEffect(() => {
-    open.current = true;
-    localStopRef.current = false;
+    const scope = localScopeRef.current!;
+    scope.open = true;
+    if (scope.scopeKey !== scopeKey) {
+      const reset = switchLocalCleanupScope(scope, scopeKey);
+      if (!latest.current.externalState) {
+        setLocalScoped({ scopeKey, state: reset });
+      }
+    }
     return () => {
-      open.current = false;
-      localStopRef.current = true;
+      closeLocalCleanupScope(scope);
       latest.current.externalState?.onStop?.();
     };
   }, [scopeKey]);
@@ -396,43 +478,76 @@ export function useWorktreeCleanup({
       updateState({ error: latest.current.texts.confirm(unconfirmed.label) });
       return;
     }
-    forget(targets.map((item) => item.id));
-    localStopRef.current = false;
-    latest.current.externalState?.onStart?.();
-    updateState({ running: true });
+    const scope = localScopeRef.current!;
+    const ext = latest.current.externalState;
+    const runPort = latest.current.port;
+    const runTexts = latest.current.texts;
+    const runExplainError = latest.current.explainError;
+    const localRun = beginLocalCleanupRun(scope, (nextScopeKey, nextState) => {
+      setLocalScoped({ scopeKey: nextScopeKey, state: nextState });
+    });
+
+    const writeRunState = (patch: Partial<WorktreeCleanupState>) => {
+      if (ext) {
+        ext.updateState(patch);
+        return;
+      }
+      localRun.write(patch);
+    };
+
+    const readRunState = () => (ext ? ext.getState() : localRun.read());
+
+    const targetIds = targets.map((item) => item.id);
+    const current = readRunState();
+    const cleanedResults = Object.fromEntries(
+      Object.entries(current.results).filter(([id]) => !targetIds.includes(id)),
+    );
+    ext?.onStart?.();
+    writeRunState({ error: '', results: cleanedResults, running: true });
 
     const report = (item: WorktreeCleanupPlanItem, outcome: WorktreeCleanupResult['outcome'], detail = '') => {
-      const current = readState();
-      updateState({
+      if (!ext && !localRun.isActive()) return;
+      const latestState = readRunState();
+      writeRunState({
         results: {
-          ...current.results,
+          ...latestState.results,
           [item.id]: { label: item.label, path: item.worktreePath, outcome, detail },
         },
       });
     };
 
     const allowed = (item: WorktreeCleanupPlanItem) => {
-      const ext = latest.current.externalState;
       if (ext?.isAllowed) return ext.isAllowed(item);
-      if (localStopRef.current) return false;
+      if (!localRun.isActive()) return false;
       return latest.current.candidates.some(
         (entry) => entry.id === item.id && entry.worktreePath.trim() === item.worktreePath,
       );
     };
 
+    const batchPort: WorktreeCleanupPort = ext
+      ? runPort
+      : {
+          ...runPort,
+          onCleaned: runPort.onCleaned
+            ? (ids) => {
+                if (localRun.isActive()) runPort.onCleaned?.(ids);
+              }
+            : undefined,
+        };
+
     try {
       await executeWorktreeCleanupBatch({
         targets,
         confirmed,
-        port: latest.current.port,
-        texts: latest.current.texts,
+        port: batchPort,
+        texts: runTexts,
         isAllowed: allowed,
         onReport: report,
-        explainError: latest.current.explainError,
+        explainError: runExplainError,
       });
     } finally {
       // Triggers fresh inspection of remaining worktrees and resets force-confirm checkboxes.
-      updateState({ running: false });
+      writeRunState({ running: false });
     }
   }
 
@@ -457,23 +572,36 @@ export function useWorktreeCleanup({
   async function closeSession(item: WorktreeCleanupPlanItem) {
     const id = item.sessionId;
     if (locked() || !id) return;
-    setClosing(true);
-    updateState({ error: '' });
+    const scope = localScopeRef.current!;
+    const ext = latest.current.externalState;
+    const runPort = latest.current.port;
+    const runExplainError = latest.current.explainError;
+    const localOp = beginLocalCleanupRun(scope, (nextScopeKey, nextState) => {
+      setLocalScoped({ scopeKey: nextScopeKey, state: nextState });
+    });
+
+    setClosingOp({ scopeKey: localOp.runScope, opId: localOp.runId });
+    if (ext) ext.updateState({ error: '' });
+    else localOp.write({ error: '' });
     try {
-      const now = await latest.current.port.inspect(item.worktreePath);
-      if (!open.current) return;
+      const now = await runPort.inspect(item.worktreePath);
+      if (!localOp.isActive()) return;
       if (
         now.managed &&
         now.worktreePath === item.worktreePath &&
         now.otherRunningSessions.length === 1 &&
         now.otherRunningSessions[0] === id
       ) {
-        await latest.current.port.closeSession(id);
+        await runPort.closeSession(id);
       }
     } catch (error) {
-      updateState({ error: latest.current.explainError(error) });
+      if (ext) {
+        ext.updateState({ error: runExplainError(error) });
+      } else {
+        localOp.write({ error: runExplainError(error) });
+      }
     } finally {
-      setClosing(false);
+      setClosingOp((current) => (current?.opId === localOp.runId ? null : current));
     }
   }
 
