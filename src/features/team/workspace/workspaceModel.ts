@@ -1,18 +1,42 @@
+import type { AcpAttachment, AcpWorktreeChange, AcpWorktreeChanges } from '../../../types/acp';
 import type {
-  MailboxKind, TaskReference, TaskStatus, TeamActivityItem, TeamBoardQuery, TeamOverview, TeamRecord, TeamTaskRow,
+  MailboxKind, OrchestrationMode, TaskReference, TaskStatus, TeamActivityItem, TeamBoardQuery,
+  TeamMemberRecord, TeamOverview, TeamRecord, TeamTaskRow,
 } from '../../../types/team';
 import type { GraphPlace } from '../graph/graphModel';
+import { isTeamRestartInterrupted } from '../teamModel.ts';
 import type { TaskEditorState } from '../TeamTaskEditor';
 
 export type TeamPanel = 'activity' | 'members' | 'usage';
 export type TeamMainTab = 'tasks' | 'graph' | 'activity' | 'members';
-export type TeamDrawerKind = 'goal' | 'usage';
+export type TeamWorkspaceView = 'overview' | 'board' | 'graph' | 'changes';
+export type TeamDrawerKind = 'goal' | 'usage' | 'activity' | 'cleanup' | 'member-add';
 export type FinishedStatus = Extract<TaskStatus, 'completed' | 'cancelled'>;
+export type KanbanColumnId = 'todo' | 'in_progress' | 'review' | 'done';
+export const KANBAN_COLUMNS: readonly KanbanColumnId[] = ['todo', 'in_progress', 'review', 'done'];
+export type ActivityKindFilter = 'all' | 'user' | 'collaboration' | 'tasks';
+
+export type TeamInspectorState =
+  | { kind: 'member'; memberId: string }
+  | { kind: 'member-edit'; memberId: string }
+  | { kind: 'member-add' }
+  | { kind: 'task'; taskId: string }
+  | { kind: 'task-edit'; key: string }
+  | { kind: 'diff'; directory: string; path: string; memberId?: string | null }
+  | { kind: 'activity' }
+  | { kind: 'usage' }
+  | { kind: 'goal' }
+  | { kind: 'cleanup' }
+  | null;
 
 /** Everything of one team's page that has to be there again after a look at a session. */
 export type TeamViewState = {
-  /** Active top-level workspace tab. Null falls back to the remembered task layout (`tasks` or `graph`). */
+  /** Active top-level workspace tab (legacy 4-tab view). Null falls back to the remembered task layout (`tasks` or `graph`). */
   tab: TeamMainTab | null;
+  /** Active Command Center view (`overview` / `board` / `graph` / `changes`). Null falls back to remembered view (`overview`). */
+  workspaceView: TeamWorkspaceView | null;
+  /** Active right-hand inspector drawer in Command Center. */
+  inspector: TeamInspectorState;
   /** Lightweight secondary drawer (`goal` or `usage`), separate from task detail / editor. */
   drawer: TeamDrawerKind | null;
   taskId: string | null;
@@ -31,6 +55,17 @@ export type TeamViewState = {
   feedMember: string | null;
   feedPages: number;
   openMessages: readonly string[];
+  /** Whether Cliora's mechanical dispatch/system messages are expanded in the activity stream. */
+  activityShowSystem: boolean;
+  activityKind: ActivityKindFilter;
+  /** Selected member filter in the Changes view (`null` = all members). */
+  changesMemberId: string | null;
+  /** Currently inspected file in the Changes view. */
+  changesSelectedFile: { directory: string; path: string; memberId: string | null } | null;
+  /** Optional status filter in the interactive task relation graph. */
+  graphStatusFilter: TaskStatus | 'all';
+  /** Collapsed Kanban column IDs. */
+  boardCollapsedColumns: readonly KanbanColumnId[];
   /** One draft per task, `new` for one that does not exist yet. */
   drafts: Readonly<Record<string, TaskEditorState>>;
   editing: string | null;
@@ -40,6 +75,7 @@ export type TeamViewState = {
     /** Who was chosen for the names in the text; other names ask again. */
     mention: { to: string; key: string } | null;
     subject: string; body: string; inboxOnly: boolean; task: TaskReference | null; optionsOpen: boolean;
+    attachments?: readonly AcpAttachment[];
   };
 };
 
@@ -77,6 +113,27 @@ export function rememberTaskLayout(layout: TaskLayout) {
   try { localStorage.setItem(LAYOUT_KEY, layout); } catch { /* As above. */ }
 }
 
+const WORKSPACE_VIEW_KEY = 'cliora:team-workspace-view';
+let rememberedWorkspaceView: TeamWorkspaceView | null = null;
+
+export function readWorkspaceView(): TeamWorkspaceView {
+  try {
+    if (!rememberedWorkspaceView) {
+      const stored = localStorage.getItem(WORKSPACE_VIEW_KEY);
+      rememberedWorkspaceView =
+        stored === 'board' || stored === 'graph' || stored === 'changes' || stored === 'overview'
+          ? stored
+          : 'overview';
+    }
+  } catch { /* Holds for this window. */ }
+  return rememberedWorkspaceView ?? 'overview';
+}
+
+export function rememberWorkspaceView(view: TeamWorkspaceView) {
+  rememberedWorkspaceView = view;
+  try { localStorage.setItem(WORKSPACE_VIEW_KEY, view); } catch { /* As above. */ }
+}
+
 export function changeTeamView(memory: TeamViewMemory, state: Partial<TeamViewState>, action?: Partial<TeamAction>) {
   memory.state = { ...memory.state, ...state };
   if (action) memory.action = { ...memory.action, ...action };
@@ -85,7 +142,7 @@ export function changeTeamView(memory: TeamViewMemory, state: Partial<TeamViewSt
 
 /** Clears what was sent, and only that: words typed meanwhile are the next message. */
 export function clearSentMail(mail: TeamViewState['mail'], sent: TeamViewState['mail']): TeamViewState['mail'] {
-  return {
+  const next: TeamViewState['mail'] = {
     to: mail.to,
     mention: mail.mention === sent.mention ? null : mail.mention,
     subject: mail.subject === sent.subject ? '' : mail.subject,
@@ -94,13 +151,41 @@ export function clearSentMail(mail: TeamViewState['mail'], sent: TeamViewState['
     task: mail.task === sent.task ? null : mail.task,
     optionsOpen: mail !== sent && mail.optionsOpen,
   };
+  if (mail.attachments && mail.attachments !== sent.attachments) {
+    next.attachments = mail.attachments;
+  }
+  return next;
 }
 
 export function newTeamViewMemory(): TeamViewMemory {
   return {
     state: {
-      tab: null, drawer: null, taskId: null, panel: 'activity', panelOpen: false, search: '', status: null, memberId: null, dependsOn: null, filterPage: 0,
-      filtersOpen: false, finished: null, taskPages: 1, feedMember: null, feedPages: 1, openMessages: [], drafts: {}, editing: null,
+      tab: null,
+      workspaceView: null,
+      inspector: null,
+      drawer: null,
+      taskId: null,
+      panel: 'activity',
+      panelOpen: false,
+      search: '',
+      status: null,
+      memberId: null,
+      dependsOn: null,
+      filterPage: 0,
+      filtersOpen: false,
+      finished: null,
+      taskPages: 1,
+      feedMember: null,
+      feedPages: 1,
+      openMessages: [],
+      activityShowSystem: false,
+      activityKind: 'all',
+      changesMemberId: null,
+      changesSelectedFile: null,
+      graphStatusFilter: 'all',
+      boardCollapsedColumns: [],
+      drafts: {},
+      editing: null,
       mail: EMPTY_MAIL,
     },
     action: { busy: '', error: '', failed: '', settled: 0 },
@@ -136,6 +221,95 @@ export function groupTasks(rows: readonly TeamTaskRow[]): TaskGroups {
     else groups.next.push(row);
   }
   return groups;
+}
+
+export type KanbanColumns<T = TeamTaskRow> = Record<KanbanColumnId, T[]>;
+
+/** Maps any task status to its Kanban board column (R3). */
+export function kanbanColumnForStatus(status: TaskStatus): KanbanColumnId {
+  switch (status) {
+    case 'pending':
+    case 'blocked':
+    case 'ready':
+      return 'todo';
+    case 'in_progress':
+      return 'in_progress';
+    case 'verifying':
+    case 'waiting_human':
+    case 'failed':
+    case 'paused':
+      return 'review';
+    case 'completed':
+    case 'cancelled':
+      return 'done';
+  }
+}
+
+/** Groups tasks into the four Kanban columns while preserving backend ordering within each column. */
+export function groupTasksIntoKanban<T extends Pick<TeamTaskRow, 'status'>>(tasks: readonly T[]): KanbanColumns<T> {
+  const columns: KanbanColumns<T> = { todo: [], in_progress: [], review: [], done: [] };
+  for (const task of tasks) {
+    columns[kanbanColumnForStatus(task.status)].push(task);
+  }
+  return columns;
+}
+
+export type KanbanTransitionPlan =
+  | { allowed: true; action: 'retry' | 'dispatch' | 'release' | 'skip' }
+  | {
+      allowed: false;
+      reason:
+        | 'same_column'
+        | 'read_only'
+        | 'blocked_dependencies'
+        | 'no_gate_to_release'
+        | 'cannot_move_in_progress'
+        | 'invalid_transition';
+    };
+
+/**
+ * Evaluates whether dragging or keyboard-moving a task into `targetColumn` is legal and
+ * maps legal transitions to concrete coordinator actions.
+ */
+export function evaluateKanbanTransition(
+  task: Pick<TeamTaskRow, 'status' | 'startedAt' | 'claimedByMemberId' | 'gateKind' | 'openDependencies'>,
+  targetColumn: KanbanColumnId,
+  options: { readOnly?: boolean; orchestrationMode?: OrchestrationMode } = {},
+): KanbanTransitionPlan {
+  if (options.readOnly) return { allowed: false, reason: 'read_only' };
+  const from = kanbanColumnForStatus(task.status);
+  if (from === targetColumn) return { allowed: false, reason: 'same_column' };
+
+  if (targetColumn === 'todo') {
+    if (canRetry(task.status)) return { allowed: true, action: 'retry' };
+    return { allowed: false, reason: task.status === 'in_progress' ? 'cannot_move_in_progress' : 'invalid_transition' };
+  }
+
+  if (targetColumn === 'in_progress') {
+    if (task.status === 'ready') return { allowed: true, action: 'dispatch' };
+    if (task.status === 'blocked' || task.openDependencies > 0) return { allowed: false, reason: 'blocked_dependencies' };
+    if (canRetry(task.status)) return { allowed: true, action: 'retry' };
+    return { allowed: false, reason: 'invalid_transition' };
+  }
+
+  if (targetColumn === 'done') {
+    if (canRelease(task, task.gateKind != null)) return { allowed: true, action: 'release' };
+    if (task.status === 'verifying' || task.status === 'waiting_human') {
+      return { allowed: false, reason: 'no_gate_to_release' };
+    }
+    if (
+      task.status === 'ready' ||
+      task.status === 'blocked' ||
+      task.status === 'pending' ||
+      task.status === 'paused' ||
+      task.status === 'failed'
+    ) {
+      return { allowed: true, action: 'skip' };
+    }
+    return { allowed: false, reason: 'cannot_move_in_progress' };
+  }
+
+  return { allowed: false, reason: 'invalid_transition' };
 }
 
 /**
@@ -181,6 +355,47 @@ export function messageLabel(message: { kind: MailboxKind; fromMemberId: string 
   return message.taskId ? 'assign' : 'plan';
 }
 
+/** True for low-signal mechanical system dispatch/kickoff prompts collapsed by default in Activity Stream (R3). */
+export function isNoiseActivityItem(item: TeamActivityItem): boolean {
+  if (item.kind !== 'message') return false;
+  const label = messageLabel(item.message);
+  return label === 'assign' || label === 'plan' || label === 'system';
+}
+
+/** Filters activity stream items by category and optional mechanical-system collapse (R3). */
+export function filterActivityItems(
+  items: readonly TeamActivityItem[],
+  options: { showSystem?: boolean; kind?: ActivityKindFilter } = {},
+): { visible: TeamActivityItem[]; hiddenSystemCount: number } {
+  const kind = options.kind ?? 'all';
+  const showSystem = options.showSystem ?? false;
+  const visible: TeamActivityItem[] = [];
+  let hiddenSystemCount = 0;
+
+  for (const item of items) {
+    if (kind === 'tasks') {
+      if (item.kind === 'message' && messageLabel(item.message) !== 'checkFailed') continue;
+    } else if (kind === 'user') {
+      if (item.kind !== 'message' || item.message.fromMemberId !== null || messageLabel(item.message) !== null) continue;
+    } else if (kind === 'collaboration') {
+      if (item.kind !== 'message' || item.message.fromMemberId === null) continue;
+    }
+
+    if (!showSystem && isNoiseActivityItem(item)) {
+      hiddenSystemCount += 1;
+      continue;
+    }
+    visible.push(item);
+  }
+
+  return { visible, hiddenSystemCount };
+}
+
+/** Guards against missing, zero, negative, or NaN timestamps before computing relative time strings (R3). */
+export function isValidActivityTimestamp(at: number | null | undefined): at is number {
+  return typeof at === 'number' && Number.isFinite(at) && at > 0;
+}
+
 const LONG_MESSAGE = 320;
 const LONG_MESSAGE_LINES = 6;
 
@@ -203,4 +418,259 @@ export function teamWaits(team: TeamRecord, limitReached: boolean): 'limit' | 's
   if (team.status !== 'active' && team.status !== 'paused' && team.status !== 'waiting_human') return null;
   if (limitReached) return 'limit';
   return team.status === 'waiting_human' ? 'stopped' : null;
+}
+
+/** Priority attention reason for the Command Center banner, including restart interruption (R1/R2). */
+export function teamAttentionReason(
+  team: TeamRecord,
+  limitReached: boolean,
+): 'interrupted' | 'limit' | 'stopped' | null {
+  if (isTeamRestartInterrupted(team)) return 'interrupted';
+  return teamWaits(team, limitReached);
+}
+
+export type TeamMemberDirectoryTarget = {
+  directory: string;
+  normalizedDirectory: string;
+  shared: boolean;
+  memberIds: string[];
+  memberNames: string[];
+};
+
+export type TeamAggregatedFileChange = {
+  key: string;
+  path: string;
+  oldPath: string | null;
+  status: AcpWorktreeChange['status'];
+  staged: boolean;
+  unstaged: boolean;
+  additions: number;
+  deletions: number;
+  directory: string;
+  branch: string | null;
+  sharedDirectory: boolean;
+  memberIds: string[];
+  memberNames: string[];
+  /** True when >= 2 distinct worktree directories modified the same relative file path. */
+  crossWorktreeConflict: boolean;
+  /** Other members in distinct directories who also modified this relative path. */
+  conflictingMemberNames: string[];
+};
+
+export type TeamMemberChangeStats = {
+  memberId: string;
+  directory: string;
+  branch: string | null;
+  available: boolean;
+  changedFiles: number;
+  additions: number;
+  deletions: number;
+};
+
+export type TeamAggregatedChanges = {
+  targets: TeamMemberDirectoryTarget[];
+  files: TeamAggregatedFileChange[];
+  conflictPaths: string[];
+  byMember: Record<string, TeamMemberChangeStats>;
+  totalFiles: number;
+  totalAdditions: number;
+  totalDeletions: number;
+};
+
+function normalizeDirectoryKey(dir: string): string {
+  const normalized = dir.trim().replace(/\\/g, '/');
+  if (!normalized) return '';
+  if (/^[A-Za-z]:\/?$/.test(normalized)) return normalized.slice(0, 2).toLowerCase() + '/';
+  if (normalized === '/') return '/';
+  return normalized.replace(/\/+$/, '').toLowerCase();
+}
+
+function normalizeRelativeFilePath(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+/**
+ * Resolves the on-disk directory for a member independent of live `sessionId`,
+ * enabling offline diff review & Twiglane handoff after stop/restart/completion (R4).
+ */
+export function resolveTeamMemberDirectory(
+  team: Pick<TeamRecord, 'workspaceDir'>,
+  member: Pick<TeamMemberRecord, 'worktreePath' | 'sharedDirectory'>,
+): string {
+  const worktree = member.worktreePath?.trim();
+  if (worktree) return worktree;
+  return team.workspaceDir.trim();
+}
+
+/**
+ * Deduplicates member directories into fetch targets so shared-directory members only query
+ * Git changes once while independent worktrees each stay distinct.
+ */
+export function collectTeamChangeTargets(
+  team: Pick<TeamRecord, 'workspaceDir'>,
+  members: readonly Pick<TeamMemberRecord, 'id' | 'name' | 'worktreePath' | 'sharedDirectory'>[],
+): TeamMemberDirectoryTarget[] {
+  const rootKey = normalizeDirectoryKey(team.workspaceDir);
+  const byDir = new Map<string, TeamMemberDirectoryTarget>();
+
+  for (const member of members) {
+    const directory = resolveTeamMemberDirectory(team, member);
+    const key = normalizeDirectoryKey(directory);
+    if (!key) continue;
+    const shared = member.sharedDirectory || key === rootKey;
+    const existing = byDir.get(key);
+    if (existing) {
+      existing.shared = existing.shared || shared;
+      existing.memberIds.push(member.id);
+      existing.memberNames.push(member.name);
+    } else {
+      byDir.set(key, {
+        directory,
+        normalizedDirectory: key,
+        shared,
+        memberIds: [member.id],
+        memberNames: [member.name],
+      });
+    }
+  }
+
+  // Fallback to team root if the team has no members yet.
+  if (!byDir.size && rootKey) {
+    byDir.set(rootKey, {
+      directory: team.workspaceDir.trim(),
+      normalizedDirectory: rootKey,
+      shared: true,
+      memberIds: [],
+      memberNames: [],
+    });
+  }
+
+  return [...byDir.values()];
+}
+
+/**
+ * Aggregates read-only Git changes across all member worktrees and shared directories,
+ * computes per-member stats, and detects cross-worktree same-file conflicts (R4).
+ */
+export function aggregateTeamChanges(
+  team: Pick<TeamRecord, 'workspaceDir'>,
+  members: readonly Pick<TeamMemberRecord, 'id' | 'name' | 'worktreePath' | 'sharedDirectory'>[],
+  changesByDirectory: Readonly<Record<string, AcpWorktreeChanges | null | undefined>>,
+  options: { memberId?: string | null } = {},
+): TeamAggregatedChanges {
+  const targets = collectTeamChangeTargets(team, members);
+
+  // Build normalized lookup so callers can key `changesByDirectory` by raw or normalized directory path.
+  const lookup = new Map<string, AcpWorktreeChanges>();
+  for (const [dir, changes] of Object.entries(changesByDirectory)) {
+    if (!changes) continue;
+    const key = normalizeDirectoryKey(dir);
+    if (key) lookup.set(key, changes);
+  }
+
+  const byMember: Record<string, TeamMemberChangeStats> = {};
+  // Track which distinct worktrees touched each relative file path across the ENTIRE team.
+  const pathTouches = new Map<string, Array<{ normalizedDirectory: string; memberNames: string[] }>>();
+
+  type TargetSnapshot = {
+    target: TeamMemberDirectoryTarget;
+    changes: AcpWorktreeChanges | null;
+    files: AcpWorktreeChange[];
+  };
+
+  const snapshots: TargetSnapshot[] = targets.map((target) => {
+    const changes = changesByDirectory[target.directory] ?? lookup.get(target.normalizedDirectory) ?? null;
+    const files = changes?.available ? changes.files : [];
+    let additions = 0;
+    let deletions = 0;
+    for (const file of files) {
+      if (typeof file.additions === 'number' && Number.isFinite(file.additions)) additions += file.additions;
+      if (typeof file.deletions === 'number' && Number.isFinite(file.deletions)) deletions += file.deletions;
+      const rel = normalizeRelativeFilePath(file.path);
+      if (!rel) continue;
+      const list = pathTouches.get(rel) ?? [];
+      if (!list.some((entry) => entry.normalizedDirectory === target.normalizedDirectory)) {
+        list.push({ normalizedDirectory: target.normalizedDirectory, memberNames: target.memberNames });
+        pathTouches.set(rel, list);
+      }
+    }
+    for (const memberId of target.memberIds) {
+      byMember[memberId] = {
+        memberId,
+        directory: target.directory,
+        branch: changes?.branch ?? null,
+        available: Boolean(changes?.available),
+        changedFiles: files.length,
+        additions,
+        deletions,
+      };
+    }
+    return { target, changes, files };
+  });
+
+  const conflictPaths = [...pathTouches.entries()]
+    .filter(([, touches]) => touches.length >= 2)
+    .map(([path]) => path)
+    .sort((a, b) => a.localeCompare(b));
+  const conflictSet = new Set(conflictPaths);
+
+  const memberFilter = options.memberId?.trim() || null;
+  const files: TeamAggregatedFileChange[] = [];
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+
+  for (const { target, changes, files: dirFiles } of snapshots) {
+    if (memberFilter && !target.memberIds.includes(memberFilter)) continue;
+    for (const file of dirFiles) {
+      const rel = normalizeRelativeFilePath(file.path);
+      const additions = typeof file.additions === 'number' && Number.isFinite(file.additions) ? file.additions : 0;
+      const deletions = typeof file.deletions === 'number' && Number.isFinite(file.deletions) ? file.deletions : 0;
+      const touches = pathTouches.get(rel) ?? [];
+      const crossWorktreeConflict = conflictSet.has(rel);
+      const conflictingMemberNames = crossWorktreeConflict
+        ? [...new Set(
+            touches
+              .filter((entry) => entry.normalizedDirectory !== target.normalizedDirectory)
+              .flatMap((entry) => entry.memberNames),
+          )]
+        : [];
+
+      files.push({
+        key: `${target.normalizedDirectory}::${rel}`,
+        path: rel,
+        oldPath: file.oldPath,
+        status: file.status,
+        staged: file.staged,
+        unstaged: file.unstaged,
+        additions,
+        deletions,
+        directory: target.directory,
+        branch: changes?.branch ?? null,
+        sharedDirectory: target.shared,
+        memberIds: target.memberIds,
+        memberNames: target.memberNames,
+        crossWorktreeConflict,
+        conflictingMemberNames,
+      });
+      totalAdditions += additions;
+      totalDeletions += deletions;
+    }
+  }
+
+  files.sort((a, b) => {
+    if (a.crossWorktreeConflict !== b.crossWorktreeConflict) return a.crossWorktreeConflict ? -1 : 1;
+    const byPath = a.path.localeCompare(b.path);
+    if (byPath !== 0) return byPath;
+    return a.directory.localeCompare(b.directory);
+  });
+
+  return {
+    targets,
+    files,
+    conflictPaths,
+    byMember,
+    totalFiles: files.length,
+    totalAdditions,
+    totalDeletions,
+  };
 }

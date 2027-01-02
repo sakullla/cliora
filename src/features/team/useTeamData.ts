@@ -91,17 +91,31 @@ const NO_TEAMS: TeamListItem[] = [];
 /** `enabled` is the feature switch: off, nothing is read or heard and no team is known. */
 export function useTeamList(active: boolean, enabled: boolean) {
   const [teams, setTeams] = useState<TeamListItem[]>(NO_TEAMS);
+  const [loaded, setLoaded] = useState(false);
   const accept = useCallback((list: TeamListItem[]) => {
-    if (Array.isArray(list)) setTeams(list);
+    if (Array.isArray(list)) {
+      setTeams(list);
+      setLoaded(true);
+    }
   }, []);
-  const { refresh } = useTeamRead(active && enabled ? agentTeam.list : null, accept);
+  const { loading, failure, refresh } = useTeamRead(active && enabled ? agentTeam.list : null, accept);
   const updated = useCallback((event: TeamUpdate) => {
     if (!event.usage) refresh();
   }, [refresh]);
-  useTeamEvents(active && enabled && teams.length > 0, updated);
+  useTeamEvents(active && enabled, updated);
   // Turning the feature off pauses the teams, so an old list must not reappear with it.
   useEffect(() => {
-    if (!enabled) setTeams(NO_TEAMS);
+    if (!enabled) {
+      setTeams(NO_TEAMS);
+      setLoaded(false);
+    }
   }, [enabled]);
-  return { teams: enabled ? teams : NO_TEAMS, setTeams, reloadTeams: refresh };
+  return {
+    teams: enabled ? teams : NO_TEAMS,
+    setTeams,
+    reloadTeams: refresh,
+    loading: enabled && loading,
+    loaded: enabled && loaded,
+    failure: enabled ? failure : null,
+  };
 }

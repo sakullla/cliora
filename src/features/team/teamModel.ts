@@ -1,22 +1,31 @@
+import type { AcpSessionSnapshot } from '../../types/acp';
 import { hasAcpChat, type AdapterDescriptor } from '../../types/native.ts';
 import type {
   CreateTeamInput,
   CreateTeamMemberInput,
   CreateTeamTaskInput,
+  MemberLaunchMode,
+  OrchestrationMode,
+  SkipTaskMode,
   TaskStatus,
   TeamDetail,
   TeamLimits,
+  TeamMemberRecord,
   TeamRecord,
   TeamStatus,
   TeamTaskRecord,
   TeamTokenUsage,
   TeamUpdate,
 } from '../../types/team';
+import type { SessionsRead } from '../sessions/compare/compareWorkspaceModel';
 
 export const DEFAULT_MAX_CONCURRENCY = 4;
 export const DEFAULT_MAX_AUTO_ROUNDS = 6;
 export const DEFAULT_MAX_GATE_RETRIES = 2;
 export const MAX_MAILBOX_BYTES = 8192;
+
+export const ORCHESTRATION_MODES: readonly OrchestrationMode[] = ['auto', 'semi_auto', 'manual'];
+export const SKIP_TASK_MODES: readonly SkipTaskMode[] = ['bypass', 'cascade_cancel'];
 
 export const TASK_STATUS_ORDER: readonly TaskStatus[] = [
   'waiting_human',
@@ -48,9 +57,10 @@ const ROLE_NAMES: Readonly<Record<string, TeamRoleId>> = {
   backend: 'backend', 后端: 'backend',
 };
 
-export type TeamComboId = 'review' | 'research' | 'split';
+export type TeamComboId = 'pair' | 'review' | 'research' | 'split';
 /** The first member leads. */
 export const TEAM_COMBOS: ReadonlyArray<{ id: TeamComboId; roles: readonly TeamRoleId[] }> = [
+  { id: 'pair', roles: ['worker', 'reviewer'] },
   { id: 'review', roles: ['planner', 'worker', 'reviewer'] },
   { id: 'research', roles: ['planner', 'researcher', 'researcher'] },
   { id: 'split', roles: ['planner', 'frontend', 'backend'] },
@@ -99,7 +109,10 @@ export type TeamCoordinationSummary = {
   progressPct: number;
   activeTasks: number;
   waitingHumanTasks: number;
+  pausedTasks: number;
   activeLeases: number;
+  allTasksCompleted: boolean;
+  interruptedMembers: number;
 };
 
 /** Returns true for teams that are still live or waiting on human action. */
@@ -110,6 +123,151 @@ export function isTeamActive(team: Pick<TeamRecord, 'status'>): boolean {
 /** Returns true when a team status allows resuming or dispatching work. */
 export function isTeamTerminal(status: TeamStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'disbanded';
+}
+
+/** Reads the team's orchestration mode from `config.orchestrationMode`, defaulting to `'auto'`. */
+export function teamOrchestrationMode(
+  team: Pick<TeamRecord, 'config'> | null | undefined,
+): OrchestrationMode {
+  const mode = team?.config?.orchestrationMode;
+  return mode === 'semi_auto' || mode === 'manual' || mode === 'auto' ? mode : 'auto';
+}
+
+/** Authoritative check for whether an active/paused team was interrupted by an app restart and is awaiting one-click recovery. */
+export function isTeamRestartInterrupted(
+  team: Pick<TeamRecord, 'status' | 'config'> | null | undefined,
+): boolean {
+  if (!team || isTeamTerminal(team.status)) return false;
+  return team.config?.preRestartActive === true;
+}
+
+/** True when a member persisted either a native CLI session id or a prior Cliora session id. */
+export function hasMemberResumeAnchor(
+  member: Pick<TeamMemberRecord, 'nativeSessionId' | 'lastSessionId'>,
+): boolean {
+  return Boolean(member.nativeSessionId?.trim() || member.lastSessionId?.trim());
+}
+
+/** True when a member has a persisted native session id eligible for native session resume. */
+export function canMemberResumeNative(
+  member: Pick<TeamMemberRecord, 'nativeSessionId'>,
+): boolean {
+  return Boolean(member.nativeSessionId?.trim());
+}
+
+/**
+ * Distinguishes a restart-interrupted member ("已中断 · 可续接") from a brand-new never-launched member ("未启动").
+ */
+export function isMemberInterruptedResumable(
+  member: Pick<TeamMemberRecord, 'status' | 'sessionId' | 'lastSessionId' | 'nativeSessionId'>,
+  teamInterrupted = false,
+): boolean {
+  if (member.sessionId) return false;
+  return member.status === 'paused' && (teamInterrupted || hasMemberResumeAnchor(member));
+}
+
+export type MemberDisplayState =
+  | 'busy'
+  | 'waiting_approval'
+  | 'idle'
+  | 'interrupted_resumable'
+  | 'paused'
+  | 'failed'
+  | 'stopped'
+  | 'not_started'
+  | 'unknown';
+
+export type MemberPresenceInput = {
+  member: Pick<TeamMemberRecord, 'status' | 'sessionId' | 'lastSessionId' | 'nativeSessionId'>;
+  /** True when `team.config.preRestartActive === true`. */
+  teamInterrupted?: boolean;
+  /** Live workbench session matching `member.sessionId`, `null` when confirmed absent, `undefined` when not supplied. */
+  session?: { running?: boolean } | null;
+  /** Whether the workbench session list has answered. Protects against false `stopped`/`not_started` states. */
+  sessionsRead?: SessionsRead;
+  /** Live ACP snapshot for `member.sessionId`, if subscribed. */
+  snapshot?: Pick<AcpSessionSnapshot, 'state' | 'pending'> | null;
+};
+
+/**
+ * Computes the user-facing runtime state of one team member from DB state, live workbench sessions,
+ * `sessionsRead` readiness, and live ACP snapshots.
+ */
+export function resolveMemberDisplayState({
+  member,
+  teamInterrupted = false,
+  session,
+  sessionsRead = 'known',
+  snapshot,
+}: MemberPresenceInput): MemberDisplayState {
+  if (member.sessionId) {
+    if (snapshot) {
+      if (snapshot.state === 'waiting_permission' || snapshot.pending.length > 0 || snapshot.state === 'auth_required') {
+        return 'waiting_approval';
+      }
+      if (snapshot.state === 'running' || snapshot.state === 'starting' || snapshot.state === 'stopping') {
+        return 'busy';
+      }
+      if (snapshot.state === 'failed') return 'failed';
+      if (snapshot.state === 'closed') return 'stopped';
+      return 'idle';
+    }
+    if (session) {
+      if (member.status === 'waiting_approval') return 'waiting_approval';
+      if (member.status === 'busy') return 'busy';
+      if (session.running === false) return 'stopped';
+      return 'idle';
+    }
+    // Session list is still loading or failed: never claim the member is stopped or not started.
+    if (sessionsRead !== 'known') return 'unknown';
+    if (member.status === 'waiting_approval') return 'waiting_approval';
+    if (member.status === 'busy') return 'busy';
+    if (member.status === 'failed') return 'failed';
+    if (member.status === 'paused') return 'paused';
+    if (member.status === 'stopped' || session === null) return 'stopped';
+    return 'idle';
+  }
+
+  if (isMemberInterruptedResumable(member, teamInterrupted)) return 'interrupted_resumable';
+  if (member.status === 'failed') return 'failed';
+  if (member.status === 'paused') return 'paused';
+  if (member.status === 'stopped') return 'stopped';
+  return 'not_started';
+}
+
+export type MemberModelSupport = {
+  supported: boolean;
+  reason: 'acp_initial_setting' | 'adapter_flag' | 'terminal_unsupported';
+};
+
+/** Checks whether a member's chosen CLI + launch mode honors `member.model` on startup (R5). */
+export function memberSupportsModelOverride(
+  tool: Pick<AdapterDescriptor, 'projectModelOverride'> | null | undefined,
+  launchMode: MemberLaunchMode = 'acp',
+): MemberModelSupport {
+  if (launchMode === 'acp') {
+    return { supported: true, reason: 'acp_initial_setting' };
+  }
+  if (tool?.projectModelOverride === true) {
+    return { supported: true, reason: 'adapter_flag' };
+  }
+  return { supported: false, reason: 'terminal_unsupported' };
+}
+
+/** Partitions teams into active vs archived (completed/failed/disbanded), newest updated first. */
+export function partitionTeamsByLifecycle<T extends Pick<TeamRecord, 'status' | 'updatedAt'>>(
+  teams: readonly T[],
+): { active: T[]; archived: T[] } {
+  const active: T[] = [];
+  const archived: T[] = [];
+  for (const team of teams) {
+    if (isTeamTerminal(team.status)) archived.push(team);
+    else active.push(team);
+  }
+  const byRecent = (a: T, b: T) => b.updatedAt - a.updatedAt;
+  active.sort(byRecent);
+  archived.sort(byRecent);
+  return { active, archived };
 }
 
 /**
@@ -181,7 +339,13 @@ export function taskIssue(task: CreateTeamTaskInput, members: readonly CreateTea
 }
 
 export function invalidTeamLimit(input: Partial<Record<keyof TeamLimits | 'maxGateRetries', number | null>>) {
-  const bounds = { maxConcurrency: [1, 32], maxAutoRounds: [1, 100], maxGateRetries: [0, 20], maxTotalWakes: [1, 4294967295] };
+  const bounds = {
+    maxConcurrency: [1, 32],
+    maxAutoRounds: [1, 100],
+    maxGateRetries: [0, 20],
+    maxTotalWakes: [1, 4294967295],
+    stalledTaskMinutes: [1, 1440],
+  };
   for (const key of Object.keys(bounds) as Array<keyof typeof bounds>) {
     const value = input[key];
     if (value != null && (!Number.isInteger(value) || value < bounds[key][0] || value > bounds[key][1])) return key;
@@ -267,6 +431,8 @@ export function computeCoordinationOverhead(detail: Pick<TeamDetail, 'team' | 'm
   const totalTasks = metrics.totalTasks;
   const completedTasks = metrics.completedTasks;
   const progressPct = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+  const allTasksCompleted = metrics.allTasksCompleted
+    ?? (totalTasks > 0 && completedTasks > 0 && completedTasks + (metrics.cancelledTasks ?? 0) === totalTasks);
   return {
     autoWakeCount: metrics.autoWakeCount,
     mailboxCount: metrics.mailboxCount,
@@ -281,7 +447,10 @@ export function computeCoordinationOverhead(detail: Pick<TeamDetail, 'team' | 'm
     progressPct,
     activeTasks: metrics.activeTasks,
     waitingHumanTasks: metrics.waitingHumanTasks,
+    pausedTasks: metrics.pausedTasks ?? 0,
     activeLeases: metrics.activeLeases,
+    allTasksCompleted,
+    interruptedMembers: metrics.interruptedMembers ?? 0,
   };
 }
 

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  changeLaunch, dropOffer, finishLaunch, launchInput, leavesFilesAlone, looksSmall, newLaunchMemory, newTeamDraft, seedLaunch, takeOffer, teamNameOf,
+  buildCloneTeamSeed, changeLaunch, draftMembers, dropOffer, finishLaunch, launchInput, leavesFilesAlone, looksSmall,
+  newLaunchMemory, newTeamDraft, seedLaunch, takeOffer, teamNameOf,
 } from '../../src/features/team/launch/launchDraft.ts';
 import { inferRolePresetId, installedTools, suggestTeamMembers, utf8ByteLength, validateTeamDraft } from '../../src/features/team/teamModel.ts';
 
@@ -86,4 +87,89 @@ test('a role can be any word', () => {
 
 test('roles that only plan, look or check are named as such', () => {
   assert.deepEqual(['规划', 'Review', '调研', '实现', 'Frontend', 'Auditor'].map((role) => leavesFilesAlone({ role })), [true, true, true, false, false, false]);
+});
+
+test('pair preset builds a 2-member implementation + review draft', () => {
+  const cli = (id) => ({ id, name: id, launchForm: 'terminal', launch: { state: 'supported' }, acp: { state: 'supported' }, projectModelOverride: false });
+  const draft = newTeamDraft({ directory: '/repo', combo: 'pair' });
+  const members = draftMembers(draft, [cli('a'), cli('b')], (role) => ({ name: role, prompt: `role:${role}` }), true);
+  assert.equal(members.length, 2);
+  assert.deepEqual(
+    members.map(({ name, isLead, toolId, sharedDirectory }) => [name, isLead, toolId, sharedDirectory]),
+    [['worker', true, 'a', false], ['reviewer', false, 'b', true]],
+  );
+});
+
+test('buildCloneTeamSeed clones roster, limits, baseRef, and orchestrationMode without reusing old worktree paths', () => {
+  const seed = buildCloneTeamSeed({
+    team: {
+      name: 'Auth Overhaul',
+      workspaceDir: '/repo/auth',
+      projectId: 'proj-auth',
+      maxConcurrency: 2,
+      maxAutoRounds: 8,
+      maxGateRetries: 3,
+      costBudgetUsd: 12.5,
+      config: { maxTotalWakes: 40, leadOnlyPlanning: true, orchestrationMode: 'semi_auto', baseRef: 'release/v2' },
+    },
+    members: [
+      { id: 'old-1', name: '实现', role: '实现', rolePrompt: 'Write code', isLead: true, toolId: 'codex', launchMode: 'acp', model: 'gpt-5', permissionProfile: 'workspace_safe', sharedDirectory: false, worktreePath: '/repo/auth/.wt/old-1' },
+      { id: 'old-2', name: '复核', role: '复核', rolePrompt: 'Review code', isLead: false, toolId: 'claude', launchMode: 'terminal', model: 'sonnet', permissionProfile: 'manual', sharedDirectory: true, worktreePath: '/repo/auth' },
+    ],
+  });
+  assert.equal(seed.goal, '');
+  assert.equal(seed.directory, '/repo/auth');
+  assert.equal(seed.baseRef, 'release/v2');
+  assert.equal(seed.orchestrationMode, 'semi_auto');
+  assert.equal(seed.leadOnlyPlanning, true);
+  assert.equal(seed.sourceLabel, 'Auth Overhaul');
+  assert.equal(seed.members.length, 2);
+  assert.ok(seed.members.every((m) => m.worktreePath === null && m.id && m.id !== 'old-1' && m.id !== 'old-2'));
+
+  const draft = newTeamDraft(seed);
+  assert.equal(draft.touched, true);
+  assert.equal(draft.orchestrationMode, 'semi_auto');
+  assert.equal(draft.baseRef, 'release/v2');
+  assert.equal(draft.limits.costBudgetUsd, '12.5');
+  assert.equal(draft.limits.maxTotalWakes, '40');
+
+  const input = launchInput({ ...draft, goal: 'Add OAuth PKCE' }, draft.members, 'Fallback', [
+    { id: 'codex', projectModelOverride: false },
+    { id: 'claude', projectModelOverride: true },
+  ]);
+  assert.deepEqual(validateTeamDraft(input), []);
+  assert.equal(input.baseRef, 'release/v2');
+  assert.equal(input.config.orchestrationMode, 'semi_auto');
+  assert.equal(input.config.baseRef, 'release/v2');
+  // ACP member keeps model; terminal member with projectModelOverride=true also keeps model.
+  assert.deepEqual(input.members.map((m) => m.model), ['gpt-5', 'sonnet']);
+
+  // Terminal member whose adapter does not support projectModelOverride drops model cleanly.
+  const withoutTermModel = launchInput({ ...draft, goal: 'Add OAuth PKCE' }, draft.members, 'Fallback', [
+    { id: 'codex', projectModelOverride: false },
+    { id: 'claude', projectModelOverride: false },
+  ]);
+  assert.deepEqual(withoutTermModel.members.map((m) => m.model), ['gpt-5', null]);
+
+  // Cloned roster can be offered alongside an already-touched draft and adopted via takeOffer.
+  const memory = newLaunchMemory();
+  seedLaunch(memory, { goal: 'Current draft', directory: '/other' });
+  seedLaunch(memory, seed);
+  assert.equal(memory.offers.length, 1);
+  takeOffer(memory, memory.offers[0]);
+  assert.equal(memory.draft.orchestrationMode, 'semi_auto');
+  assert.equal(memory.draft.baseRef, 'release/v2');
+  assert.equal(memory.draft.members.length, 2);
+});
+
+test('launchInput forwards initialAttachments and defaults orchestrationMode to auto', () => {
+  const attachment = { id: 'att-1', kind: 'file', name: 'spec.md', path: '/repo/spec.md', mimeType: 'text/markdown', sizeBytes: 120 };
+  const draft = newTeamDraft({
+    goal: 'Implement spec',
+    directory: '/repo',
+    attachments: [attachment],
+  });
+  const input = launchInput(draft, [member], 'Fallback');
+  assert.equal(input.config.orchestrationMode, 'auto');
+  assert.deepEqual(input.initialAttachments, [attachment]);
 });

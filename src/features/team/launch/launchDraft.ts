@@ -1,15 +1,32 @@
+import type { AcpAttachment } from '../../../types/acp';
 import type { AdapterDescriptor } from '../../../types/native';
-import type { CreateTeamInput, CreateTeamMemberInput } from '../../../types/team';
+import type {
+  CreateTeamInput, CreateTeamMemberInput, OrchestrationMode, TeamMemberRecord, TeamRecord,
+} from '../../../types/team';
 import { taskInput, type EditableTask } from '../taskDraft.ts';
 import { limitDraft, parseLimits, type LimitDraft } from '../limitDraft.ts';
-import { createDraftMemberId, inferRolePresetId, suggestTeamMembers, TEAM_COMBOS, type RoleText, type TeamComboId } from '../teamModel.ts';
+import {
+  createDraftMemberId, inferRolePresetId, memberSupportsModelOverride, suggestTeamMembers,
+  TEAM_COMBOS, teamOrchestrationMode, type RoleText, type TeamComboId,
+} from '../teamModel.ts';
 
 /** What the page or session the form was opened from already knows. */
 export type TeamSeed = {
   goal?: string;
+  name?: string;
   directory?: string | null;
   projectId?: string | null;
   toolId?: string | null;
+  baseRef?: string | null;
+  combo?: TeamComboId;
+  orchestrationMode?: OrchestrationMode;
+  /** Pre-populated roster (e.g. cloned from a historical team). */
+  members?: CreateTeamMemberInput[];
+  limits?: Partial<LimitDraft>;
+  leadOnlyPlanning?: boolean;
+  attachments?: AcpAttachment[];
+  /** Human-readable origin label when cloned from an existing team or expanded from a session. */
+  sourceLabel?: string;
 };
 
 export type TeamDraft = {
@@ -19,6 +36,8 @@ export type TeamDraft = {
   workspaceDir: string;
   /** The project belongs to the directory it came with, not to one typed later. */
   project: { id: string; directory: string } | null;
+  /** Optional Git base ref selected for new member worktrees. */
+  baseRef: string | null;
   preferredToolId: string | null;
   combo: TeamComboId;
   /** Null until one of them is changed: the suggestion then follows the CLIs, the directory and the language. */
@@ -28,8 +47,10 @@ export type TeamDraft = {
   tasks: EditableTask[];
   nextTaskKey: number;
   limits: LimitDraft;
+  orchestrationMode: OrchestrationMode;
   leadOnlyPlanning: boolean;
   autoLaunch: boolean;
+  attachments: AcpAttachment[];
   openMembers: string[];
   tasksOpen: boolean;
   settingsOpen: boolean;
@@ -49,16 +70,98 @@ export type TeamLaunchMemory = {
   listeners: Set<() => void>;
 };
 
+function cloneDraftMembers(members: readonly CreateTeamMemberInput[]): CreateTeamMemberInput[] {
+  let seenLead = false;
+  const cloned = members.map((member) => {
+    const isLead = Boolean(member.isLead) && !seenLead;
+    if (isLead) seenLead = true;
+    return {
+      ...member,
+      id: createDraftMemberId(),
+      isLead,
+      model: member.model ?? '',
+      rolePrompt: member.rolePrompt ?? '',
+      // Fresh team must allocate its own worktrees rather than reusing an archived team's paths.
+      worktreePath: null,
+    };
+  });
+  if (cloned.length > 0 && !seenLead) {
+    cloned[0] = { ...cloned[0], isLead: true };
+  }
+  return cloned;
+}
+
+/** Builds a reusable launch seed that clones members, worktree settings, orchestration mode, and limits from a previous team (R5/R7). */
+export function buildCloneTeamSeed(source: {
+  team: Pick<
+    TeamRecord,
+    'name' | 'workspaceDir' | 'projectId' | 'maxConcurrency' | 'maxAutoRounds' | 'maxGateRetries' | 'costBudgetUsd' | 'config'
+  >;
+  members: readonly Pick<
+    TeamMemberRecord,
+    'name' | 'role' | 'rolePrompt' | 'isLead' | 'toolId' | 'launchMode' | 'model' | 'permissionProfile' | 'sharedDirectory'
+  >[];
+}): TeamSeed {
+  const { team, members } = source;
+  const clonedMembers = cloneDraftMembers(
+    members.map((member) => ({
+      name: member.name,
+      role: member.role,
+      rolePrompt: member.rolePrompt,
+      isLead: member.isLead,
+      toolId: member.toolId,
+      launchMode: member.launchMode,
+      model: member.model ?? '',
+      permissionProfile: member.permissionProfile,
+      sharedDirectory: member.sharedDirectory,
+      worktreePath: null,
+    })),
+  );
+  return {
+    goal: '',
+    directory: team.workspaceDir,
+    projectId: team.projectId,
+    baseRef: typeof team.config?.baseRef === 'string' && team.config.baseRef.trim() ? team.config.baseRef.trim() : null,
+    orchestrationMode: teamOrchestrationMode(team),
+    leadOnlyPlanning: Boolean(team.config?.leadOnlyPlanning),
+    members: clonedMembers.length ? clonedMembers : undefined,
+    limits: {
+      maxConcurrency: String(team.maxConcurrency),
+      maxAutoRounds: String(team.maxAutoRounds),
+      maxGateRetries: String(team.maxGateRetries),
+      maxTotalWakes: team.config?.maxTotalWakes != null ? String(team.config.maxTotalWakes) : '',
+      costBudgetUsd: team.costBudgetUsd != null ? String(team.costBudgetUsd) : '',
+    },
+    sourceLabel: team.name,
+  };
+}
+
 export function newTeamDraft(seed: TeamSeed = {}): TeamDraft {
   const directory = seed.directory?.trim() ?? '';
   const goal = seed.goal?.trim() ?? '';
+  const members = seed.members?.length ? cloneDraftMembers(seed.members) : null;
+  const baseLimits = limitDraft();
   return {
-    goal, name: '', workspaceDir: directory,
+    goal,
+    name: seed.name?.trim() ?? '',
+    workspaceDir: directory,
     project: seed.projectId && directory ? { id: seed.projectId, directory } : null,
-    preferredToolId: seed.toolId ?? null, combo: 'review', members: null,
+    baseRef: seed.baseRef?.trim() || null,
+    preferredToolId: seed.toolId ?? null,
+    combo: seed.combo ?? 'review',
+    members,
     memberIds: Array.from({ length: Math.max(...TEAM_COMBOS.map(({ roles }) => roles.length)) }, createDraftMemberId),
-    tasks: [], nextTaskKey: 1, limits: limitDraft(), leadOnlyPlanning: false, autoLaunch: true,
-    openMembers: [], tasksOpen: false, settingsOpen: false, touched: !!goal,
+    tasks: [],
+    nextTaskKey: 1,
+    limits: seed.limits ? { ...baseLimits, ...seed.limits } : baseLimits,
+    orchestrationMode: seed.orchestrationMode ?? 'auto',
+    leadOnlyPlanning: Boolean(seed.leadOnlyPlanning),
+    autoLaunch: true,
+    attachments: seed.attachments ? [...seed.attachments] : [],
+    openMembers: [],
+    tasksOpen: false,
+    settingsOpen: false,
+    touched: Boolean(goal || members),
   };
 }
 
@@ -80,14 +183,16 @@ export function seedLaunch(memory: TeamLaunchMemory, seed: TeamSeed) {
   }
   const goal = seed.goal?.trim();
   const directory = seed.directory?.trim();
-  if ((goal && goal !== draft.goal.trim()) || (directory && directory !== draft.workspaceDir.trim())) {
+  const hasRoster = Boolean(seed.members?.length);
+  if ((goal && goal !== draft.goal.trim()) || (directory && directory !== draft.workspaceDir.trim()) || hasRoster) {
     changeLaunch(memory, { offers: [seed, ...withoutSeed(memory.offers, seed)] });
   }
 }
 
 const goalOf = (seed: TeamSeed) => seed.goal?.trim() ?? '';
-/** One entry for each goal, and one folder that came without a goal: that is only where the user was. */
-const withoutSeed = (offers: readonly TeamSeed[], seed: TeamSeed) => offers.filter((item) => goalOf(item) !== goalOf(seed));
+const offerKey = (seed: TeamSeed) => `${goalOf(seed)}::${seed.sourceLabel ?? ''}::${seed.members?.length ? 'roster' : ''}`;
+/** One entry for each goal/cloned-roster offer, and one folder that came without a goal: that is only where the user was. */
+const withoutSeed = (offers: readonly TeamSeed[], seed: TeamSeed) => offers.filter((item) => offerKey(item) !== offerKey(seed));
 
 export function dropOffer(memory: TeamLaunchMemory, offer: TeamSeed) {
   changeLaunch(memory, { offers: memory.offers.filter((item) => item !== offer) });
@@ -102,13 +207,26 @@ export function takeOffer(memory: TeamLaunchMemory, offer: TeamSeed) {
   const former: TeamSeed = { goal: draft.goal, directory: draft.workspaceDir, projectId: draft.project?.id ?? null };
   changeLaunch(memory, {
     offers: next.goal && goalOf(former) && goalOf(former) !== next.goal ? [former, ...withoutSeed(rest, former)] : rest,
-    draft: { ...draft, goal: next.goal || draft.goal, ...(next.workspaceDir ? { workspaceDir: next.workspaceDir, project: next.project } : {}) },
+    draft: {
+      ...draft,
+      goal: next.goal || draft.goal,
+      ...(offer.name?.trim() ? { name: next.name } : {}),
+      ...(next.workspaceDir ? { workspaceDir: next.workspaceDir, project: next.project } : {}),
+      ...(offer.baseRef !== undefined ? { baseRef: next.baseRef } : {}),
+      ...(offer.combo ? { combo: next.combo } : {}),
+      ...(offer.orchestrationMode ? { orchestrationMode: next.orchestrationMode } : {}),
+      ...(offer.leadOnlyPlanning !== undefined ? { leadOnlyPlanning: next.leadOnlyPlanning } : {}),
+      ...(offer.limits ? { limits: next.limits } : {}),
+      ...(next.members ? { members: next.members } : {}),
+      ...(offer.attachments ? { attachments: next.attachments } : {}),
+      touched: draft.touched || next.touched,
+    },
   });
 }
 
-/** The team was created. The next goal that waits becomes the draft; a folder alone is no work that could be lost. */
+/** The team was created. The next goal or cloned roster that waits becomes the draft; a folder alone is no work that could be lost. */
 export function finishLaunch(memory: TeamLaunchMemory) {
-  const [next, ...rest] = memory.offers.filter(goalOf);
+  const [next, ...rest] = memory.offers.filter((item) => Boolean(goalOf(item) || item.members?.length));
   changeLaunch(memory, { draft: newTeamDraft(next), offers: rest });
 }
 
@@ -129,22 +247,43 @@ export function draftMembers(draft: TeamDraft, tools: readonly AdapterDescriptor
   return draft.members ?? suggestTeamMembers(draft.combo, tools, { preferredToolId: draft.preferredToolId, ids: draft.memberIds, text, worktrees });
 }
 
-export function launchInput(draft: TeamDraft, members: readonly CreateTeamMemberInput[], fallbackName: string): CreateTeamInput {
+export function launchInput(
+  draft: TeamDraft,
+  members: readonly CreateTeamMemberInput[],
+  fallbackName: string,
+  tools?: readonly Pick<AdapterDescriptor, 'id' | 'projectModelOverride'>[],
+): CreateTeamInput {
   const { maxTotalWakes, ...limits } = parseLimits(draft.limits);
   const workspaceDir = draft.workspaceDir.trim();
+  const baseRef = draft.baseRef?.trim() || null;
+  const toolsById = tools ? new Map(tools.map((tool) => [tool.id, tool])) : null;
   return {
     name: draft.name.trim() || teamNameOf(draft.goal) || teamNameOf(draft.tasks[0]?.title ?? '') || fallbackName,
     goal: draft.goal.trim(),
     projectId: draft.project?.directory === workspaceDir ? draft.project.id : null,
     workspaceDir,
+    baseRef,
+    ...(draft.attachments.length ? { initialAttachments: draft.attachments } : {}),
     ...limits,
     maxGateRetries: Number(draft.limits.maxGateRetries),
-    config: { maxTotalWakes, leadOnlyPlanning: draft.leadOnlyPlanning },
-    members: members.map((member) => ({
-      ...member,
-      model: member.launchMode === 'acp' && member.model?.trim() ? member.model.trim() : null,
-      rolePrompt: member.rolePrompt?.trim() ?? '',
-    })),
+    config: {
+      maxTotalWakes,
+      leadOnlyPlanning: draft.leadOnlyPlanning,
+      orchestrationMode: draft.orchestrationMode,
+      ...(baseRef ? { baseRef } : {}),
+    },
+    members: members.map((member) => {
+      const trimmedModel = member.model?.trim() || null;
+      const mode = member.launchMode ?? 'acp';
+      const allowModel = toolsById
+        ? memberSupportsModelOverride(toolsById.get(member.toolId), mode).supported
+        : true;
+      return {
+        ...member,
+        model: trimmedModel && allowModel ? trimmedModel : null,
+        rolePrompt: member.rolePrompt?.trim() ?? '',
+      };
+    }),
     tasks: draft.tasks.map((task) => ({ ...taskInput(task), clientKey: task.clientKey })),
   };
 }

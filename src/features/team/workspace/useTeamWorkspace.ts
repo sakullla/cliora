@@ -1,9 +1,16 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type UIEvent } from 'react';
-import { agentTeam, nativeAvailable } from '../../../lib/native';
-import type { TeamActivityCursor, TeamActivityItem, TeamBoard, TeamBoardQuery, TeamGraph, TeamOverview, TeamTaskView, TeamUpdate } from '../../../types/team';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type UIEvent } from 'react';
+import { agentTeam, native, nativeAvailable } from '../../../lib/native';
+import type { AcpSessionSnapshot, AcpWorktreeChanges } from '../../../types/acp';
+import type {
+  TeamActivityCursor, TeamActivityItem, TeamBoard, TeamBoardQuery, TeamGraph, TeamMemberRecord,
+  TeamOverview, TeamRecord, TeamTaskView, TeamUpdate,
+} from '../../../types/team';
 import { mergeTeamUsage, mergeTokenUsage } from '../teamModel';
 import { useTeamEvents, useTeamRead } from '../useTeamData';
-import { activityKey, readOverviewPages, type TeamViewMemory } from './workspaceModel';
+import {
+  activityKey, aggregateTeamChanges, collectTeamChangeTargets, readOverviewPages,
+  type TeamAggregatedChanges, type TeamViewMemory,
+} from './workspaceModel';
 
 type Reads = {
   taskPages: number;
@@ -110,6 +117,129 @@ export function useTeamWorkspace(teamId: string, { taskPages, taskId, list, grap
     taskFailure: taskRead.failure,
     feedFailure: feedRead.failure,
     refresh,
+  };
+}
+
+/**
+ * Subscribes to live ACP snapshots of all team members with a bound session, throttled to 200ms
+ * (matching `CompareWorkspace`) so streaming output never floods the workspace with re-renders.
+ */
+export function useTeamSnapshots(
+  members: readonly Pick<TeamMemberRecord, 'sessionId'>[],
+  readSnapshot?: (sessionId: string) => AcpSessionSnapshot | undefined,
+  subscribeSnapshot?: (sessionId: string, listener: () => void) => () => void,
+): (sessionId: string | null | undefined) => AcpSessionSnapshot | undefined {
+  const [, setRevision] = useState(0);
+  const ids = JSON.stringify(members.flatMap((member) => (member.sessionId ? [member.sessionId] : [])));
+  useEffect(() => {
+    if (!subscribeSnapshot) return undefined;
+    const sessionIds = JSON.parse(ids) as string[];
+    if (!sessionIds.length) return undefined;
+    let timer: number | null = null;
+    const refresh = () => {
+      timer ??= window.setTimeout(() => {
+        timer = null;
+        setRevision((value) => value + 1);
+      }, 200);
+    };
+    const stops = sessionIds.map((id) => subscribeSnapshot(id, refresh));
+    refresh();
+    return () => {
+      stops.forEach((stop) => stop());
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [ids, subscribeSnapshot]);
+
+  return useCallback(
+    (sessionId: string | null | undefined) => (sessionId && readSnapshot ? readSnapshot(sessionId) : undefined),
+    [readSnapshot],
+  );
+}
+
+/**
+ * On-demand read-only Git change aggregation across all member worktrees and shared directories (R4).
+ * Never polls in a background loop: fetches when enabled, when `activitySignature` shifts (e.g. a member
+ * transitions from busy to idle), or when `reload()` is triggered explicitly.
+ */
+export function useTeamDirectoryChanges(
+  team: Pick<TeamRecord, 'workspaceDir'> | null | undefined,
+  members: readonly Pick<TeamMemberRecord, 'id' | 'name' | 'worktreePath' | 'sharedDirectory'>[],
+  options: {
+    enabled?: boolean;
+    memberId?: string | null;
+    /** Optional token whose change triggers a fresh directory read (e.g. member busy-state summary). */
+    activitySignature?: string;
+    fetchChanges?: (directory: string) => Promise<AcpWorktreeChanges | null>;
+  } = {},
+): {
+  changesByDirectory: Readonly<Record<string, AcpWorktreeChanges | null>>;
+  aggregated: TeamAggregatedChanges;
+  loading: boolean;
+  reload: () => void;
+} {
+  const { enabled = true, memberId = null, activitySignature = '', fetchChanges } = options;
+  const [changesByDirectory, setChangesByDirectory] = useState<Record<string, AcpWorktreeChanges | null>>({});
+  const [loadingCount, setLoadingCount] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const seen = useRef(new Map<string, string>());
+  const latestFetch = useRef(fetchChanges);
+  latestFetch.current = fetchChanges;
+
+  const targets = useMemo(
+    () => (team ? collectTeamChangeTargets(team, members) : []),
+    [team, members],
+  );
+  const targetKeys = JSON.stringify(targets.map((target) => [target.directory, activitySignature, revision]));
+
+  useEffect(() => {
+    if (!enabled || !nativeAvailable) return undefined;
+    let alive = true;
+    const reader = latestFetch.current ?? ((dir: string) => native.workspaceGitChanges(dir));
+    const entries = JSON.parse(targetKeys) as Array<[string, string, number]>;
+    const activeDirs = new Set(entries.map(([dir]) => dir));
+    for (const key of [...seen.current.keys()]) {
+      if (!activeDirs.has(key)) seen.current.delete(key);
+    }
+    for (const [directory, sig, rev] of entries) {
+      const stamp = `${sig}#${rev}`;
+      if (seen.current.get(directory) === stamp) continue;
+      seen.current.set(directory, stamp);
+      setLoadingCount((count) => count + 1);
+      void reader(directory)
+        .catch(() => null)
+        .then((value) => {
+          if (!alive) return;
+          if (seen.current.get(directory) === stamp) {
+            setChangesByDirectory((before) => ({ ...before, [directory]: value }));
+          }
+        })
+        .finally(() => {
+          if (alive) setLoadingCount((count) => Math.max(0, count - 1));
+        });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [enabled, targetKeys]);
+
+  const aggregated = useMemo(
+    () =>
+      team
+        ? aggregateTeamChanges(team, members, changesByDirectory, { memberId })
+        : { targets: [], files: [], conflictPaths: [], byMember: {}, totalFiles: 0, totalAdditions: 0, totalDeletions: 0 },
+    [team, members, changesByDirectory, memberId],
+  );
+
+  const reload = useCallback(() => {
+    seen.current.clear();
+    setRevision((value) => value + 1);
+  }, []);
+
+  return {
+    changesByDirectory,
+    aggregated,
+    loading: loadingCount > 0,
+    reload,
   };
 }
 
