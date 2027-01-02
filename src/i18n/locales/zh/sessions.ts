@@ -2633,4 +2633,6 @@ export default {
   teamOfferUseCloned: '载入该阵容',
   teamExpandFromSession: '扩展为团队',
   teamAutoResumeNotice: '已自动恢复 {{count}} 个上次运行中的团队：{{names}}',
+  teamAutoResumePartialFailure: '另有 {{count}} 名成员未能自动恢复，可在团队页面重试。',
+  teamAutoResumeFailed: '自动恢复 {{count}} 个团队失败：{{names}}，请打开团队页面手动恢复。',
 };

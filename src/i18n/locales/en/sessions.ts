@@ -2633,4 +2633,6 @@ export default {
   teamOfferUseCloned: 'Use cloned lineup',
   teamExpandFromSession: 'Expand into team',
   teamAutoResumeNotice: 'Automatically resumed {{count}} running team(s): {{names}}',
+  teamAutoResumePartialFailure: '{{count}} member(s) could not be resumed automatically; retry from the team workspace.',
+  teamAutoResumeFailed: 'Failed to automatically resume {{count}} team(s): {{names}}. Open the team workspace to recover manually.',
 };

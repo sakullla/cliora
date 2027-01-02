@@ -146,6 +146,8 @@ export function groupRailSessions(
     teams?: readonly TeamListItem[];
     collapsedTeams?: ReadonlySet<string>;
     archivedTeamsCollapsed?: boolean;
+    /** Whether the workbench session lists have answered. Protects teams from false offline/archived state. */
+    sessionsRead?: SessionsRead;
     compareGroups?: readonly CompareGroup[];
     collapsedCompareGroups?: ReadonlySet<string>;
     /**
@@ -222,6 +224,8 @@ export function groupRailSessions(
     visible: closedGroups.filter((group) => group.id === closed?.openId || (!closedCollapsed && closedFound.includes(group))),
   };
 
+  const sessionsRead: SessionsRead = options.sessionsRead ?? 'known';
+  const sessionsKnown = sessionsRead === 'known';
   const teamGroups: RailTeamGroup[] = [];
   const archivedTeamsAll: TeamListItem[] = [];
   for (const team of options.teams ?? []) {
@@ -231,14 +235,22 @@ export function groupRailSessions(
     const items = all.flatMap((entry) => entry.item ?? []);
     // A finished team is listed as an active group as long as one of its sessions is live;
     // sessionless finished teams move into the collapsible archived teams section.
-    const over = team.status === 'completed' || team.status === 'failed' || team.status === 'disbanded';
-    if (!items.length && over) {
+    // While live sessions have not finished loading (or failed to load), keep terminal teams with
+    // bound member sessions out of archivedTeams so they are not prematurely folded away.
+    const over = team.status === 'completed' || team.status === 'failed' || team.status === 'disbanded' || (team.status as string) === 'cancelled';
+    const hasBoundSession = (team.members ?? []).some((member) => !!member.sessionId);
+    if (!items.length && over && (sessionsKnown || !hasBoundSession)) {
       archivedTeamsAll.push(team);
       continue;
     }
     if (!items.length && hasSearch) continue;
     const collapsed = !!options.collapsedTeams?.has(team.id) && !options.narrow && !hasSearch;
-    const entries = all.filter(({ member, item }) => item ? !collapsed || staysVisible(item) : !member.sessionId && !over && !collapsed && !hasSearch);
+    const entries = all.filter(({ member, item }) => {
+      if (item) return !collapsed || staysVisible(item);
+      if (collapsed || hasSearch) return false;
+      if (!sessionsKnown && member.sessionId) return true;
+      return !member.sessionId && !over;
+    });
     teamGroups.push({ team, entries, items, collapsed });
   }
   archivedTeamsAll.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
@@ -321,6 +333,7 @@ export function groupRailSessions(
 
   return {
     hasSearch,
+    sessionsRead,
     renderedRows,
     teamGroups,
     archivedTeams,

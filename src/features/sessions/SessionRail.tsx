@@ -15,6 +15,7 @@ import type { WorkbenchSession } from '../../types/launch';
 import type { TeamListItem } from '../../types/team';
 import type { TeamStarts } from '../team/workspace/TeamMembers';
 import type { CompareGroup } from './compare/compareGroupModel';
+import type { SessionsRead } from './compare/compareWorkspaceModel';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { commandReplacesTask, groupRailSessions, matchesRailFilter, railNeedsAttention, shortWaitLabel, type RailSession, type RailStatusFilter, type RailProjectPrefill, type SessionTone } from './railGroups';
 import { isMemberInterruptedResumable, isTeamRestartInterrupted } from '../team/teamModel';
@@ -101,6 +102,9 @@ export type SessionRailProps = {
   teams?: readonly TeamListItem[];
   openTeamId?: string | null;
   teamStarts?: TeamStarts;
+  /** Whether workbench sessions have finished loading; protects teams from false offline/not-started UI. */
+  sessionsRead?: SessionsRead;
+  onReadSessions?: () => void;
   /** `memberId` opens the list of members, where a failed start is explained. */
   onOpenTeam?: (teamId: string, memberId?: string) => void;
   onCreateTeam?: () => void;
@@ -159,7 +163,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, agentTeamsEnabled = false, teams, openTeamId = null, teamStarts, onOpenTeam, onCreateTeam, onToggleTeam, onToggleArchivedTeams, onFocusTeamGrid, onRecoverTeam, onCloneTeam, onDeleteTeam, onStartMember, compareGroups = [], openCompareId = null, onToggleCompareGroup, onToggleClosedComparisons, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, agentTeamsEnabled = false, teams, openTeamId = null, teamStarts, sessionsRead, onReadSessions, onOpenTeam, onCreateTeam, onToggleTeam, onToggleArchivedTeams, onFocusTeamGrid, onRecoverTeam, onCloneTeam, onDeleteTeam, onStartMember, compareGroups = [], openCompareId = null, onToggleCompareGroup, onToggleClosedComparisons, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -250,6 +254,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     effectiveArchivedCollapsed,
     renderedIds,
   } = grouped;
+  const effectiveSessionsRead: SessionsRead = sessionsRead ?? grouped.sessionsRead;
 
   // Counted over the whole host: a search narrows the list, not what is waiting.
   const needsCount = hostSessions.filter(railNeedsAttention).length;
@@ -258,7 +263,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   /** Opens the next session that needs someone, in list order after the open one. */
   function locateNext() {
     const needing = new Map(hostSessions.filter(railNeedsAttention).map((item) => [item.session.id, item]));
-    const order = groupRailSessions(hostSessions, { endedCollapsed: false, archivedCollapsed: false, teams, compareGroups, narrow, search: '', selectedId })
+    const order = groupRailSessions(hostSessions, { endedCollapsed: false, archivedCollapsed: false, teams, sessionsRead: effectiveSessionsRead, compareGroups, narrow, search: '', selectedId })
       .renderedIds.filter((id) => needing.has(id) || id === selectedId);
     const from = selectedId ? order.indexOf(selectedId) : -1;
     const next = [...order.slice(from + 1), ...order.slice(0, from + 1)].find((id) => needing.has(id));
@@ -759,8 +764,8 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     </div>
 
     <div ref={listRef} className={styles.list} role="tablist" aria-label={t('sessions.listLabel')} aria-orientation={narrow ? 'horizontal' : 'vertical'} data-dragging={drag ? '' : undefined} onScroll={(event) => { if (scrollMemory) scrollMemory.current = event.currentTarget.scrollTop; }} onKeyDown={onListKeyDown}>
-      {agentTeamsEnabled && (teamGroups.length > 0 || (!grouped.hasSearch && !narrow && !compact && !!onCreateTeam)) && (
-        <div className={railStyles.teamSection} role="presentation" data-rail-teams-section="">
+      {agentTeamsEnabled && (teamGroups.length > 0 || (effectiveSessionsRead !== 'known' && archivedTeams.length > 0) || (!grouped.hasSearch && !narrow && !compact && !!onCreateTeam)) && (
+        <div className={railStyles.teamSection} role="presentation" data-rail-teams-section="" data-sessions-read={effectiveSessionsRead}>
           {!compact && !narrow && (
             <div className={railStyles.teamSectionHead} role="presentation">
               <span className={railStyles.teamSectionTitle}>
@@ -777,6 +782,28 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
                 >
                   <Icon name="plus" size={12} />
                   <span>{t('sessions.teamNewButton')}</span>
+                </button>
+              )}
+            </div>
+          )}
+          {!compact && !narrow && effectiveSessionsRead !== 'known' && (teamGroups.length > 0 || archivedTeams.length > 0) && (
+            <div
+              className={railStyles.teamSyncBanner}
+              data-rail-teams-sessions-read={effectiveSessionsRead}
+              data-tone={effectiveSessionsRead === 'failed' ? 'error' : undefined}
+              role="status"
+            >
+              <span>
+                {t(effectiveSessionsRead === 'failed' ? 'sessions.teamSessionsReadFailed' : 'sessions.teamMemberStateLoading')}
+              </span>
+              {effectiveSessionsRead === 'failed' && onReadSessions && (
+                <button
+                  type="button"
+                  className={railStyles.teamRetryBtn}
+                  data-rail-teams-retry=""
+                  onClick={onReadSessions}
+                >
+                  {t('sessions.retry')}
                 </button>
               )}
             </div>
@@ -822,12 +849,22 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
                     </span>
                   )}
                   {!compact && totalMembers > 0 && (
-                    <span className={railStyles.teamMetaRow} title={t('sessions.teamLiveRosterOnline', { online: liveIds.length, total: totalMembers })}>
-                      <span className={railStyles.teamProgressTrack} aria-hidden="true">
-                        <span className={railStyles.teamProgressFill} data-tone={progressTone} style={{ width: `${onlinePct}%` }} />
+                    effectiveSessionsRead === 'known' ? (
+                      <span className={railStyles.teamMetaRow} title={t('sessions.teamLiveRosterOnline', { online: liveIds.length, total: totalMembers })}>
+                        <span className={railStyles.teamProgressTrack} aria-hidden="true">
+                          <span className={railStyles.teamProgressFill} data-tone={progressTone} style={{ width: `${onlinePct}%` }} />
+                        </span>
+                        <span className={railStyles.teamCount}>{liveIds.length}/{totalMembers}</span>
                       </span>
-                      <span className={railStyles.teamCount}>{liveIds.length}/{totalMembers}</span>
-                    </span>
+                    ) : (
+                      <span
+                        className={railStyles.teamSyncMeta}
+                        data-rail-team-sync={effectiveSessionsRead}
+                        data-tone={effectiveSessionsRead === 'failed' ? 'error' : undefined}
+                      >
+                        {t(effectiveSessionsRead === 'failed' ? 'sessions.teamMemberStateUnknown' : 'sessions.teamMemberStateLoading')}
+                      </span>
+                    )
                   )}
                   {!compact && groupNeeds(items, collapsed)}
                 </button>
@@ -860,21 +897,24 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
                 if (compact) return null;
                 const starting = !!teamStarts?.busy.has(member.id);
                 const failed = !starting && teamStarts?.errors[member.id];
-                const memberInterrupted = !starting && !failed && isMemberInterruptedResumable(member, interrupted);
+                const syncPending = !starting && !failed && effectiveSessionsRead !== 'known';
+                const memberInterrupted = !starting && !failed && !syncPending && isMemberInterruptedResumable(member, interrupted);
                 const statusKey = starting
                   ? 'sessions.teamMemberStarting'
                   : failed
                     ? 'sessions.teamMemberStartFailed'
-                    : memberInterrupted
-                      ? 'sessions.teamMemberInterruptedResumable'
-                      : 'sessions.teamMemberNotStarted';
-                return <div key={member.id} className={styles.memberRow} data-rail-member={member.id} data-failed={failed ? '' : undefined} data-interrupted={memberInterrupted ? '' : undefined}>
+                    : syncPending
+                      ? (effectiveSessionsRead === 'failed' ? 'sessions.teamMemberStateUnknown' : 'sessions.teamMemberStateLoading')
+                      : memberInterrupted
+                        ? 'sessions.teamMemberInterruptedResumable'
+                        : 'sessions.teamMemberNotStarted';
+                return <div key={member.id} className={styles.memberRow} data-rail-member={member.id} data-failed={failed ? '' : undefined} data-interrupted={memberInterrupted ? '' : undefined} data-sessions-read={syncPending ? effectiveSessionsRead : undefined}>
                   <button type="button" className={styles.memberOpen} title={failed || member.name} onClick={() => onOpenTeam?.(team.id, member.id)}>
                     <ToolIcon toolId={member.toolId} size={18} />
                     <span>{member.name}</span>
                     <small className={memberInterrupted ? railStyles.memberInterrupted : undefined}>{t(statusKey)}</small>
                   </button>
-                  {memberInterrupted && onRecoverTeam ? (
+                  {syncPending ? null : memberInterrupted && onRecoverTeam ? (
                     <IconButton
                       size="sm"
                       className={styles.memberStart}

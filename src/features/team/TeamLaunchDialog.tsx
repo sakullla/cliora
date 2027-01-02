@@ -262,10 +262,13 @@ export function TeamLaunchDialog({
   const [launchAttachments, setLaunchAttachments] = useState<LaunchAttachment[]>(() => attachmentsFromDraft(draft.attachments, attachmentScope));
   const [promptReading, setPromptReading] = useState(false);
 
-  // Reconcile local attachment tray when the draft is cleared, seeded, or replaced by an offer.
+  // Reconcile local attachment tray when the draft is cleared, seeded, switched across directories,
+  // or replaced by an offer. Context attachments (e.g. @git) are strictly bound to their directory scope.
   useEffect(() => {
     setLaunchAttachments((current) => {
-      const contexts = current.filter((item) => item.type === 'context');
+      const allContexts = current.filter((item) => item.type === 'context');
+      const scopedContexts = allContexts.filter((item) => item.scope === attachmentScope);
+      const droppedContext = scopedContexts.length !== allContexts.length;
       const currentPayload = attachmentPayload(current);
       const sameLength = currentPayload.length === draft.attachments.length;
       const sameItems = sameLength && currentPayload.every((item, idx) => {
@@ -275,8 +278,12 @@ export function TeamLaunchDialog({
         if (item.type === 'image' && target.type === 'image') return item.dataBase64 === target.dataBase64 && item.mimeType === target.mimeType;
         return true;
       });
-      if (sameItems) return current;
-      return [...contexts, ...attachmentsFromDraft(draft.attachments, attachmentScope)];
+      if (sameItems) {
+        return droppedContext
+          ? current.filter((item) => item.type !== 'context' || item.scope === attachmentScope)
+          : current;
+      }
+      return [...scopedContexts, ...attachmentsFromDraft(draft.attachments, attachmentScope)];
     });
   }, [draft.attachments, attachmentScope]);
 
@@ -312,11 +319,18 @@ export function TeamLaunchDialog({
 
   function selectWorkspace(nextValue: string) {
     if (!nextValue || nextValue.startsWith('group:')) return;
-    const resolved = resolveLocalWorkspaceSelection(nextValue, {
-      businessRepositoryOptions,
-      availableProjects: projects,
-    });
-    const nextDir = resolved ? resolved.directory : nextValue.trim();
+    const trimmed = nextValue.trim();
+    if (!trimmed) return;
+    const resolved =
+      resolveLocalWorkspaceSelection(nextValue, {
+        businessRepositoryOptions,
+        availableProjects: projects,
+      }) ??
+      resolveLocalWorkspaceSelection(`custom:${trimmed}`, {
+        businessRepositoryOptions,
+        availableProjects: projects,
+      });
+    const nextDir = resolved ? resolved.directory : trimmed;
     if (!nextDir) return;
     const nextProject = resolved?.projectId ? { id: resolved.projectId, directory: nextDir } : null;
     change({
@@ -496,7 +510,15 @@ export function TeamLaunchDialog({
             : t('sessions.teamOfferDirectory');
         return <div key={index} className={styles.offer} role="status" data-team-offer="">
           <span title={offer.goal?.trim() || offer.sourceLabel || undefined}>{offerLabel}</span>
-          <Button size="sm" data-team-offer-take="" onClick={() => { takeOffer(memory, offer); goalField.current?.focus(); }}>{actionLabel}</Button>
+          <Button size="sm" data-team-offer-take="" onClick={() => {
+            const nextScope = offer.directory?.trim() || attachmentScope;
+            const replacesGoalOrRoster = Boolean(offer.goal?.trim() || offer.members?.length);
+            setLaunchAttachments((current) =>
+              current.filter((item) => item.type !== 'context' || (!replacesGoalOrRoster && item.scope === nextScope)),
+            );
+            takeOffer(memory, offer);
+            goalField.current?.focus();
+          }}>{actionLabel}</Button>
           <IconButton size="sm" aria-label={t('sessions.teamOfferDismiss')} icon={<Icon name="close" size={13} />} onClick={() => { dropOffer(memory, offer); goalField.current?.focus(); }} />
         </div>;
       })}

@@ -20,7 +20,7 @@ import type { TeamStarts } from '../team/workspace/TeamMembers';
 import { TeamWorkspace } from '../team/workspace/TeamWorkspace';
 import { newTeamViewMemory, type TeamViewMemory } from '../team/workspace/workspaceModel';
 import { buildBusinessRepositoryOptions, buildWorkspaceSelectOptions, type WorkspaceOptionIcon } from './workspaceOptions';
-import type { WorktreeCleanupPort } from './worktreeCleanup';
+import { buildTeamCleanupCandidates, type WorktreeCleanupPort } from './worktreeCleanup';
 import { useInboxDecisions } from './useInboxDecisions';
 import { compareEdits, createWorkbenchWriter, editSessionMetadata, hydrateWorkbench, legacyWorkbenchData, restoreStars } from './workbenchPersistence';
 import { mapSettled } from '../../lib/mapSettled';
@@ -1126,7 +1126,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const [compareGroups, setCompareGroups] = useState<CompareGroup[]>(readStoredCompareGroups);
   const [collapsedTeams, setCollapsedTeams] = useState<Set<string>>(() => new Set());
   const [archivedTeamsCollapsed, setArchivedTeamsCollapsed] = useState(true);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const autoResumeTeamsAttempted = useRef(false);
+  const deletingTeamIdsRef = useRef<Set<string>>(new Set());
   const expandTeamGeneration = useRef(0);
   const [collapsedCompareGroups, setCollapsedCompareGroups] = useState<Set<string>>(() => new Set());
   const [compareMode, setCompareMode] = useState(false);
@@ -8317,15 +8325,33 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   }
 
   async function deleteTeamHistoryFromRail(team: TeamListItem) {
-    if (!await confirmAction(
-      t('sessions.teamConfirmDelete', { name: team.name }),
-      () => true,
-      { title: t('sessions.teamDeleteHistory'), confirmLabel: t('sessions.teamDeleteHistory'), destructive: true },
-    )) return;
+    if (!nativeAvailable || !agentTeamsRef.current) return;
+    if (deletingTeamIdsRef.current.has(team.id)) return;
+    deletingTeamIdsRef.current.add(team.id);
     try {
-      await deleteTeamHistory(team.id);
-    } catch (error) {
-      setActionError(formatFailure(error, t('sessions.teamActionFailed'), ''));
+      let cleanupCount = 0;
+      try {
+        const overview = await agentTeam.getOverview(team.id);
+        cleanupCount = buildTeamCleanupCandidates(overview.team, overview.members).length;
+      } catch (error) {
+        if (mountedRef.current) setActionError(formatFailure(error, t('sessions.teamLoadFailed'), ''));
+        return;
+      }
+      const message = cleanupCount > 0
+        ? t('sessions.teamConfirmDeleteWithWorktrees', { name: team.name, count: cleanupCount })
+        : t('sessions.teamConfirmDelete', { name: team.name });
+      if (!await confirmAction(
+        message,
+        () => mountedRef.current && agentTeamsRef.current,
+        { title: t('sessions.teamDeleteHistory'), confirmLabel: t('sessions.teamDeleteHistory'), destructive: true },
+      )) return;
+      try {
+        await deleteTeamHistory(team.id);
+      } catch (error) {
+        if (mountedRef.current) setActionError(formatFailure(error, t('sessions.teamActionFailed'), ''));
+      }
+    } finally {
+      deletingTeamIdsRef.current.delete(team.id);
     }
   }
 
@@ -8713,6 +8739,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     const known = new Set([...sessions, ...conversationRows].map((item) => item.id));
     const ids = sessionIds.filter((id) => known.has(id));
     if (!ids.length) return;
+    setNarrowRailOpen(false);
     showTeamSession(ids[0]);
     if (ids.length >= 2) setGridLayout(openSessionsInGrid(ids, compareGridTopology(ids.length)));
   }
@@ -8832,6 +8859,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
 
   /** Members run on this computer, whichever host the list shows. */
   function showTeamSession(sessionId: string) {
+    setNarrowRailOpen(false);
     if (activeTargetId === 'local') selectSession(sessionId, !acpStore.has(sessionId));
     else jumpToSessionAcrossHosts({ sessionId, targetId: 'local', focusTerminal: !acpStore.has(sessionId) });
   }
@@ -9156,6 +9184,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const railCloneTeam = useCallback((team: TeamListItem) => railHandlers.current.onCloneTeam(team), []);
   const railDeleteTeam = useCallback((team: TeamListItem) => railHandlers.current.onDeleteTeam(team), []);
   const railStartMember = useCallback((teamId: string, memberId: string) => railHandlers.current.onStartMember(teamId, memberId), []);
+  const railReadSessions = useCallback(() => setReload((value) => value + 1), []);
   const toggleArchivedTeamsCollapsed = useCallback(() => setArchivedTeamsCollapsed((current) => !current), []);
   const railNewSession = useCallback(() => railHandlers.current.onNewSession(), []);
   const railNewSessionForProject = useCallback((prefill: RailProjectPrefill) => railHandlers.current.onNewSessionForProject(prefill), []);
@@ -9194,28 +9223,54 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     : listError || (acpListFailed && !acpListReady) ? 'failed'
       : !sessionsListed || !acpListReady || !restoreListReady || restoreRows.some((row) => row.stage !== 'failed') ? 'loading' : 'known';
 
+  const hydrateRecoveredTeamReportsRef = useRef(hydrateRecoveredTeamReports);
+  hydrateRecoveredTeamReportsRef.current = hydrateRecoveredTeamReports;
+
   // Optional startup auto-resume for teams interrupted by the last app exit.
   // Strictly gated by BOTH agentTeamsEnabled and agentTeamsAutoResume, running at most once per app session.
+  // Uses component-level mountedRef (not effect-local alive) so React StrictMode double-invoke or
+  // transient dependency updates never drop hydration/feedback for an in-flight recovery request.
   useEffect(() => {
     if (!nativeAvailable || !agentTeamsEnabled || !agentTeamsAutoResume) return;
     if (!sessionsListed || !acpListReady || !restoreListReady || restoring) return;
     if (autoResumeTeamsAttempted.current) return;
     autoResumeTeamsAttempted.current = true;
-    let alive = true;
     void agentTeam.autoResumePending().then(async (reports) => {
-      if (!alive || !Array.isArray(reports) || reports.length === 0) return;
-      await hydrateRecoveredTeamReports(reports);
-      if (!alive) return;
-      const resumedNames = reports.map((report) => report.teamName).filter(Boolean);
-      if (resumedNames.length > 0) {
-        setNotice(t('sessions.teamAutoResumeNotice', {
-          count: resumedNames.length,
-          names: new Intl.ListFormat(i18n.language).format(resumedNames),
+      if (!Array.isArray(reports) || reports.length === 0) return;
+      if (!mountedRef.current) return;
+      await hydrateRecoveredTeamReportsRef.current(reports);
+      if (!mountedRef.current) return;
+      const resumedReports = reports.filter(
+        (report) => report.recovered.length > 0 || report.degradedToFresh.length > 0,
+      );
+      const failedReports = reports.filter((report) => report.failed.length > 0);
+      const listFormatter = new Intl.ListFormat(i18n.language);
+      if (resumedReports.length > 0) {
+        const resumedNames = resumedReports.map((report) => report.teamName).filter(Boolean);
+        const partialFailureCount = failedReports.reduce((sum, report) => sum + report.failed.length, 0);
+        if (resumedNames.length > 0) {
+          const summary = i18n.t('sessions.teamAutoResumeNotice', {
+            count: resumedNames.length,
+            names: listFormatter.format(resumedNames),
+          });
+          setNotice(
+            partialFailureCount > 0
+              ? noticeLines(summary, i18n.t('sessions.teamAutoResumePartialFailure', { count: partialFailureCount }))
+              : summary,
+          );
+        }
+      } else if (failedReports.length > 0) {
+        const failedNames = failedReports.map((report) => report.teamName).filter(Boolean);
+        setActionError(i18n.t('sessions.teamAutoResumeFailed', {
+          count: failedReports.length,
+          names: listFormatter.format(failedNames.length > 0 ? failedNames : failedReports.map((report) => report.teamId)),
         }));
       }
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [agentTeamsEnabled, agentTeamsAutoResume, sessionsListed, acpListReady, restoreListReady, restoring, i18n.language, t]);
+    }).catch((error) => {
+      if (!mountedRef.current) return;
+      setActionError(formatFailure(error, i18n.t('sessions.teamActionFailed'), ''));
+    });
+  }, [agentTeamsEnabled, agentTeamsAutoResume, sessionsListed, acpListReady, restoreListReady, restoring]);
 
   const localSessionsById = useMemo<ReadonlyMap<string, WorkbenchSession>>(() => {
     const map = new Map<string, WorkbenchSession>();
@@ -9238,6 +9293,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     teams: agentTeamsEnabled ? railTeams : [],
     collapsedTeams,
     archivedTeamsCollapsed,
+    sessionsRead,
     compareGroups,
     collapsedCompareGroups,
     // They run on this computer.
@@ -9287,7 +9343,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       });
     }
   }
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} agentTeamsEnabled={agentTeamsEnabled} teams={agentTeamsEnabled ? railTeams : undefined} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onCreateTeam={agentTeamsEnabled && terminalTools.length > 0 ? railCreateTeam : undefined} onToggleTeam={toggleTeamCollapsed} onToggleArchivedTeams={toggleArchivedTeamsCollapsed} onFocusTeamGrid={railFocusTeamGrid} onRecoverTeam={railRecoverTeam} onCloneTeam={railCloneTeam} onDeleteTeam={railDeleteTeam} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onToggleClosedComparisons={toggleClosedCompares} openCompareId={stageView.kind === 'compare' ? stageView.groupId : null} onOpenCompareSummary={railOpenCompare} onFocusCompareGroup={railFocusCompare} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} agentTeamsEnabled={agentTeamsEnabled} teams={agentTeamsEnabled ? railTeams : undefined} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} sessionsRead={sessionsRead} onReadSessions={railReadSessions} onOpenTeam={railOpenTeam} onCreateTeam={agentTeamsEnabled && terminalTools.length > 0 ? railCreateTeam : undefined} onToggleTeam={toggleTeamCollapsed} onToggleArchivedTeams={toggleArchivedTeamsCollapsed} onFocusTeamGrid={railFocusTeamGrid} onRecoverTeam={railRecoverTeam} onCloneTeam={railCloneTeam} onDeleteTeam={railDeleteTeam} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onToggleClosedComparisons={toggleClosedCompares} openCompareId={stageView.kind === 'compare' ? stageView.groupId : null} onOpenCompareSummary={railOpenCompare} onFocusCompareGroup={railFocusCompare} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   const narrowSwitcher = !railDocked && showRail && (

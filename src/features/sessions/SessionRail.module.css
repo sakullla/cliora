@@ -273,6 +273,59 @@
   color: var(--warning);
 }
 
+.teamSyncBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  margin: 0 var(--space-1) var(--space-0_5);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: var(--lh-tight);
+}
+
+.teamSyncBanner[data-tone='error'] {
+  color: var(--danger);
+}
+
+.teamRetryBtn {
+  flex: none;
+  padding: var(--space-0_5) var(--space-1_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.teamRetryBtn:hover:not(:disabled) {
+  background: var(--row-hover);
+  border-color: var(--line-strong);
+}
+
+.teamRetryBtn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.teamSyncMeta {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+.teamSyncMeta[data-tone='error'] {
+  color: var(--danger);
+}
+
 @media (hover: none) {
   .teamHoverBtn {
     opacity: 1;
