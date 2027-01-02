@@ -145,6 +145,7 @@ export function groupRailSessions(
     collapsedProjects?: ReadonlySet<string>;
     teams?: readonly TeamListItem[];
     collapsedTeams?: ReadonlySet<string>;
+    archivedTeamsCollapsed?: boolean;
     compareGroups?: readonly CompareGroup[];
     collapsedCompareGroups?: ReadonlySet<string>;
     /**
@@ -221,18 +222,34 @@ export function groupRailSessions(
     visible: closedGroups.filter((group) => group.id === closed?.openId || (!closedCollapsed && closedFound.includes(group))),
   };
 
-  const teamGroups: RailTeamGroup[] = (options.teams ?? []).flatMap((team) => {
+  const teamGroups: RailTeamGroup[] = [];
+  const archivedTeamsAll: TeamListItem[] = [];
+  for (const team of options.teams ?? []) {
     const all: RailTeamEntry[] = (team.members ?? []).map((member) => ({
       member, item: (member.sessionId && teamOf.get(member.sessionId) === team.id && memberRows.get(member.sessionId)) || null,
     }));
     const items = all.flatMap((entry) => entry.item ?? []);
-    // A finished team is listed as long as one of its sessions is; a search lists what it found.
+    // A finished team is listed as an active group as long as one of its sessions is live;
+    // sessionless finished teams move into the collapsible archived teams section.
     const over = team.status === 'completed' || team.status === 'failed' || team.status === 'disbanded';
-    if (!items.length && (over || hasSearch)) return [];
+    if (!items.length && over) {
+      archivedTeamsAll.push(team);
+      continue;
+    }
+    if (!items.length && hasSearch) continue;
     const collapsed = !!options.collapsedTeams?.has(team.id) && !options.narrow && !hasSearch;
     const entries = all.filter(({ member, item }) => item ? !collapsed || staysVisible(item) : !member.sessionId && !over && !collapsed && !hasSearch);
-    return [{ team, entries, items, collapsed }];
-  });
+    teamGroups.push({ team, entries, items, collapsed });
+  }
+  archivedTeamsAll.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  const archivedTeams = !hasSearch
+    ? archivedTeamsAll
+    : activeFilter === 'all'
+      ? archivedTeamsAll.filter((team) =>
+        team.name.toLowerCase().includes(query) || (team.goal ?? '').toLowerCase().includes(query),
+      )
+      : [];
+  const effectiveArchivedTeamsCollapsed = (options.archivedTeamsCollapsed ?? true) && !options.narrow && !hasSearch;
 
   // Confirmed ended sessions (neither pinned nor unconfirmed remote) settle into the ended group.
   // A failed one goes there at once: reading it changes its bucket and must not move the row
@@ -306,6 +323,8 @@ export function groupRailSessions(
     hasSearch,
     renderedRows,
     teamGroups,
+    archivedTeams,
+    effectiveArchivedTeamsCollapsed,
     renderedCompareGroups,
     closedComparisons,
     visibleSessions,

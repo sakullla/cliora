@@ -1,0 +1,280 @@
+/* Team rail section header, active team micro-progress, hover grid action, and archived team rows. */
+.teamSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  margin-bottom: var(--space-1);
+}
+
+.teamSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  min-height: var(--rail-group-h);
+  padding: 0 var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+
+.teamSectionTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teamSectionTitle > em {
+  font-style: normal;
+  font-weight: var(--fw-regular);
+  color: var(--text-3);
+}
+
+.teamNewBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-h-sm);
+  padding: 0 var(--space-1_5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+
+.teamNewBtn:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.teamNewBtn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.teamEmptyBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--rail-row-h);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+
+.teamEmptyBtn:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.teamEmptyBtn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.teamMetaRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  flex: none;
+  margin-left: auto;
+}
+
+.teamProgressTrack {
+  display: inline-flex;
+  width: 28px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+.teamProgressFill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--live);
+  transition: width var(--fast) var(--ease);
+}
+
+.teamProgressFill[data-tone='wait'] {
+  background: var(--wait);
+}
+
+.teamProgressFill[data-tone='bad'] {
+  background: var(--danger);
+}
+
+.teamCount {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.teamBadgeBad {
+  color: var(--danger);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+
+.teamActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  flex: none;
+}
+
+.teamHoverBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.teamHoverBtn:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.teamHoverBtn:focus-visible {
+  opacity: 1;
+  outline: var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.teamRowWrap:hover .teamHoverBtn,
+.teamRowWrap:focus-within .teamHoverBtn,
+.archivedRow:hover .teamHoverBtn,
+.archivedRow:focus-within .teamHoverBtn {
+  opacity: 1;
+}
+
+.teamGoalHint {
+  display: block;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teamNameBlock {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.teamNameLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.teamNameLine > strong {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archivedRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--rail-row-h);
+  padding-right: var(--space-1);
+  border-radius: var(--radius);
+  transition: background-color var(--fast) var(--ease);
+}
+
+.archivedRow:hover {
+  background: var(--row-hover);
+}
+
+.archivedRow[data-current] {
+  background: var(--selected);
+}
+
+.archivedRow[data-current]:hover {
+  background: var(--selected-hover);
+}
+
+.archivedOpen {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--rail-row-h);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.archivedOpen:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.archivedRow[data-current] .archivedOpen {
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.archivedName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archivedState {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+
+.memberInterrupted {
+  color: var(--warning);
+}
+
+@media (hover: none) {
+  .teamHoverBtn {
+    opacity: 1;
+  }
+}

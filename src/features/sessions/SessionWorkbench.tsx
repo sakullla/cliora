@@ -1,4 +1,4 @@
-import { changedWorkspace, repositoryPlaces, WORKSPACES_CHANGED } from '../workspaces/WorkspaceBrowser';
+import { changedWorkspace, WORKSPACES_CHANGED } from '../workspaces/WorkspaceBrowser';
 import { FOCUS_REFRESH_INTERVAL } from '../../lib/workspaceEvents';
 import { describeReturnedReview } from './TwiglaneReviewResult';
 import type { BusinessWorkspace, WorkspaceSelection, WorkspaceSessionContext } from '../../types/workspaces';
@@ -10,15 +10,17 @@ import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useLaunchSettings } from '../home/useLaunchSettings';
 import { acp, agentTeam, getRemoteHostResults, getRemoteIdentity, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpDependencyChanged, onAcpEvent, SESSION_CLOSED_EVENT, SESSION_CREATED_EVENT, SESSION_GRID_EVENT, workbenchMeta } from '../../lib/native';
-import type { TeamDetail, TeamListItem, TeamMemberRecord, TeamRecord } from '../../types/team';
+import type { TeamDetail, TeamListItem, TeamMemberRecord, TeamRecord, TeamRecoveryReport } from '../../types/team';
 import type { WorkbenchEdit, WorkbenchSessionMetaPatch, WorkbenchSessionMetaRecord } from '../../types/workbenchMeta';
-import { newLaunchMemory, seedLaunch, type TeamSeed } from '../team/launch/launchDraft';
+import { buildCloneTeamSeed, newLaunchMemory, seedLaunch, type TeamSeed } from '../team/launch/launchDraft';
 import { TeamLaunchDialog } from '../team/TeamLaunchDialog';
-import { isTeamActive, isTeamTerminal } from '../team/teamModel';
+import { isTeamActive } from '../team/teamModel';
 import { useTeamList } from '../team/useTeamData';
 import type { TeamStarts } from '../team/workspace/TeamMembers';
 import { TeamWorkspace } from '../team/workspace/TeamWorkspace';
 import { newTeamViewMemory, type TeamViewMemory } from '../team/workspace/workspaceModel';
+import { buildBusinessRepositoryOptions, buildWorkspaceSelectOptions, type WorkspaceOptionIcon } from './workspaceOptions';
+import type { WorktreeCleanupPort } from './worktreeCleanup';
 import { useInboxDecisions } from './useInboxDecisions';
 import { compareEdits, createWorkbenchWriter, editSessionMetadata, hydrateWorkbench, legacyWorkbenchData, restoreStars } from './workbenchPersistence';
 import { mapSettled } from '../../lib/mapSettled';
@@ -189,7 +191,7 @@ import type {
 import { WorkbenchComposer } from './WorkbenchComposer';
 import { TerminalAppearance } from './TerminalAppearance';
 import { WorkbenchShortcuts } from './WorkbenchShortcuts';
-import { ensureRemoteProject, lastRemoteDir, missingRemoteProjects, rememberRemoteDir, rememberedRemoteDir, remoteBaseName, remoteStartPath, useRemoteFolderPicker } from '../remote/remoteLaunch';
+import { ensureRemoteProject, lastRemoteDir, missingRemoteProjects, rememberRemoteDir, rememberedRemoteDir, remoteStartPath, useRemoteFolderPicker } from '../remote/remoteLaunch';
 import type { MobileHandoffTarget } from '../remote/mobileRemoteHelpers';
 import { requestWriteRecovery, useWriteRecoveryNeeded } from '../remote/writeReceipts';
 const RemoteSshSettings = lazy(() => import('../settings/GeneralSettings').then((m) => ({ default: m.RemoteSshSettings })));
@@ -662,6 +664,11 @@ type RailHandlers = {
   onOpenCompare: (groupId: string) => void;
   onFocusCompare: (groupId: string) => void;
   onOpenTeam: (teamId: string, memberId?: string) => void;
+  onCreateTeam: () => void;
+  onFocusTeamGrid: (teamId: string, sessionIds: string[]) => void;
+  onRecoverTeam: (teamId: string, memberIds?: string[]) => void;
+  onCloneTeam: (team: TeamListItem) => void;
+  onDeleteTeam: (team: TeamListItem) => void;
   onStartMember: (teamId: string, memberId: string) => void;
   onSelect: (id: string, focusTerminal?: boolean) => void;
   onNewSession: () => void;
@@ -738,7 +745,7 @@ const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 const NO_TEAM_STARTS: TeamStarts = { busy: new Set(), errors: {} };
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, toolSetup, onOpenRecords, onOpenLibrary, onOpenSaved, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agentTeamsEnabled = false, agentTeamsAutoResume = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onManageTools, toolSetup, onOpenRecords, onOpenLibrary, onOpenSaved, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, teamPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: (LauncherPrefillRequest & { token: number }) | null;
@@ -781,6 +788,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   remoteSshEnabled?: boolean;
   /** The opt-in switch. Off, nothing here offers or reads teams. */
   agentTeamsEnabled?: boolean;
+  agentTeamsAutoResume?: boolean;
   remoteTargetId?: string;
   /** Hosts the shell already loaded. The workbench list starts empty, and must not treat that gap as "no such host". */
   syncedRemoteTargets?: RemoteTarget[];
@@ -1117,6 +1125,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const [canvasHeight, setCanvasHeight] = useState(0);
   const [compareGroups, setCompareGroups] = useState<CompareGroup[]>(readStoredCompareGroups);
   const [collapsedTeams, setCollapsedTeams] = useState<Set<string>>(() => new Set());
+  const [archivedTeamsCollapsed, setArchivedTeamsCollapsed] = useState(true);
+  const autoResumeTeamsAttempted = useRef(false);
+  const expandTeamGeneration = useRef(0);
   const [collapsedCompareGroups, setCollapsedCompareGroups] = useState<Set<string>>(() => new Set());
   const [compareMode, setCompareMode] = useState(false);
   const [compareCandidates, setCompareCandidates] = useState<CompareCandidateSpec[]>([]);
@@ -1154,7 +1165,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       if (memberId) {
         // The page reads this when it opens. One that is already in front opens anew.
         const memory = teamViewOf(teamId);
-        memory.state = { ...memory.state, panel: 'members', panelOpen: true, taskId: null, editing: null };
+        memory.state = { ...memory.state, workspaceView: 'overview', inspector: { kind: 'member', memberId }, panelOpen: false, taskId: null, editing: null };
         setTeamViewSeq((seq) => seq + 1);
       }
     }
@@ -1882,7 +1893,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     void native.listWorkbenchRestoreSessions().then((saved) => {
       if (!alive) return;
       if (!Array.isArray(saved)) { decided = true; void restoreLocalSessions(); return; }
-      const rows = toRestoreRows(saved.filter((item) => !!item && typeof item.id === 'string'));
+      // Team member sessions belong solely to team recovery and are never restored as standalone tabs.
+      const rows = toRestoreRows(saved.filter((item) => !!item && typeof item.id === 'string' && !item.teamId && !item.teamMemberId));
       const known = new Set(restoreRowsRef.current.map((row) => row.saved.id));
       // A record whose session is already running is not pending: native skips exactly those
       // records without an event or a failure, so a row for one could never settle.
@@ -7642,62 +7654,38 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     setLaunchToolId(value);
     applyPreferredMode(launchSettings, dialogModeTarget(workspaceValue), value);
   }
-  const businessRepositoryOptions = useMemo(() => {
-    const options: Array<{ value: string; label: string; detail: string; worktree: boolean; workspaceId: string; workspaceName: string; selection: WorkspaceSelection }> = [];
-    // Hundreds of repositories with their worktrees: a set keeps de-duplication linear.
-    const seen = new Set<string>();
-    for (const workspace of businessWorkspaces) {
-      const repositories = [...workspace.repositories].sort((a, b) => Number(b.favorite) - Number(a.favorite));
-      for (const repository of repositories) {
-        const location = repository.locations.find(item => item.available && item.path);
-        if (!location) continue;
-        for (const [path, place] of repositoryPlaces(repository, t('workspaces.mainCheckout'), t('workspaces.worktreeKind'))) {
-          if (seen.has(path)) continue;
-          seen.add(path);
-          options.push({
-            value: `custom:${path}`,
-            label: place.main ? repository.name : `${repository.name} · ${place.label}`,
-            detail: shortPath(displayPath(path)),
-            worktree: !place.main,
-            workspaceId: workspace.id,
-            workspaceName: workspace.name,
-            selection: { workspaceId: workspace.id, repositoryId: repository.id, directory: path, projectId: location.projectId, label: `${workspace.name} / ${repository.name}` },
-          });
-        }
-      }
-    }
-    return options;
-  }, [businessWorkspaces, t]);
+  const businessRepositoryOptions = useMemo(() => buildBusinessRepositoryOptions(businessWorkspaces, {
+    mainCheckout: t('workspaces.mainCheckout'),
+    worktreeKind: t('workspaces.worktreeKind'),
+  }), [businessWorkspaces, t]);
   const cliSelectOptions = useMemo<FilterSelectOption[]>(() => toolOptions(terminalTools), [terminalTools]);
+  const renderWorkspaceOptionIcon = useCallback((kind: WorkspaceOptionIcon) => <Icon name={kind} size={14} />, []);
   const workspaceSelectOptions = useMemo<FilterSelectOption[]>(() => {
     if (!launcherOpen) return [];
-    // A host lists its own places only: its home folder, its saved folders and a picked one.
     if (activeRemoteTarget) {
-      const list: FilterSelectOption[] = [
-        { value: '__home', label: t('sessions.workspaceHome'), detail: `${activeRemoteTarget.name} · ${remoteHomePath}`, icon: <Icon name="home" size={14} /> },
-        // Folders this host reported as gone sink to the end and cannot be chosen.
-        ...availableRemoteProjects.filter((project) => project.path !== remoteHomePath && project.path !== customRemotePath)
-          .map((project) => ({ project, gone: !!goneRemoteIds?.has(project.id) }))
-          .sort((a, b) => Number(a.gone) - Number(b.gone))
-          .map(({ project, gone }) => ({ value: `remote:${project.id}`, label: project.name, detail: project.path, note: gone ? t('sessions.remoteFolderGone') : undefined, disabled: gone, icon: <Icon name="folder" size={14} /> })),
-      ];
-      if (customRemotePath) list.push({ value: `rpath:${customRemotePath}`, label: remoteBaseName(customRemotePath) || customRemotePath, detail: customRemotePath, icon: <Icon name="folder" size={14} /> });
-      return list;
+      return buildWorkspaceSelectOptions({
+        remote: {
+          targetName: activeRemoteTarget.name,
+          remoteHomePath,
+          availableRemoteProjects,
+          goneRemoteIds,
+          customRemotePath,
+          homeLabel: t('sessions.workspaceHome'),
+          goneNote: t('sessions.remoteFolderGone'),
+          renderIcon: renderWorkspaceOptionIcon,
+        },
+      });
     }
-    const list: FilterSelectOption[] = [
-      { value: '__home', label: t('sessions.workspaceHome'), icon: <Icon name="home" size={14} /> },
-      // Project repositories (main checkout and attached worktrees) fold under their project, so dozens of
-      // projects with hundreds of repositories stay one short list; a search finds any of them by name.
-      ...businessRepositoryOptions.flatMap(({ value, label, detail, worktree, workspaceId, workspaceName }, index, all) => [
-        ...(index === 0 || all[index - 1].workspaceId !== workspaceId ? [{ value: `group:${workspaceId}`, label: workspaceName, group: true, icon: <Icon name="package" size={14} /> }] : []),
-        { value, label, detail, parent: `group:${workspaceId}`, keywords: workspaceName, triggerLabel: label === workspaceName ? undefined : `${workspaceName} / ${label}`, icon: <Icon name={worktree ? 'gitWorktree' : 'branch'} size={14} /> },
-      ]),
-      // A directory that only backs a business-project repository is offered under that project.
-      ...availableProjects.filter((project) => !project.workspaceBacked || workspaceValue === `project:${project.id}`).map((project) => ({ value: `project:${project.id}`, label: project.name, detail: project.path ? shortPath(displayPath(project.path)) : undefined, icon: <Icon name="folder" size={14} /> })),
-    ];
-    if (customFolderPath && !businessRepositoryOptions.some(option => option.value === `custom:${customFolderPath}`)) list.push({ value: `custom:${customFolderPath}`, label: shortPath(displayPath(customFolderPath)), detail: displayPath(customFolderPath), icon: <Icon name="folder" size={14} /> });
-    return list;
-  }, [launcherOpen, activeRemoteTarget, availableProjects, availableRemoteProjects, businessRepositoryOptions, customFolderPath, customRemotePath, goneRemoteIds, remoteHomePath, workspaceValue, t]);
+    return buildWorkspaceSelectOptions({
+      businessRepositoryOptions,
+      availableProjects,
+      workspaceValue,
+      customFolderPath,
+      includeHome: true,
+      homeLabel: t('sessions.workspaceHome'),
+      renderIcon: renderWorkspaceOptionIcon,
+    });
+  }, [launcherOpen, activeRemoteTarget, availableProjects, availableRemoteProjects, businessRepositoryOptions, customFolderPath, customRemotePath, goneRemoteIds, remoteHomePath, workspaceValue, renderWorkspaceOptionIcon, t]);
   /**
    * A stored workspace that is no longer offered keeps its value and says why: switching hosts
    * or removing a project must not silently launch somewhere else.
@@ -8188,6 +8176,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   async function launchTeamMember(team: TeamRecord, member: TeamMemberRecord): Promise<string | null> {
     const trimmedModel = member.model?.trim() || '';
     const trimmedRolePrompt = member.rolePrompt?.trim() || '';
+    const baseRef = typeof team.config?.baseRef === 'string' ? team.config.baseRef.trim() : '';
+    const explicitWorktree = !member.sharedDirectory && !member.worktreePath;
     const launched = await agentTeam.launchMember(team.id, member.id, {
       toolId: member.toolId,
       projectId: team.projectId,
@@ -8198,7 +8188,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       ...(member.launchMode === 'acp'
         ? { protocol: defaultAcpProtocol(tools.find((item) => item.id === member.toolId)) }
         : {}),
-      worktreeIntent: member.sharedDirectory || member.worktreePath ? 'given' : 'explicit',
+      worktreeIntent: explicitWorktree ? 'explicit' : 'given',
+      ...(explicitWorktree && baseRef ? { worktree: { base: { kind: 'reference' as const, reference: baseRef } } } : {}),
       taskText: `${team.name} · ${member.name}`,
       ...(member.launchMode === 'acp' && trimmedModel
         ? { acpInitialSettings: [{ selector: 'model' as const, value: trimmedModel }] }
@@ -8270,6 +8261,87 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       if (failed.length > 0) setNotice(t('sessions.teamLaunchPartialFailure', { names: new Intl.ListFormat(i18n.language).format(failed.map((member) => member.name)) }));
     }
     void reloadTeams();
+  }
+
+  async function hydrateRecoveredTeamReports(reports: readonly TeamRecoveryReport[]) {
+    const sessionIds = new Set<string>();
+    for (const report of reports) {
+      for (const item of [...report.recovered, ...report.degradedToFresh]) {
+        if (item.sessionId) sessionIds.add(item.sessionId);
+      }
+    }
+    if (sessionIds.size > 0) {
+      await Promise.all([...sessionIds].map(async (sessionId) => {
+        const snap = await acp.session(sessionId).catch(() => null);
+        if (snap) registerConversation(snap);
+      }));
+    }
+    reloadTeams();
+    setReload((value) => value + 1);
+  }
+
+  async function recoverTeamSessions(teamId: string, memberIds?: string[]): Promise<TeamRecoveryReport | null> {
+    if (!nativeAvailable || !agentTeamsRef.current) return null;
+    const report = await agentTeam.recover(teamId, memberIds ?? null);
+    await hydrateRecoveredTeamReports([report]);
+    return report;
+  }
+
+  async function reviewTeamDirectory(directory: string, title?: string) {
+    if (!nativeAvailable || !directory) return;
+    await native.twiglaneStartDirectoryReview(directory, title ?? null);
+  }
+
+  async function cloneTeamToLaunch(team: Pick<TeamRecord, 'id'>) {
+    if (!nativeAvailable || !agentTeamsRef.current) return;
+    try {
+      const overview = await agentTeam.getOverview(team.id);
+      const seed = buildCloneTeamSeed({ team: overview.team, members: overview.members });
+      openTeamForm(seed);
+    } catch (error) {
+      setActionError(formatFailure(error, t('sessions.teamLoadFailed'), ''));
+    }
+  }
+
+  async function deleteTeamHistory(teamId: string) {
+    if (!nativeAvailable || !agentTeamsRef.current) return;
+    await agentTeam.deleteTeam(teamId);
+    teamViews.current.delete(teamId);
+    const remaining = teams.filter((item) => item.id !== teamId);
+    setTeams(remaining);
+    if (stageView.kind === 'team' && (stageView.teamId === teamId || (!stageView.teamId && teams[0]?.id === teamId))) {
+      if (remaining.length > 0) openTeam(remaining[0].id);
+      else leaveStageView();
+    }
+    reloadTeams();
+  }
+
+  async function deleteTeamHistoryFromRail(team: TeamListItem) {
+    if (!await confirmAction(
+      t('sessions.teamConfirmDelete', { name: team.name }),
+      () => true,
+      { title: t('sessions.teamDeleteHistory'), confirmLabel: t('sessions.teamDeleteHistory'), destructive: true },
+    )) return;
+    try {
+      await deleteTeamHistory(team.id);
+    } catch (error) {
+      setActionError(formatFailure(error, t('sessions.teamActionFailed'), ''));
+    }
+  }
+
+  async function expandSessionToTeam(session: WorkbenchSession) {
+    if (!agentTeamsRef.current || !terminalTools.length || session.projectId?.startsWith('remote:')) return;
+    const generation = ++expandTeamGeneration.current;
+    const excerpt = await extractSessionExcerpt(session);
+    if (generation !== expandTeamGeneration.current || !agentTeamsRef.current) return;
+    const title = stableTitle(taskTitle(session));
+    openTeamForm({
+      goal: excerpt || title,
+      directory: session.directory || null,
+      projectId: session.projectId && !session.projectId.startsWith('remote:') ? session.projectId : null,
+      toolId: session.toolId,
+      sourceLabel: title,
+    });
   }
 
   async function broadcastCompareFollowup(group: CompareGroup, candidateIds: string[], message: string) {
@@ -8637,6 +8709,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     });
   }, []);
 
+  function focusTeamInGrid(_teamId: string, sessionIds: string[]) {
+    const known = new Set([...sessions, ...conversationRows].map((item) => item.id));
+    const ids = sessionIds.filter((id) => known.has(id));
+    if (!ids.length) return;
+    showTeamSession(ids[0]);
+    if (ids.length >= 2) setGridLayout(openSessionsInGrid(ids, compareGridTopology(ids.length)));
+  }
+
   function focusCompareGroupInGrid(groupId: string) {
     const group = compareGroups.find((item) => item.id === groupId);
     const ids = (group?.candidates ?? []).flatMap((item) => item.sessionId && scopedSessions.some((session) => session.id === item.sessionId) ? [item.sessionId] : []);
@@ -8684,8 +8764,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   }, [gridPickerOpen, gridPickerShown]);
 
   const railDocked = !!railHost;
-  // Members that are not started are listed there too, so a team keeps the list without any session.
-  const teamsListed = teams.some((team) => !isTeamTerminal(team.status));
+  // Members that are not started or archived teams keep the rail open when Agent teams are enabled.
+  const teamsListed = agentTeamsEnabled && teams.length > 0;
   const comparesListed = activeTargetId === 'local' && compareGroups.some(compareGroupListed);
   const showRail = !focusMode && (teamsListed || comparesListed || !(showEmpty && !listError));
   const liveScopedCount = useMemo(() => scopedSessions.filter((item) => item.running).length, [scopedSessions]);
@@ -9019,6 +9099,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     onFocusCompare: () => {},
     onSelect: () => {},
     onOpenTeam: () => {},
+    onCreateTeam: () => {},
+    onFocusTeamGrid: () => {},
+    onRecoverTeam: () => {},
+    onCloneTeam: () => {},
+    onDeleteTeam: () => {},
     onStartMember: () => {},
     onNewSession: () => {},
     onNewSessionForProject: () => {},
@@ -9038,6 +9123,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     onFocusCompare: focusCompareGroupInGrid,
     onSelect: selectSession,
     onOpenTeam: openTeam,
+    onCreateTeam: () => openTeamForm(),
+    onFocusTeamGrid: focusTeamInGrid,
+    onRecoverTeam: (teamId, memberIds) => {
+      void recoverTeamSessions(teamId, memberIds).catch((error) => {
+        setActionError(formatFailure(error, t('sessions.teamActionFailed'), ''));
+      });
+    },
+    onCloneTeam: (team) => { void cloneTeamToLaunch(team); },
+    onDeleteTeam: (team) => { void deleteTeamHistoryFromRail(team); },
     onStartMember: startListedMember,
     onNewSession: () => { setNarrowRailOpen(false); openNewSessionDialog(); },
     onNewSessionForProject: (prefill) => { setNarrowRailOpen(false); openNewSessionDialog(prefill); },
@@ -9056,7 +9150,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const railOpenCompare = useCallback((groupId: string) => railHandlers.current.onOpenCompare(groupId), []);
   const railFocusCompare = useCallback((groupId: string) => railHandlers.current.onFocusCompare(groupId), []);
   const railOpenTeam = useCallback((teamId: string, memberId?: string) => railHandlers.current.onOpenTeam(teamId, memberId), []);
+  const railCreateTeam = useCallback(() => railHandlers.current.onCreateTeam(), []);
+  const railFocusTeamGrid = useCallback((teamId: string, sessionIds: string[]) => railHandlers.current.onFocusTeamGrid(teamId, sessionIds), []);
+  const railRecoverTeam = useCallback((teamId: string, memberIds?: string[]) => railHandlers.current.onRecoverTeam(teamId, memberIds), []);
+  const railCloneTeam = useCallback((team: TeamListItem) => railHandlers.current.onCloneTeam(team), []);
+  const railDeleteTeam = useCallback((team: TeamListItem) => railHandlers.current.onDeleteTeam(team), []);
   const railStartMember = useCallback((teamId: string, memberId: string) => railHandlers.current.onStartMember(teamId, memberId), []);
+  const toggleArchivedTeamsCollapsed = useCallback(() => setArchivedTeamsCollapsed((current) => !current), []);
   const railNewSession = useCallback(() => railHandlers.current.onNewSession(), []);
   const railNewSessionForProject = useCallback((prefill: RailProjectPrefill) => railHandlers.current.onNewSessionForProject(prefill), []);
   const railOpenMenu = useCallback((session: WorkbenchSession, x: number, y: number, trigger?: HTMLElement | null) => railHandlers.current.onOpenMenu(session, x, y, trigger ?? null), []);
@@ -9093,9 +9193,51 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
   const sessionsRead: SessionsRead = !nativeAvailable ? 'known'
     : listError || (acpListFailed && !acpListReady) ? 'failed'
       : !sessionsListed || !acpListReady || !restoreListReady || restoreRows.some((row) => row.stage !== 'failed') ? 'loading' : 'known';
+
+  // Optional startup auto-resume for teams interrupted by the last app exit.
+  // Strictly gated by BOTH agentTeamsEnabled and agentTeamsAutoResume, running at most once per app session.
+  useEffect(() => {
+    if (!nativeAvailable || !agentTeamsEnabled || !agentTeamsAutoResume) return;
+    if (!sessionsListed || !acpListReady || !restoreListReady || restoring) return;
+    if (autoResumeTeamsAttempted.current) return;
+    autoResumeTeamsAttempted.current = true;
+    let alive = true;
+    void agentTeam.autoResumePending().then(async (reports) => {
+      if (!alive || !Array.isArray(reports) || reports.length === 0) return;
+      await hydrateRecoveredTeamReports(reports);
+      if (!alive) return;
+      const resumedNames = reports.map((report) => report.teamName).filter(Boolean);
+      if (resumedNames.length > 0) {
+        setNotice(t('sessions.teamAutoResumeNotice', {
+          count: resumedNames.length,
+          names: new Intl.ListFormat(i18n.language).format(resumedNames),
+        }));
+      }
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [agentTeamsEnabled, agentTeamsAutoResume, sessionsListed, acpListReady, restoreListReady, restoring, i18n.language, t]);
+
+  const localSessionsById = useMemo<ReadonlyMap<string, WorkbenchSession>>(() => {
+    const map = new Map<string, WorkbenchSession>();
+    for (const item of sessions) map.set(item.id, item);
+    for (const item of conversationRows) map.set(item.id, item);
+    return map;
+  }, [sessions, conversationRows]);
+
+  const teamCleanupPort = useMemo<WorktreeCleanupPort>(() => ({
+    inspect: (path) => native.inspectWorktreeCleanup(path, null),
+    remove: (path, confirm, expected) => native.cleanupWorktree(path, confirm, expected),
+    closeSession: async (id) => {
+      if (acpStore.has(id)) await acp.close(id);
+      else await native.closeWorkbenchSession(id);
+      setReload((value) => value + 1);
+    },
+  }), [acpStore]);
+
   const railGroups = useMemo(() => groupRailSessions(railSessions, {
-    teams: railTeams,
+    teams: agentTeamsEnabled ? railTeams : [],
     collapsedTeams,
+    archivedTeamsCollapsed,
     compareGroups,
     collapsedCompareGroups,
     // They run on this computer.
@@ -9108,7 +9250,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
     search: railSearch,
     filter: railStatusFilter,
     selectedId,
-  }), [railSessions, railTeams, collapsedTeams, compareGroups, collapsedCompareGroups, closedComparesCollapsed, comparedGroup?.id, scopedSessions, activeTargetId, sessionsRead, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
+  }), [railSessions, agentTeamsEnabled, railTeams, collapsedTeams, archivedTeamsCollapsed, compareGroups, collapsedCompareGroups, closedComparesCollapsed, comparedGroup?.id, scopedSessions, activeTargetId, sessionsRead, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, railStatusFilter, selectedId]);
   const railGroupsRef = useRef(railGroups);
   railGroupsRef.current = railGroups;
   switchableSessionIdsRef.current = railGroups.renderedIds;
@@ -9145,7 +9287,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
       });
     }
   }
-  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} teams={railTeams} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onToggleTeam={toggleTeamCollapsed} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onToggleClosedComparisons={toggleClosedCompares} openCompareId={stageView.kind === 'compare' ? stageView.groupId : null} onOpenCompareSummary={railOpenCompare} onFocusCompareGroup={railFocusCompare} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} hostSessions={hostRailSessions} inboxCount={globalInboxItems.length} inboxOpen={inboxOpen} onToggleInbox={toggleInbox} total={scopedSessions.length} inboxSlot={railInboxSlot} statusFilter={railStatusFilter} onStatusFilterChange={setRailStatusFilter} onBatchArchive={railBatchArchive} grouped={railGroups} onToggleProjectGroup={railToggleProjectGroup} agentTeamsEnabled={agentTeamsEnabled} teams={agentTeamsEnabled ? railTeams : undefined} openTeamId={stageView.kind === 'team' ? stageView.teamId ?? teams[0]?.id ?? null : null} teamStarts={teamStarts} onOpenTeam={railOpenTeam} onCreateTeam={agentTeamsEnabled && terminalTools.length > 0 ? railCreateTeam : undefined} onToggleTeam={toggleTeamCollapsed} onToggleArchivedTeams={toggleArchivedTeamsCollapsed} onFocusTeamGrid={railFocusTeamGrid} onRecoverTeam={railRecoverTeam} onCloneTeam={railCloneTeam} onDeleteTeam={railDeleteTeam} onStartMember={railStartMember} compareGroups={compareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onToggleClosedComparisons={toggleClosedCompares} openCompareId={stageView.kind === 'compare' ? stageView.groupId : null} onOpenCompareSummary={railOpenCompare} onFocusCompareGroup={railFocusCompare} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={sessionsShown ? selectedId : null} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} scrollMemory={railScroll} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   const narrowSwitcher = !railDocked && showRail && (
@@ -10301,6 +10443,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
             shown={stageView.kind === 'team-new'}
             frame={stageFrame}
             tools={tools}
+            projects={availableProjects}
+            businessWorkspaces={businessWorkspaces}
+            businessRepositoryOptions={businessRepositoryOptions}
             onCreated={(detail, start) => void handleTeamCreated(detail, start)}
             onBack={leaveStageView}
           />}
@@ -10313,6 +10458,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
             inboxItems={globalInboxItems}
             starts={teamStarts}
             memoryOf={teamViewOf}
+            sessionsById={localSessionsById}
+            sessionsRead={sessionsRead}
+            onReadSessions={() => setReload((value) => value + 1)}
+            readSnapshot={readAcpSnapshot}
+            subscribeSnapshot={acpStore.subscribe}
+            onFocusGrid={focusTeamInGrid}
+            onRecoverTeam={recoverTeamSessions}
+            onReviewDirectory={reviewTeamDirectory}
+            onCloneTeam={(team) => void cloneTeamToLaunch(team)}
+            onDeleteTeam={deleteTeamHistory}
+            cleanupPort={teamCleanupPort}
             onSelectTeam={openTeam}
             onOpenCreateTeam={() => openTeamForm()}
             onTeamsChanged={reloadTeams}
@@ -10746,6 +10902,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, agen
           });
         }
         if (agentTeamsEnabled && terminalTools.length > 0) {
+          if (!isRemote) {
+            createExtra.push({
+              kind: 'action',
+              id: 'stage-expand-to-team',
+              label: t('sessions.teamExpandFromSession'),
+              icon: 'grid',
+              dataAttrs: { 'data-stage-expand-team': '' },
+              onSelect: () => { void expandSessionToTeam(session); },
+            });
+          }
           createExtra.push({
             kind: 'action',
             id: 'stage-agent-team',

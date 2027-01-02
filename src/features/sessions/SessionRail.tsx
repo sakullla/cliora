@@ -17,7 +17,9 @@ import type { TeamStarts } from '../team/workspace/TeamMembers';
 import type { CompareGroup } from './compare/compareGroupModel';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { commandReplacesTask, groupRailSessions, matchesRailFilter, railNeedsAttention, shortWaitLabel, type RailSession, type RailStatusFilter, type RailProjectPrefill, type SessionTone } from './railGroups';
+import { isMemberInterruptedResumable, isTeamRestartInterrupted } from '../team/teamModel';
 import styles from './SessionWorkbench.module.css';
+import railStyles from './SessionRail.module.css';
 
 /** One session keeps a search button. From the second on the field stays open. */
 const RAIL_SEARCH_MIN = 2;
@@ -93,13 +95,21 @@ export type SessionRailProps = {
   onBatchArchive?: (sessions: WorkbenchSession[], archived: boolean) => void;
   grouped: ReturnType<typeof groupRailSessions>;
   onToggleProjectGroup?: (groupKey: string) => void;
+  /** Whether Agent teams are enabled; when false, zero team UI is rendered in the rail. */
+  agentTeamsEnabled?: boolean;
   /** The teams in the list, with the one whose page is in front. */
   teams?: readonly TeamListItem[];
   openTeamId?: string | null;
   teamStarts?: TeamStarts;
   /** `memberId` opens the list of members, where a failed start is explained. */
   onOpenTeam?: (teamId: string, memberId?: string) => void;
+  onCreateTeam?: () => void;
   onToggleTeam?: (teamId: string) => void;
+  onToggleArchivedTeams?: () => void;
+  onFocusTeamGrid?: (teamId: string, sessionIds: string[]) => void;
+  onRecoverTeam?: (teamId: string, memberIds?: string[]) => void;
+  onCloneTeam?: (team: TeamListItem) => void;
+  onDeleteTeam?: (team: TeamListItem) => void;
   onStartMember?: (teamId: string, memberId: string) => void;
   /** Multi-agent parallel Worktree compare groups rendered as collapsible groups (R13). */
   compareGroups?: readonly CompareGroup[];
@@ -149,7 +159,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, teams, openTeamId = null, teamStarts, onOpenTeam, onToggleTeam, onStartMember, compareGroups = [], openCompareId = null, onToggleCompareGroup, onToggleClosedComparisons, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, hostSessions, inboxCount, inboxOpen, onToggleInbox, total, inboxSlot, statusFilter = 'all', onStatusFilterChange, onBatchArchive, grouped, onToggleProjectGroup, agentTeamsEnabled = false, teams, openTeamId = null, teamStarts, onOpenTeam, onCreateTeam, onToggleTeam, onToggleArchivedTeams, onFocusTeamGrid, onRecoverTeam, onCloneTeam, onDeleteTeam, onStartMember, compareGroups = [], openCompareId = null, onToggleCompareGroup, onToggleClosedComparisons, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, scrollMemory, drawer = false, busy, canLaunch, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -226,6 +236,8 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   const {
     renderedRows,
     teamGroups,
+    archivedTeams,
+    effectiveArchivedTeamsCollapsed,
     renderedCompareGroups,
     closedComparisons,
     visibleSessions,
@@ -747,42 +759,149 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
     </div>
 
     <div ref={listRef} className={styles.list} role="tablist" aria-label={t('sessions.listLabel')} aria-orientation={narrow ? 'horizontal' : 'vertical'} data-dragging={drag ? '' : undefined} onScroll={(event) => { if (scrollMemory) scrollMemory.current = event.currentTarget.scrollTop; }} onKeyDown={onListKeyDown}>
-      {teamGroups.map(({ team, entries, items, collapsed }) => {
-        const waits = team.status === 'waiting_human';
-        const state = team.status === 'active' ? '' : t(`sessions.teamStatus_${team.status}`);
-        const current = openTeamId === team.id;
-        const name = [team.name, state].filter(Boolean).join(' · ');
-        return <div key={`team:${team.id}`} className={styles.sessionGroup} role="presentation" data-group={`team:${team.id}`} data-group-kind="team">
-          <div className={styles.teamRow} role="presentation" data-current={current || undefined}>
-            <button type="button" className={styles.teamOpen} data-rail-team={team.id} data-workbench-team-trigger="" aria-current={current || undefined}
-              title={compact ? undefined : name} data-tip={compact ? name : undefined} aria-label={compact ? name : undefined} onClick={() => onOpenTeam?.(team.id)}>
-              <span className={styles.teamIcon}><Icon name="grid" size={compact ? 18 : 13} />{compact && waits && <span className={styles.slimNotice} aria-hidden="true" />}</span>
-              {!compact && <><strong>{team.name}</strong>{state && <span className={styles.teamState} data-waits={waits || undefined}>{state}</span>}</>}
-              {!compact && groupNeeds(items, collapsed)}
+      {agentTeamsEnabled && (teamGroups.length > 0 || (!grouped.hasSearch && !narrow && !compact && !!onCreateTeam)) && (
+        <div className={railStyles.teamSection} role="presentation" data-rail-teams-section="">
+          {!compact && !narrow && (
+            <div className={railStyles.teamSectionHead} role="presentation">
+              <span className={railStyles.teamSectionTitle}>
+                <span>{t('sessions.teamEntry')}</span>
+                {teamGroups.length > 0 && <em>{teamGroups.length}</em>}
+              </span>
+              {onCreateTeam && (
+                <button
+                  type="button"
+                  className={railStyles.teamNewBtn}
+                  data-rail-new-team=""
+                  data-workbench-team-trigger=""
+                  onClick={onCreateTeam}
+                >
+                  <Icon name="plus" size={12} />
+                  <span>{t('sessions.teamNewButton')}</span>
+                </button>
+              )}
+            </div>
+          )}
+          {teamGroups.length === 0 && !grouped.hasSearch && !compact && !narrow && onCreateTeam && (
+            <button
+              type="button"
+              className={railStyles.teamEmptyBtn}
+              data-rail-team-empty=""
+              onClick={onCreateTeam}
+            >
+              <Icon name="grid" size={13} />
+              <span>{t('sessions.teamEntryHint')}</span>
             </button>
-            {!compact && !!team.members?.length && !grouped.hasSearch && <button type="button" className={styles.groupNewBtn} data-team-toggle={team.id} aria-expanded={!collapsed}
-              aria-label={t(collapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: team.name })}
-              title={t(collapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: team.name })} onClick={() => onToggleTeam?.(team.id)}>
-              <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
-            </button>}
-          </div>
-          {entries.map(({ member, item }) => {
-            if (item) return renderSession(item, `team:${team.id}`, team.name, member.name);
-            if (compact) return null;
-            const starting = !!teamStarts?.busy.has(member.id);
-            const failed = !starting && teamStarts?.errors[member.id];
-            return <div key={member.id} className={styles.memberRow} data-rail-member={member.id} data-failed={failed ? '' : undefined}>
-              <button type="button" className={styles.memberOpen} title={failed || member.name} onClick={() => onOpenTeam?.(team.id, member.id)}>
-                <ToolIcon toolId={member.toolId} size={18} />
-                <span>{member.name}</span>
-                <small>{t(starting ? 'sessions.teamMemberStarting' : failed ? 'sessions.teamMemberStartFailed' : 'sessions.teamMemberNotStarted')}</small>
-              </button>
-              <IconButton size="sm" className={styles.memberStart} loading={starting} data-rail-start-member={member.id} icon={<Icon name={failed ? 'refresh' : 'play'} size={13} />}
-                aria-label={t(failed ? 'sessions.teamRestartMemberNamed' : 'sessions.teamStartMemberNamed', { name: member.name })} onClick={() => onStartMember?.(team.id, member.id)} />
+          )}
+          {teamGroups.map(({ team, entries, items, collapsed }) => {
+            const interrupted = isTeamRestartInterrupted(team);
+            const waits = interrupted || team.status === 'waiting_human';
+            const failedTeam = team.status === 'failed';
+            const state = interrupted
+              ? t('sessions.teamStatus_interrupted')
+              : team.status === 'active'
+                ? ''
+                : t(`sessions.teamStatus_${team.status}`);
+            const current = openTeamId === team.id;
+            const totalMembers = team.members?.length ?? 0;
+            const liveIds = items.filter((row) => row.session.running).map((row) => row.session.id);
+            const onlinePct = totalMembers > 0 ? Math.round((liveIds.length / totalMembers) * 100) : 0;
+            const progressTone = failedTeam ? 'bad' : waits ? 'wait' : 'live';
+            const name = [team.name, state, team.goal].filter(Boolean).join(' · ');
+            return <div key={`team:${team.id}`} className={styles.sessionGroup} role="presentation" data-group={`team:${team.id}`} data-group-kind="team">
+              <div className={`${styles.teamRow} ${railStyles.teamRowWrap}`} role="presentation" data-current={current || undefined}>
+                <button type="button" className={styles.teamOpen} data-rail-team={team.id} data-workbench-team-trigger="" aria-current={current || undefined}
+                  title={compact ? undefined : name} data-tip={compact ? name : undefined} aria-label={compact ? name : undefined} onClick={() => onOpenTeam?.(team.id)}>
+                  <span className={styles.teamIcon}><Icon name="grid" size={compact ? 18 : 13} />{compact && waits && <span className={styles.slimNotice} aria-hidden="true" />}</span>
+                  {!compact && (
+                    <span className={railStyles.teamNameBlock}>
+                      <span className={railStyles.teamNameLine}>
+                        <strong>{team.name}</strong>
+                        {state && <span className={failedTeam ? railStyles.teamBadgeBad : styles.teamState} data-waits={waits || undefined}>{state}</span>}
+                      </span>
+                      {team.goal && <span className={railStyles.teamGoalHint}>{team.goal}</span>}
+                    </span>
+                  )}
+                  {!compact && totalMembers > 0 && (
+                    <span className={railStyles.teamMetaRow} title={t('sessions.teamLiveRosterOnline', { online: liveIds.length, total: totalMembers })}>
+                      <span className={railStyles.teamProgressTrack} aria-hidden="true">
+                        <span className={railStyles.teamProgressFill} data-tone={progressTone} style={{ width: `${onlinePct}%` }} />
+                      </span>
+                      <span className={railStyles.teamCount}>{liveIds.length}/{totalMembers}</span>
+                    </span>
+                  )}
+                  {!compact && groupNeeds(items, collapsed)}
+                </button>
+                {!compact && (
+                  <span className={railStyles.teamActions}>
+                    {onFocusTeamGrid && liveIds.length >= 2 && (
+                      <button
+                        type="button"
+                        className={railStyles.teamHoverBtn}
+                        data-rail-team-grid={team.id}
+                        aria-label={t('sessions.teamOpenInGrid')}
+                        title={t('sessions.teamOpenInGrid')}
+                        onClick={() => onFocusTeamGrid(team.id, liveIds)}
+                      >
+                        <Icon name="columns" size={12} />
+                      </button>
+                    )}
+                    {totalMembers > 0 && !grouped.hasSearch && (
+                      <button type="button" className={styles.groupNewBtn} data-team-toggle={team.id} aria-expanded={!collapsed}
+                        aria-label={t(collapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: team.name })}
+                        title={t(collapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: team.name })} onClick={() => onToggleTeam?.(team.id)}>
+                        <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
+                      </button>
+                    )}
+                  </span>
+                )}
+              </div>
+              {entries.map(({ member, item }) => {
+                if (item) return renderSession(item, `team:${team.id}`, team.name, member.name);
+                if (compact) return null;
+                const starting = !!teamStarts?.busy.has(member.id);
+                const failed = !starting && teamStarts?.errors[member.id];
+                const memberInterrupted = !starting && !failed && isMemberInterruptedResumable(member, interrupted);
+                const statusKey = starting
+                  ? 'sessions.teamMemberStarting'
+                  : failed
+                    ? 'sessions.teamMemberStartFailed'
+                    : memberInterrupted
+                      ? 'sessions.teamMemberInterruptedResumable'
+                      : 'sessions.teamMemberNotStarted';
+                return <div key={member.id} className={styles.memberRow} data-rail-member={member.id} data-failed={failed ? '' : undefined} data-interrupted={memberInterrupted ? '' : undefined}>
+                  <button type="button" className={styles.memberOpen} title={failed || member.name} onClick={() => onOpenTeam?.(team.id, member.id)}>
+                    <ToolIcon toolId={member.toolId} size={18} />
+                    <span>{member.name}</span>
+                    <small className={memberInterrupted ? railStyles.memberInterrupted : undefined}>{t(statusKey)}</small>
+                  </button>
+                  {memberInterrupted && onRecoverTeam ? (
+                    <IconButton
+                      size="sm"
+                      className={styles.memberStart}
+                      loading={starting}
+                      data-rail-recover-member={member.id}
+                      icon={<Icon name="refresh" size={13} />}
+                      aria-label={t('sessions.teamRecoverMemberAction')}
+                      title={t('sessions.teamRecoverMemberAction')}
+                      onClick={() => onRecoverTeam(team.id, [member.id])}
+                    />
+                  ) : (
+                    <IconButton
+                      size="sm"
+                      className={styles.memberStart}
+                      loading={starting}
+                      data-rail-start-member={member.id}
+                      icon={<Icon name={failed ? 'refresh' : 'play'} size={13} />}
+                      aria-label={t(failed ? 'sessions.teamRestartMemberNamed' : 'sessions.teamStartMemberNamed', { name: member.name })}
+                      onClick={() => onStartMember?.(team.id, member.id)}
+                    />
+                  )}
+                </div>;
+              })}
             </div>;
           })}
-        </div>;
-      })}
+        </div>
+      )}
       {renderedCompareGroups.map(({ group, items, visibleItems, collapsed }) => (
         <div key={`compare:${group.id}`} className={styles.sessionGroup} role="presentation" data-group={`compare:${group.id}`} data-group-kind="compare" data-compare-group-id={group.id}>
           <div className={styles.groupLabel} role="presentation">
@@ -924,7 +1043,78 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
           </button>
         </div>)}
       </div>}
-      {total > 0 && visibleSessions.length === 0 && !closedComparisons.visible.length && <div className={styles.railNoMatch}>
+      {agentTeamsEnabled && archivedTeams.length > 0 && !compact && !narrow && (
+        <div className={styles.sessionGroup} role="presentation" data-group="archived-teams" data-group-kind="archived-teams">
+          <div className={styles.groupLabel} role="presentation">
+            <button
+              type="button"
+              className={styles.groupToggle}
+              disabled={grouped.hasSearch}
+              data-group-toggle="archived-teams"
+              aria-expanded={!effectiveArchivedTeamsCollapsed}
+              title={t(effectiveArchivedTeamsCollapsed ? 'sessions.railGroupExpand' : 'sessions.railGroupCollapse', { name: t('sessions.teamHistoryHeading') })}
+              onClick={onToggleArchivedTeams}
+            >
+              <Icon name="chevronDown" size={11} />
+              <span className={styles.groupLabelText}>{t('sessions.teamHistoryHeading')}</span>
+              <em>{archivedTeams.length}</em>
+            </button>
+          </div>
+          {archivedTeams
+            .filter((team) => !effectiveArchivedTeamsCollapsed || team.id === openTeamId)
+            .map((team) => {
+              const current = openTeamId === team.id;
+              return (
+                <div
+                  key={`archived-team:${team.id}`}
+                  className={railStyles.archivedRow}
+                  data-rail-archived-team={team.id}
+                  data-current={current || undefined}
+                >
+                  <button
+                    type="button"
+                    className={railStyles.archivedOpen}
+                    data-rail-team={team.id}
+                    aria-current={current || undefined}
+                    title={[team.name, t(`sessions.teamStatus_${team.status}`), team.goal].filter(Boolean).join(' · ')}
+                    onClick={() => onOpenTeam?.(team.id)}
+                  >
+                    <Icon name="archive" size={13} />
+                    <span className={railStyles.archivedName}>{team.name}</span>
+                    <span className={railStyles.archivedState}>{t(`sessions.teamStatus_${team.status}`)}</span>
+                  </button>
+                  <span className={railStyles.teamActions}>
+                    {onCloneTeam && (
+                      <button
+                        type="button"
+                        className={railStyles.teamHoverBtn}
+                        data-rail-team-clone={team.id}
+                        aria-label={t('sessions.teamCloneTeam')}
+                        title={t('sessions.teamCloneTeam')}
+                        onClick={() => onCloneTeam(team)}
+                      >
+                        <Icon name="copy" size={12} />
+                      </button>
+                    )}
+                    {onDeleteTeam && (
+                      <button
+                        type="button"
+                        className={railStyles.teamHoverBtn}
+                        data-rail-team-delete={team.id}
+                        aria-label={t('sessions.teamDeleteHistory')}
+                        title={t('sessions.teamDeleteHistory')}
+                        onClick={() => onDeleteTeam(team)}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+        </div>
+      )}
+      {total > 0 && visibleSessions.length === 0 && !closedComparisons.visible.length && !archivedTeams.length && !teamGroups.length && <div className={styles.railNoMatch}>
         <Icon name="search" size={20} />
         <p role="status">{t('sessions.noFilterMatch')}</p>
         {(search || statusFilter !== 'all') && (

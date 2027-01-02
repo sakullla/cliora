@@ -167,9 +167,9 @@ export function buildSettingsSearchEntries(
         'launch-agent-teams',
         'launch',
         t('settings.agentTeams.title'),
-        t('settings.agentTeams.description'),
+        `${t('settings.agentTeams.description')} ${t('settings.agentTeams.autoResumeTitle')}`,
         'settings-agent-teams',
-        'agent team teams multi session collaborate 团队 多会话 协作 分工',
+        'agent team teams multi session collaborate auto resume restart recover worktree 团队 多会话 协作 分工 自动恢复 重启 恢复 工作树',
       ),
     ] : []),
     item(

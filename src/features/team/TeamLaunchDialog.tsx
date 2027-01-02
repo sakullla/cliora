@@ -1,21 +1,41 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFolder } from '@tauri-apps/plugin-dialog';
+import { FilterSelect } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton, Segmented } from '../../components/ui';
 import { confirmAction } from '../../lib/confirm';
 import { formatFailure } from '../../lib/feedback';
 import { agentTeam, native, nativeAvailable } from '../../lib/native';
 import { withMod } from '../../lib/shortcut';
+import type { Project, WorktreeBasePreview } from '../../types/launch';
 import { hasAcpChat, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
-import type { CreateTeamMemberInput, TeamDetail } from '../../types/team';
+import type { PromptContext, PromptDocument } from '../../types/prompts';
+import type { CreateTeamMemberInput, OrchestrationMode, TeamDetail } from '../../types/team';
+import type { BusinessWorkspace } from '../../types/workspaces';
+import { attachmentPayload, baseName, composePromptWithContexts, withImageDataUrl } from '../sessions/acp/composerModel';
+import { GitRefSelect, type GitRefOption } from '../sessions/GitRefSelect';
+import { PromptPicker } from '../sessions/PromptPicker';
 import type { StageFrame } from '../sessions/StageHeader';
 import { StagePage } from '../sessions/StagePage';
-import { changeLaunch, draftMembers, dropOffer, finishLaunch, launchInput, looksSmall, newTeamDraft, takeOffer, teamNameOf, type TeamDraft, type TeamLaunchMemory } from './launch/launchDraft';
+import { TaskInput, type TaskInputActions } from '../sessions/TaskInput';
+import { useLauncherAttachments, type LaunchAttachment } from '../sessions/useLauncherAttachments';
+import {
+  buildBusinessRepositoryOptions, buildLocalWorkspaceOptions, findLocalWorkspaceValue,
+  resolveLocalWorkspaceSelection, type BusinessRepositoryOption, type WorkspaceOptionIcon,
+} from '../sessions/workspaceOptions';
+import {
+  changeLaunch, draftMembers, dropOffer, finishLaunch, launchInput, looksSmall,
+  newTeamDraft, takeOffer, teamNameOf, type TeamDraft, type TeamLaunchMemory,
+} from './launch/launchDraft';
 import { TeamMemberRow } from './launch/TeamMemberRow';
 import { TeamPlan } from './launch/TeamPlan';
 import { chooseReviewer, editTask, type EditableTask } from './taskDraft';
-import { createDraftMemberId, installedTools, isTeamTool, memberStart, suggestedTools, TEAM_COMBOS, validateTeamDraft, type TeamComboId, type TeamDraftValidationIssue, type TeamRoleId } from './teamModel';
+import {
+  createDraftMemberId, installedTools, isTeamTool, memberStart, ORCHESTRATION_MODES,
+  suggestedTools, TEAM_COMBOS, validateTeamDraft,
+  type TeamComboId, type TeamDraftValidationIssue, type TeamRoleId,
+} from './teamModel';
 import { TeamLimitFields } from './TeamLimitFields';
 import { TeamTaskFields } from './TeamTaskFields';
 import styles from './TeamLaunchDialog.module.css';
@@ -27,15 +47,83 @@ export type TeamLaunchDialogProps = {
   frame: StageFrame;
   onBack: () => void;
   tools: AdapterDescriptor[];
+  projects?: readonly Project[];
+  businessWorkspaces?: readonly BusinessWorkspace[];
+  businessRepositoryOptions?: readonly BusinessRepositoryOption[];
   onCreated: (detail: TeamDetail, autoLaunchMembers: boolean) => void;
 };
 
+const EMPTY_PROJECTS: readonly Project[] = [];
+const EMPTY_WORKSPACES: readonly BusinessWorkspace[] = [];
 const CHECK_LIMIT = 4000;
 
-/** Whether a member can get a worktree of its own there. Without a clear no, starting it will tell. */
-function worktreesIn(directory: string): Promise<boolean> {
-  const read = native.worktreeBasePreview(directory).then((preview) => !(preview && typeof preview === 'object' && preview.available === false), () => true);
-  return Promise.race([read, new Promise<boolean>((resolve) => { window.setTimeout(() => resolve(true), CHECK_LIMIT); })]);
+function renderWorkspaceIcon(kind: WorkspaceOptionIcon) {
+  return <Icon name={kind} size={14} />;
+}
+
+function uniqueRefs(values: ReadonlyArray<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    const trimmed = raw?.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function attachmentsFromDraft(items: readonly import('../../types/acp').AcpAttachment[], scope: string): LaunchAttachment[] {
+  let fileIndex = 0;
+  let imageIndex = 0;
+  return items.flatMap<LaunchAttachment>((item, idx) => {
+    if (item.type === 'file') {
+      fileIndex += 1;
+      return [{ id: `seed-file-${idx}-${item.path}`, type: 'file', path: item.path, name: baseName(item.path), index: fileIndex, scope }];
+    }
+    if (item.type === 'image') {
+      imageIndex += 1;
+      return [{
+        ...withImageDataUrl({
+          id: `seed-image-${idx}`,
+          type: 'image',
+          name: `Image ${imageIndex}`,
+          mimeType: item.mimeType,
+          size: Math.ceil((item.dataBase64.length * 3) / 4),
+          index: imageIndex,
+          dataBase64: item.dataBase64,
+        }),
+        scope,
+      }];
+    }
+    return [];
+  });
+}
+
+type WorktreeProbe = {
+  directory: string;
+  worktrees: boolean;
+  preview: WorktreeBasePreview | null;
+  prepareCommand: string | null;
+};
+
+/** Probes Git worktree capability, base ref candidates, and prepare command for a directory. */
+function probeWorktreeInfo(directory: string, baseRef: string | null, goalText: string): Promise<WorktreeProbe> {
+  const baseChoice = baseRef?.trim() ? { kind: 'reference' as const, reference: baseRef.trim() } : null;
+  const read = Promise.all([
+    native.worktreeBasePreview(directory, baseChoice, teamNameOf(goalText) || null).catch(() => null),
+    native.worktreePrepare(directory).catch(() => null),
+  ]).then(([preview, prepareCommand]) => ({
+    directory,
+    worktrees: !(preview && typeof preview === 'object' && preview.available === false),
+    preview: preview && typeof preview === 'object' ? preview : null,
+    prepareCommand: typeof prepareCommand === 'string' && prepareCommand.trim() ? prepareCommand.trim() : null,
+  }));
+  const fallback: WorktreeProbe = { directory, worktrees: true, preview: null, prepareCommand: null };
+  return Promise.race([
+    read,
+    new Promise<WorktreeProbe>((resolve) => { window.setTimeout(() => resolve(fallback), CHECK_LIMIT); }),
+  ]);
 }
 
 const NONE_MISSING: ReadonlySet<string> = new Set();
@@ -46,8 +134,18 @@ function readMissing(): Promise<ReadonlySet<string>> {
   return Promise.race([read, new Promise<ReadonlySet<string>>((resolve) => { window.setTimeout(() => resolve(NONE_MISSING), CHECK_LIMIT); })]);
 }
 
-export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled, onCreated }: TeamLaunchDialogProps) {
-  const { t } = useTranslation();
+export function TeamLaunchDialog({
+  memory,
+  shown,
+  frame,
+  onBack,
+  tools: enabled,
+  projects = EMPTY_PROJECTS,
+  businessWorkspaces = EMPTY_WORKSPACES,
+  businessRepositoryOptions: providedRepoOptions,
+  onCreated,
+}: TeamLaunchDialogProps) {
+  const { t, i18n } = useTranslation();
   const subscribe = useCallback((listener: () => void) => {
     memory.listeners.add(listener);
     return () => { memory.listeners.delete(listener); };
@@ -63,28 +161,198 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
     void (scan.current = readMissing()).then((next) => { if (live) setMissing(next); });
     return () => { live = false; };
   }, [shown]);
+
   // Suggestions only take what is installed; by hand every enabled CLI can be chosen, and says so when it is not.
   const tools = useMemo(() => installedTools(enabled, missing), [enabled, missing]);
   const launchable = useMemo(() => enabled.filter(isTeamTool), [enabled]);
   const roleText = useCallback((role: TeamRoleId) => ({ name: t(`sessions.teamRole_${role}`), prompt: t(`sessions.teamRolePrompt_${role}`) }), [t]);
 
   const goalField = useRef<HTMLTextAreaElement>(null);
+  const taskSuggestions = useRef<TaskInputActions>(null);
   const addMemberButton = useRef<HTMLDivElement>(null);
   useEffect(() => { if (shown) goalField.current?.focus({ preventScroll: true }); }, [shown]);
 
   const directory = draft.workspaceDir.trim();
-  const [checked, setChecked] = useState<{ directory: string; worktrees: boolean } | null>(null);
+  const [probeSeq, setProbeSeq] = useState(0);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [checked, setChecked] = useState<WorktreeProbe | null>(null);
   useEffect(() => {
-    if (!shown || !directory || !nativeAvailable) return;
+    if (!shown || !directory || !nativeAvailable) {
+      setProbeBusy(false);
+      return;
+    }
     let live = true;
-    // A path that is being typed is not read letter by letter.
-    const timer = window.setTimeout(() => { void worktreesIn(directory).then((worktrees) => { if (live) setChecked({ directory, worktrees }); }); }, 200);
+    setProbeBusy(true);
+    const timer = window.setTimeout(() => {
+      void probeWorktreeInfo(directory, draft.baseRef, draft.goal).then((result) => {
+        if (live) {
+          setChecked(result);
+          setProbeBusy(false);
+        }
+      });
+    }, 200);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [shown, directory]);
-  const worktrees = checked?.directory === directory ? checked.worktrees : true;
+  }, [shown, directory, draft.baseRef, probeSeq]);
+
+  const currentProbe = checked?.directory === directory ? checked : null;
+  const worktrees = currentProbe ? currentProbe.worktrees : true;
+  const basePreview = currentProbe?.preview ?? null;
+  const prepareCommand = currentProbe?.prepareCommand ?? null;
+
+  const businessRepositoryOptions = useMemo(
+    () => providedRepoOptions ?? buildBusinessRepositoryOptions(businessWorkspaces, {
+      mainCheckout: t('workspaces.mainCheckout'),
+      worktreeKind: t('workspaces.worktreeKind'),
+    }),
+    [providedRepoOptions, businessWorkspaces, t],
+  );
+
+  const workspaceValue = useMemo(
+    () => findLocalWorkspaceValue(directory, draft.project?.id, {
+      businessRepositoryOptions,
+      availableProjects: projects,
+    }),
+    [directory, draft.project?.id, businessRepositoryOptions, projects],
+  );
+
+  const workspaceOptions = useMemo(
+    () => buildLocalWorkspaceOptions({
+      businessRepositoryOptions,
+      availableProjects: projects,
+      workspaceValue,
+      customFolderPath: directory,
+      includeHome: false,
+      renderIcon: renderWorkspaceIcon,
+    }),
+    [businessRepositoryOptions, projects, workspaceValue, directory],
+  );
+
+  const resolvedWorkspace = useMemo(
+    () => resolveLocalWorkspaceSelection(workspaceValue, { businessRepositoryOptions, availableProjects: projects }),
+    [workspaceValue, businessRepositoryOptions, projects],
+  );
+
+  const promptContext = useMemo<PromptContext>(() => ({
+    targetId: null,
+    workspaceId: resolvedWorkspace?.workspaceSelection?.workspaceId ?? null,
+    repositoryId: resolvedWorkspace?.workspaceSelection?.repositoryId ?? null,
+  }), [resolvedWorkspace]);
+
+  const baseDefault = basePreview?.configuredDefault ?? (basePreview?.kind === 'default' && basePreview.available ? basePreview.reference : null);
+  const committedBase = draft.baseRef?.trim() || (basePreview?.available && basePreview.reference ? basePreview.reference : '');
+  const baseOptions = useMemo<GitRefOption[]>(() => uniqueRefs([
+    baseDefault,
+    basePreview?.reference,
+    draft.baseRef,
+    ...(basePreview?.candidates ?? []),
+  ]).map((ref) => ({
+    value: ref,
+    note: ref === baseDefault ? t('sessions.launcherSettingsDefault') : undefined,
+  })), [baseDefault, basePreview, draft.baseRef, t]);
+
+  const change = useCallback((patch: Partial<TeamDraft>) => {
+    changeLaunch(memory, { draft: { ...memory.draft, touched: true, ...patch } });
+  }, [memory]);
+  /** Folding something is no change of the draft. */
+  const look = useCallback((patch: Partial<TeamDraft>) => {
+    changeLaunch(memory, { draft: { ...memory.draft, ...patch } });
+  }, [memory]);
+
+  const attachmentScope = directory || '__team-launch';
+  const [launchAttachments, setLaunchAttachments] = useState<LaunchAttachment[]>(() => attachmentsFromDraft(draft.attachments, attachmentScope));
+  const [promptReading, setPromptReading] = useState(false);
+
+  // Reconcile local attachment tray when the draft is cleared, seeded, or replaced by an offer.
+  useEffect(() => {
+    setLaunchAttachments((current) => {
+      const contexts = current.filter((item) => item.type === 'context');
+      const currentPayload = attachmentPayload(current);
+      const sameLength = currentPayload.length === draft.attachments.length;
+      const sameItems = sameLength && currentPayload.every((item, idx) => {
+        const target = draft.attachments[idx];
+        if (!target || item.type !== target.type) return false;
+        if (item.type === 'file' && target.type === 'file') return item.path === target.path;
+        if (item.type === 'image' && target.type === 'image') return item.dataBase64 === target.dataBase64 && item.mimeType === target.mimeType;
+        return true;
+      });
+      if (sameItems) return current;
+      return [...contexts, ...attachmentsFromDraft(draft.attachments, attachmentScope)];
+    });
+  }, [draft.attachments, attachmentScope]);
+
+  const syncAttachments = useCallback((next: LaunchAttachment[]) => {
+    setLaunchAttachments(next);
+    change({ attachments: attachmentPayload(next) });
+  }, [change]);
+
+  const attachments = useLauncherAttachments({
+    scope: attachmentScope,
+    items: launchAttachments,
+    onChange: syncAttachments,
+    enabled: shown && nativeAvailable && !busy,
+    draft: draft.goal,
+    onEdit: (text) => change({ goal: text }),
+  });
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    attachments.addImages(files);
+  }
+
+  function insertPromptDocument(document: PromptDocument) {
+    const text = document.body.trim();
+    if (!text) return;
+    const current = memory.draft.goal;
+    const nextGoal = current.trim() ? `${current.trimEnd()}\n\n${text}` : text;
+    change({ goal: nextGoal });
+    goalField.current?.focus({ preventScroll: true });
+  }
+
+  function selectWorkspace(nextValue: string) {
+    if (!nextValue || nextValue.startsWith('group:')) return;
+    const resolved = resolveLocalWorkspaceSelection(nextValue, {
+      businessRepositoryOptions,
+      availableProjects: projects,
+    });
+    const nextDir = resolved ? resolved.directory : nextValue.trim();
+    if (!nextDir) return;
+    const nextProject = resolved?.projectId ? { id: resolved.projectId, directory: nextDir } : null;
+    change({
+      workspaceDir: nextDir,
+      project: nextProject,
+      ...(nextDir !== directory ? { baseRef: null } : {}),
+    });
+  }
+
+  function browseDirectory() {
+    if (!nativeAvailable) return;
+    void pickFolder({ directory: true, multiple: false }).then((picked) => {
+      if (typeof picked === 'string' && picked.trim()) {
+        const clean = picked.trim();
+        const match = resolveLocalWorkspaceSelection(`custom:${clean}`, {
+          businessRepositoryOptions,
+          availableProjects: projects,
+        });
+        change({
+          workspaceDir: clean,
+          project: match?.projectId ? { id: match.projectId, directory: clean } : null,
+          ...(clean !== directory ? { baseRef: null } : {}),
+        });
+      }
+    }).catch(() => {});
+  }
 
   const members = useMemo(() => draftMembers(draft, tools, roleText, worktrees), [draft, tools, roleText, worktrees]);
-  const input = useMemo(() => launchInput(draft, members, t('sessions.teamDefaultName')), [draft, members, t]);
+  const effectiveGoal = useMemo(
+    () => composePromptWithContexts(draft.goal, launchAttachments, { zh: i18n.language.startsWith('zh') }),
+    [draft.goal, launchAttachments, i18n.language],
+  );
+  const input = useMemo(
+    () => launchInput({ ...draft, goal: effectiveGoal }, members, t('sessions.teamDefaultName'), launchable),
+    [draft, effectiveGoal, members, t, launchable],
+  );
   const issues = useMemo(() => validateTeamDraft(input), [input]);
   const unavailable = members.some((member) => !launchable.some((tool) =>
     tool.id === member.toolId && (member.launchMode !== 'acp' || hasAcpChat(tool))
@@ -97,15 +365,11 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
   };
   const cycleNames = cycle && (cycle.length > 13 ? [...cycle.slice(0, 12).map(taskName), '…', taskName(cycle[0])] : cycle.map(taskName));
 
-  const change = (patch: Partial<TeamDraft>) => changeLaunch(memory, { draft: { ...memory.draft, touched: true, ...patch } });
-  /** Folding something is no change of the draft. */
-  const look = (patch: Partial<TeamDraft>) => changeLaunch(memory, { draft: { ...memory.draft, ...patch } });
-
   /** A task never keeps a member that is gone, nor one that would review its own work. */
   function setMembers(next: CreateTeamMemberInput[] | null, combo: TeamComboId = draft.combo) {
     const base = { ...memory.draft, combo, members: next };
-    const ids = new Set(draftMembers(base, tools, roleText, worktrees).map((member) => member.id));
     const shownMembers = draftMembers(base, tools, roleText, worktrees);
+    const ids = new Set(shownMembers.map((member) => member.id));
     change({
       combo, members: next,
       openMembers: draft.openMembers.filter((id) => ids.has(id)),
@@ -146,12 +410,13 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
   }
   async function clear() {
     if (!await confirmAction(t('sessions.teamDraftClearConfirm'), () => !memory.action.busy, { title: t('sessions.teamDraftClear'), confirmLabel: t('sessions.teamDraftClear'), destructive: true })) return;
-    const { workspaceDir, project, preferredToolId } = memory.draft;
-    changeLaunch(memory, { draft: { ...newTeamDraft({ directory: workspaceDir, projectId: project?.id, toolId: preferredToolId }) }, action: { busy: false, error: '' } });
+    const { workspaceDir, project, preferredToolId, baseRef } = memory.draft;
+    setLaunchAttachments([]);
+    changeLaunch(memory, { draft: { ...newTeamDraft({ directory: workspaceDir, projectId: project?.id, toolId: preferredToolId, baseRef }) }, action: { busy: false, error: '' } });
     goalField.current?.focus();
   }
 
-  const ready = !issues.length && !unavailable && launchable.length > 0 && nativeAvailable;
+  const ready = !issues.length && !unavailable && launchable.length > 0 && nativeAvailable && !attachments.busy && !promptReading;
   async function submit() {
     // The memory and not the state of this render: a second click, or a page opened anew, must see it.
     if (memory.action.busy || !ready) return;
@@ -167,14 +432,23 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
         failure = t('sessions.teamToolsChanged');
         return;
       }
-      const possible = checked?.directory === directory ? checked.worktrees : await worktreesIn(directory);
-      if (possible !== worktrees && !sent.members) {
+      const probe = checked?.directory === directory ? checked : await probeWorktreeInfo(directory, sent.baseRef, sent.goal);
+      if (probe.worktrees !== worktrees && !sent.members) {
         // Not what the page said would happen, so it is not done without another look.
-        setChecked({ directory, worktrees: possible });
+        setChecked(probe);
         failure = t('sessions.teamPlanChanged');
         return;
       }
-      const detail = await agentTeam.create(launchInput(sent, draftMembers(sent, tools, roleText, possible), t('sessions.teamDefaultName')));
+      const submittedGoal = composePromptWithContexts(sent.goal, launchAttachments, { zh: i18n.language.startsWith('zh') });
+      const detail = await agentTeam.create(
+        launchInput(
+          { ...sent, goal: submittedGoal },
+          draftMembers(sent, tools, roleText, probe.worktrees),
+          t('sessions.teamDefaultName'),
+          launchable,
+        ),
+      );
+      setLaunchAttachments([]);
       finishLaunch(memory);
       onCreated(detail, sent.autoLaunch);
     } catch (reason) {
@@ -193,6 +467,8 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
     return t('sessions.teamIssueAt', { place: member ? members[issue.index].name.trim() || t('sessions.teamMemberNumber', { number: issue.index + 1 }) : taskName(draft.tasks[issue.index].clientKey), text });
   }
   const blocked = issues[0] ? issueText(issues[0]) : !launchable.length || unavailable ? t('sessions.teamNoTools') : '';
+  const hasTerminalMembers = members.some((member) => member.launchMode === 'terminal');
+  const hasBinaryAttachments = draft.attachments.length > 0;
 
   return <StagePage
     frame={frame} view="team-new" narrow hidden={!shown} title={t('sessions.teamCreateTitle')} onBack={onBack}
@@ -205,59 +481,245 @@ export function TeamLaunchDialog({ memory, shown, frame, onBack, tools: enabled,
     </>}
   >
     <div className={styles.form} data-team-launch-dialog="" inert={busy}>
-      {offers.map((offer, index) => <div key={index} className={styles.offer} role="status" data-team-offer="">
-        <span title={offer.goal?.trim() || undefined}>{offer.goal?.trim() ? t('sessions.teamOfferWaiting', { goal: teamNameOf(offer.goal) }) : t('sessions.teamDraftKept')}</span>
-        <Button size="sm" data-team-offer-take="" onClick={() => { takeOffer(memory, offer); goalField.current?.focus(); }}>{t(offer.goal?.trim() ? 'sessions.teamOfferGoal' : 'sessions.teamOfferDirectory')}</Button>
-        <IconButton size="sm" aria-label={t('sessions.teamOfferDismiss')} icon={<Icon name="close" size={13} />} onClick={() => { dropOffer(memory, offer); goalField.current?.focus(); }} />
-      </div>)}
+      {offers.map((offer, index) => {
+        const hasGoal = Boolean(offer.goal?.trim());
+        const hasRoster = Boolean(offer.members?.length);
+        const offerLabel = hasRoster && offer.sourceLabel
+          ? t('sessions.teamOfferCloned', { name: offer.sourceLabel })
+          : hasGoal
+            ? t('sessions.teamOfferWaiting', { goal: teamNameOf(offer.goal!) })
+            : t('sessions.teamDraftKept');
+        const actionLabel = hasRoster
+          ? t('sessions.teamOfferUseCloned')
+          : hasGoal
+            ? t('sessions.teamOfferGoal')
+            : t('sessions.teamOfferDirectory');
+        return <div key={index} className={styles.offer} role="status" data-team-offer="">
+          <span title={offer.goal?.trim() || offer.sourceLabel || undefined}>{offerLabel}</span>
+          <Button size="sm" data-team-offer-take="" onClick={() => { takeOffer(memory, offer); goalField.current?.focus(); }}>{actionLabel}</Button>
+          <IconButton size="sm" aria-label={t('sessions.teamOfferDismiss')} icon={<Icon name="close" size={13} />} onClick={() => { dropOffer(memory, offer); goalField.current?.focus(); }} />
+        </div>;
+      })}
+
       <div className={styles.goal}>
-        <label>
+        <label className={styles.goalLabel} htmlFor="team-goal-input">
           <span>{t('sessions.teamGoalQuestion')}</span>
-          <textarea ref={goalField} rows={3} data-team-goal-input="" value={draft.goal} placeholder={t('sessions.teamGoalPlaceholder')}
-            onChange={(event) => change({ goal: event.currentTarget.value })}
+        </label>
+        <div className={styles.goalInputWrap}>
+          <TaskInput
+            id="team-goal-input"
+            field={goalField}
+            suggestions={taskSuggestions}
+            active={shown && !busy}
+            source="team-launch"
+            directory={directory || null}
+            context={promptContext}
+            rows={3}
+            data-team-goal-input=""
+            value={draft.goal}
+            placeholder={t('sessions.teamGoalPlaceholder')}
+            onChange={(goal) => change({ goal })}
+            onReading={setPromptReading}
+            onAttachChanges={attachments.attachChanges}
+            onPaste={handlePaste}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || !withMod(event) || event.repeat || event.nativeEvent.isComposing) return;
               event.preventDefault();
               void submit();
-            }} />
-        </label>
-        <div className={styles.pathRow}>
-          <Icon name="folder" size={15} />
-          <input type="text" data-team-workspace-input="" aria-label={t('sessions.teamWorkspaceLabel')} value={draft.workspaceDir} title={draft.workspaceDir}
-            placeholder={t('sessions.teamWorkspacePlaceholder')} onChange={(event) => change({ workspaceDir: event.currentTarget.value })} />
-          {nativeAvailable && <Button size="sm" variant="ghost" onClick={() => {
-            void pickFolder({ directory: true, multiple: false }).then((picked) => { if (typeof picked === 'string' && picked) change({ workspaceDir: picked }); }).catch(() => {});
-          }}>{t('sessions.teamPickDirectory')}</Button>}
+            }}
+          />
+        </div>
+
+        {(launchAttachments.length > 0 || attachments.pending.length > 0) && (
+          <div className={styles.attachmentRow} data-team-attachments="">
+            {launchAttachments.map((item) => (
+              <span key={item.id} className={styles.attachmentChip}>
+                <Icon name={item.type === 'image' ? 'image' : item.type === 'context' ? 'gitCompare' : 'file'} size={12} />
+                <span>{item.type === 'context' ? item.label : item.name}</span>
+                <button
+                  type="button"
+                  className={styles.attachmentRemove}
+                  aria-label={t('sessions.teamRemoveSelection', { title: item.type === 'context' ? item.label : item.name })}
+                  onClick={() => attachments.remove([item])}
+                >
+                  <Icon name="close" size={11} />
+                </button>
+              </span>
+            ))}
+            {attachments.pending.map((item) => (
+              <span key={item.id} className={styles.attachmentChip}>
+                <Icon name="image" size={12} />
+                <span>{item.name}…</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {attachments.errors.length > 0 && (
+          <p className={styles.error} role="alert">{attachments.errors[0]}</p>
+        )}
+        {hasBinaryAttachments && hasTerminalMembers && (
+          <p className={styles.mutedHint}>{t('sessions.teamCommandAttachmentTerminalHint')}</p>
+        )}
+
+        <div className={styles.goalToolbar}>
+          <div className={styles.goalTools}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!shown || busy || !nativeAvailable}
+              data-team-goal-mention=""
+              onClick={() => taskSuggestions.current?.open('@')}
+            >
+              @
+            </Button>
+            {nativeAvailable && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy || attachments.busy}
+                icon={<Icon name="paperclip" size={13} />}
+                data-team-goal-attach=""
+                onClick={() => void attachments.pickFiles(directory || null)}
+              >
+                {t('sessions.teamCommandAttachFile')}
+              </Button>
+            )}
+            {nativeAvailable && (
+              <PromptPicker
+                compact
+                context={promptContext}
+                sourceKey="team-launch"
+                active={shown && !busy}
+                workspaces={businessWorkspaces as BusinessWorkspace[]}
+                disabled={busy}
+                onPick={insertPromptDocument}
+              />
+            )}
+          </div>
+        </div>
+
+        <div className={styles.workspaceRow}>
+          <div className={styles.workspacePick}>
+            <FilterSelect
+              className={styles.workspaceSelect}
+              variant="quiet"
+              label={t('sessions.teamWorkspaceLabel')}
+              value={workspaceValue}
+              placeholder={t('sessions.teamWorkspacePlaceholder')}
+              options={workspaceOptions}
+              searchable
+              creatable
+              createLabel={(typed) => t('sessions.teamUseDirectory', { path: typed })}
+              onPickFolder={nativeAvailable ? browseDirectory : undefined}
+              pickFolderLabel={t('sessions.teamPickDirectory')}
+              triggerData={{ 'data-team-workspace-input': '' }}
+              onChange={selectWorkspace}
+            />
+          </div>
+          {directory && worktrees && nativeAvailable && (
+            <div className={styles.basePick}>
+              <GitRefSelect
+                kind="base"
+                compact
+                creatable
+                label={t('sessions.teamBaseRefLabel')}
+                value={committedBase}
+                options={baseOptions}
+                placeholder={probeBusy ? t('sessions.worktreeBaseLoading') : t('sessions.launcherSettingsDefault')}
+                triggerData={{ 'data-team-base-ref': '' }}
+                onChange={(ref) => change({ baseRef: ref.trim() || null })}
+              />
+              <IconButton
+                size="sm"
+                variant="ghost"
+                disabled={probeBusy}
+                aria-label={t('sessions.worktreeBaseRefresh')}
+                title={t('sessions.worktreeBaseRefresh')}
+                icon={<Icon name="refresh" size={12} />}
+                onClick={() => setProbeSeq((seq) => seq + 1)}
+              />
+            </div>
+          )}
         </div>
       </div>
+
       {looksSmall(draft.goal) && <p className={styles.mutedHint} data-team-small-goal="">{t('sessions.teamSmallGoal')}</p>}
       {error && <p className={styles.error} role="alert" data-team-create-error="">{error}</p>}
 
       <section className={styles.section} aria-label={t('sessions.teamView_members')}>
         <div className={styles.comboHead}>
           <strong>{t('sessions.teamView_members')}</strong>
-          <Segmented<TeamComboId> size="sm" label={t('sessions.teamComboLabel')} value={draft.combo} onChange={(combo) => void chooseCombo(combo)}
-            options={TEAM_COMBOS.map(({ id }) => ({ value: id, label: t(`sessions.teamCombo_${id}`) }))} />
+          <Segmented<TeamComboId>
+            size="sm"
+            label={t('sessions.teamComboLabel')}
+            value={draft.combo}
+            onChange={(combo) => void chooseCombo(combo)}
+            options={TEAM_COMBOS.map(({ id }) => ({ value: id, label: t(`sessions.teamCombo_${id}`) }))}
+          />
         </div>
-        <p className={styles.mutedHint}>{t(draft.members ? 'sessions.teamComboChanged' : `sessions.teamComboHint_${draft.combo}`)}{draft.members && <>
-          {' '}<button type="button" className={styles.link} data-team-combo-reset="" onClick={() => void chooseCombo(draft.combo)}>{t('sessions.teamComboReset')}</button>
-        </>}</p>
+        <p className={styles.mutedHint}>
+          {t(draft.members ? 'sessions.teamComboChanged' : `sessions.teamComboHint_${draft.combo}`)}
+          {draft.members && (
+            <>
+              {' '}
+              <button type="button" className={styles.link} data-team-combo-reset="" onClick={() => void chooseCombo(draft.combo)}>
+                {t('sessions.teamComboReset')}
+              </button>
+            </>
+          )}
+        </p>
         {(!launchable.length || unavailable) && <p role="alert" className={styles.error}>{t('sessions.teamNoTools')}</p>}
         <ul className={styles.memberList}>
           {members.map((member, index) => {
             const id = member.id ?? String(index);
-            return <TeamMemberRow key={id} member={member} index={index} tools={launchable} missing={missing} open={draft.openMembers.includes(id)} removable={members.length > 1} roleText={roleText}
-              tooLong={issues.some((issue) => issue.kind === 'member_size' && issue.index === index)}
-              onToggle={() => look({ openMembers: memory.draft.openMembers.includes(id) ? memory.draft.openMembers.filter((item) => item !== id) : [...memory.draft.openMembers, id] })}
-              onChange={(patch) => updateMember(index, patch)} onRemove={() => removeMember(index)} />;
+            return (
+              <TeamMemberRow
+                key={id}
+                member={member}
+                index={index}
+                tools={launchable}
+                missing={missing}
+                open={draft.openMembers.includes(id)}
+                removable={members.length > 1}
+                roleText={roleText}
+                tooLong={issues.some((issue) => issue.kind === 'member_size' && issue.index === index)}
+                onToggle={() => look({ openMembers: memory.draft.openMembers.includes(id) ? memory.draft.openMembers.filter((item) => item !== id) : [...memory.draft.openMembers, id] })}
+                onChange={(patch) => updateMember(index, patch)}
+                onRemove={() => removeMember(index)}
+              />
+            );
           })}
         </ul>
         <div ref={addMemberButton}>
-          <Button size="sm" variant="ghost" icon={<Icon name="plus" size={13} />} disabled={!launchable.length} data-team-add-member="" onClick={addMember}>{t('sessions.teamAddMember')}</Button>
+          <Button size="sm" variant="ghost" icon={<Icon name="plus" size={13} />} disabled={!launchable.length} data-team-add-member="" onClick={addMember}>
+            {t('sessions.teamAddMember')}
+          </Button>
         </div>
       </section>
 
-      <TeamPlan members={members} tools={tools} autoLaunch={draft.autoLaunch} worktrees={worktrees} />
+      <section className={styles.section} aria-label={t('sessions.teamOrchestrationModeLabel')}>
+        <div className={styles.comboHead}>
+          <strong>{t('sessions.teamOrchestrationModeLabel')}</strong>
+          <Segmented<OrchestrationMode>
+            size="sm"
+            label={t('sessions.teamOrchestrationModeLabel')}
+            value={draft.orchestrationMode}
+            onChange={(orchestrationMode) => change({ orchestrationMode })}
+            options={ORCHESTRATION_MODES.map((mode) => ({ value: mode, label: t(`sessions.teamMode_${mode}`) }))}
+          />
+        </div>
+        <p className={styles.mutedHint}>{t(`sessions.teamModeHint_${draft.orchestrationMode}`)}</p>
+      </section>
+
+      <TeamPlan
+        members={members}
+        tools={tools}
+        autoLaunch={draft.autoLaunch}
+        worktrees={worktrees}
+        baseRef={committedBase || null}
+        prepareCommand={prepareCommand}
+      />
 
       <details className={styles.optional} open={draft.tasksOpen} data-team-optional="tasks" onToggle={(event) => { if (event.currentTarget.open !== memory.draft.tasksOpen) look({ tasksOpen: event.currentTarget.open }); }}>
         <summary>{t('sessions.teamInitialTasks')}<span>{draft.tasks.length ? t('sessions.teamInitialTasksCount', { count: draft.tasks.length }) : t('sessions.teamInitialTasksNone')}</span></summary>

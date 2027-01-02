@@ -405,7 +405,7 @@ export default function App() {
   const skillIntentToken = useRef(0);
   const pendingCatalog = useRef<AdapterCatalog | null>(null);
   const refreshSequence = useRef(0);
-  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, agent_teams_enabled: 0, tool_icons: 0, language: 0, notifications: 0, managed: 0 });
+  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, agent_teams_enabled: 0, agent_teams_auto_resume: 0, tool_icons: 0, language: 0, notifications: 0, managed: 0 });
   const onWorkspaceDirtyChange = useCallback((dirty: boolean) => {
     workspaceDirty.current = dirty;
     if (!dirty && pendingCatalog.current) { setCatalog(pendingCatalog.current); pendingCatalog.current = null; }
@@ -832,6 +832,7 @@ export default function App() {
         theme: edits.theme === preferenceEdits.current.theme ? nextBootstrap.preferences.theme : current.preferences.theme,
         remote_ssh_enabled: edits.remote_ssh_enabled === preferenceEdits.current.remote_ssh_enabled ? nextBootstrap.preferences.remote_ssh_enabled : current.preferences.remote_ssh_enabled,
         agent_teams_enabled: edits.agent_teams_enabled === preferenceEdits.current.agent_teams_enabled ? nextBootstrap.preferences.agent_teams_enabled : current.preferences.agent_teams_enabled,
+        agent_teams_auto_resume: edits.agent_teams_auto_resume === preferenceEdits.current.agent_teams_auto_resume ? nextBootstrap.preferences.agent_teams_auto_resume : current.preferences.agent_teams_auto_resume,
         tool_icons: edits.tool_icons === preferenceEdits.current.tool_icons ? nextBootstrap.preferences.tool_icons : current.preferences.tool_icons,
         language: edits.language === preferenceEdits.current.language ? nextBootstrap.preferences.language : current.preferences.language,
         notifications: edits.notifications === preferenceEdits.current.notifications ? nextBootstrap.preferences.notifications : current.preferences.notifications,
@@ -1377,7 +1378,7 @@ export default function App() {
   const settingsKeywords: Record<SettingsTab, string> = {
     general: 'general theme language update tray 外观 主题 语言 更新 托盘 引导',
     tools: 'cli tools icons 工具 图标 管理',
-    launch: 'launch terminal yolo font cursor sound 启动 终端 模式 字号 光标 提示音',
+    launch: 'launch terminal yolo font cursor sound agent team teams auto resume 启动 终端 模式 字号 光标 提示音 团队 协作 自动恢复',
     worktrees: 'worktree git branch 工作树 分支 仓库 清理',
     hosts: 'remote ssh host server 远程 主机 服务器 连接',
     mobile: mobileRemoteEnabled
@@ -1411,9 +1412,8 @@ export default function App() {
       group: t('common.nav.settings'),
       label: t('settings.agentTeams.title'),
       hint: t('settings.categories.launch'),
-      keywords: 'agent team teams 团队 多会话 协作 设置',
+      keywords: 'agent team teams auto resume restart recover 团队 多会话 协作 自动恢复 设置',
       icon: 'user' as const,
-      searchOnly: true,
       run: () => openSettings({ tab: 'launch', anchor: 'settings-agent-teams' }),
     }] : []),
     // One entry for any number of hosts: a host name, address or user finds it, and it opens the shared picker.
@@ -1697,6 +1697,17 @@ export default function App() {
     finally { ++preferenceEdits.current.agent_teams_enabled; setBusy(false); }
   }
 
+  async function updateAgentTeamsAutoResume(enabled: boolean) {
+    if (!nativeAvailable) return;
+    ++preferenceEdits.current.agent_teams_auto_resume;
+    setBusy(true);
+    try {
+      const next = await native.setAgentTeamsAutoResume(enabled);
+      setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, agent_teams_auto_resume: next.preferences.agent_teams_auto_resume } }));
+    }
+    finally { ++preferenceEdits.current.agent_teams_auto_resume; setBusy(false); }
+  }
+
   async function updateNotifications(next: NotificationPreferences) {
     if (!nativeAvailable) { setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, notifications: next } })); return; }
     if (busy) return;
@@ -1923,7 +1934,7 @@ export default function App() {
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} className="records-shell" active={page === 'library'}><Suspense fallback={<>{page === 'library' && <PageHeader compact title={title[0]} />}<PageSkeleton /></>}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenSaved={openSaved} onOpenProjects={() => go('home')} onOpenConnections={(toolId, profileId) => { if (toolId && visible.some((item) => item.id === toolId)) openTool(toolId, profileId ? { resource: 'config', scope: 'global', focusProfileId: profileId } : { resource: 'config' }); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <PageVisibility.Provider value={page === 'sessions'}><div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench onOpenSaved={openSaved} remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} teamPrefill={teamPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} toolSetup={toolSetup} onOpenRecords={openRecordsPage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div></PageVisibility.Provider>
+        <PageVisibility.Provider value={page === 'sessions'}><div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench onOpenSaved={openSaved} remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} teamPrefill={teamPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} agentTeamsEnabled={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled} agentTeamsAutoResume={nativeAvailable && !!bootstrap.preferences.agent_teams_enabled && !!bootstrap.preferences.agent_teams_auto_resume} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onManageTools={openOnboardingToolSetup} toolSetup={toolSetup} onOpenRecords={openRecordsPage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div></PageVisibility.Provider>
       </>}
     </div></main>
   </div>
@@ -1965,7 +1976,7 @@ export default function App() {
         notifications={bootstrap.preferences.notifications}
         onNotificationsChange={updateNotifications}
       /></Suspense>}
-      {settingsTab === 'launch' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <><TerminalSettings /><AgentTeamSettings enabled={!!bootstrap.preferences.agent_teams_enabled} busy={busy} onChange={updateAgentTeams} /></> : <EmptyState icon="terminal" title={t('settings.categories.nativeOnly')} />}<TerminalDisplaySettings /></Suspense>}
+      {settingsTab === 'launch' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <><TerminalSettings /><AgentTeamSettings enabled={!!bootstrap.preferences.agent_teams_enabled} autoResume={!!bootstrap.preferences.agent_teams_auto_resume} busy={busy} onChange={updateAgentTeams} onChangeAutoResume={updateAgentTeamsAutoResume} /></> : <EmptyState icon="terminal" title={t('settings.categories.nativeOnly')} />}<TerminalDisplaySettings /></Suspense>}
       {settingsTab === 'worktrees' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <WorktreeSettings /> : <EmptyState icon="gitWorktree" title={t('settings.categories.nativeOnly')} />}</Suspense>}
       {settingsTab === 'hosts' && <Suspense fallback={<PageSkeleton />}><RemoteSshSettings enabled={bootstrap.preferences.remote_ssh_enabled} busy={busy} onChange={(enabled) => void updateRemoteSsh(enabled)} showHosts showToggle /></Suspense>}
       {settingsTab === 'mobile' && <Suspense fallback={<PageSkeleton />}><RemoteControlSettings onStatusChange={setMobileRemoteStatus} /></Suspense>}
