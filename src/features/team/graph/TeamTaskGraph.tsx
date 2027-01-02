@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { Button, IconButton } from '../../../components/ui';
 import { DENSITY_METRICS, useInterfaceDensity } from '../../../lib/interfaceDensity';
-import type { TaskStatus, TeamGraph, TeamMemberRecord } from '../../../types/team';
+import type { TaskReference, TaskStatus, TeamGraph, TeamMemberRecord } from '../../../types/team';
 import { layoutGraph, type GraphMetrics } from './graphLayout';
 import { foldEdges, foldFinished, moveFrom, readingOrder, relatedTasks, type GraphPlace, type MoveKey, type TaskFold } from './graphModel';
 import styles from './TeamTaskGraph.module.css';
@@ -26,10 +26,26 @@ type Props = {
   members: readonly Pick<TeamMemberRecord, 'id' | 'name'>[];
   selectedId: string | null;
   onSelect: (id: string | null, source: GraphSelectSource) => void;
+  /** Optional status filter synced with workspace state. */
+  statusFilter?: TaskStatus | 'all';
+  onStatusFilterChange?: (status: TaskStatus | 'all') => void;
+  /** When true, hides graph-level mutation actions like adding downstream tasks. */
+  readOnly?: boolean;
+  /** Direct action to create a downstream task depending on the selected node. */
+  onAddDownstream?: (task: TaskReference) => void;
   /** Holds what was unfolded, zoomed and scrolled while the graph is not on screen. It is written to. */
   kept?: { place: GraphPlace | null };
   ref?: Ref<TeamTaskGraphHandle>;
 };
+
+const GRAPH_FILTER_STATUSES: readonly (TaskStatus | 'all')[] = [
+  'all',
+  'in_progress',
+  'ready',
+  'waiting_human',
+  'failed',
+  'completed',
+];
 
 type Relation = 'selected' | 'before' | 'after' | 'none';
 
@@ -51,11 +67,12 @@ type NodeProps = {
   mark: string;
   label: string;
   relation?: Relation;
+  dimmed?: boolean;
   tabbable: boolean;
 };
 
 /** Clicks and keys are handled by the canvas, so a node only draws again when its own content changes. */
-const GraphNode = memo(function GraphNode({ id, x, y, height, title, owner, state, mark, label, relation, tabbable }: NodeProps) {
+const GraphNode = memo(function GraphNode({ id, x, y, height, title, owner, state, mark, label, relation, dimmed, tabbable }: NodeProps) {
   const fold = mark === 'fold';
   return (
     <button
@@ -65,6 +82,7 @@ const GraphNode = memo(function GraphNode({ id, x, y, height, title, owner, stat
       data-graph-node={id}
       data-mark={mark}
       data-relation={relation}
+      data-dimmed={dimmed || undefined}
       aria-current={relation === 'selected' || undefined}
       aria-expanded={fold ? false : undefined}
       aria-label={label}
@@ -85,7 +103,18 @@ const GraphNode = memo(function GraphNode({ id, x, y, height, title, owner, stat
  * The tasks of a team and what waits for what, from left to right. It draws the data it is given and
  * reports a choice; reading the graph and showing the detail belong to the page around it.
  */
-export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref }: Props) {
+export function TeamTaskGraph({
+  graph,
+  members,
+  selectedId,
+  onSelect,
+  statusFilter = 'all',
+  onStatusFilterChange,
+  readOnly = false,
+  onAddDownstream,
+  kept,
+  ref,
+}: Props) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
   const { density } = useInterfaceDensity();
@@ -387,10 +416,51 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
 
   if (empty) return <p className={styles.empty}>{t('sessions.teamGraphEmpty')}</p>;
 
+  const tasksById = new Map(graph.nodes.map((node) => [node.id, node]));
+  const selectedTask = selectedId ? tasksById.get(selectedId) ?? null : null;
+  const availableFilters = GRAPH_FILTER_STATUSES.filter(
+    (status) => status === 'all' || status === statusFilter || graph.nodes.some((node) => node.status === status),
+  );
+  const isNodeDimmed = (id: string) => {
+    if (statusFilter === 'all') return false;
+    const task = tasksById.get(id);
+    if (task) return task.status !== statusFilter;
+    const fold = view.folds.find((item) => item.id === id);
+    if (!fold) return false;
+    return !fold.taskIds.some((taskId) => tasksById.get(taskId)?.status === statusFilter);
+  };
+
   const canCollapse = [...opened].some((id) => id !== selectedId && places.has(id));
   return (
     <section className={styles.graph} aria-label={t('sessions.teamGraphLabel')} data-team-graph="" onKeyDown={onKeyDown}>
+      {onStatusFilterChange && availableFilters.length > 1 && (
+        <div className={styles.filterBar} role="group" aria-label={t('sessions.teamFilterStatus')} data-graph-status-filter="">
+          {availableFilters.map((status) => (
+            <button
+              key={status}
+              type="button"
+              className={styles.filterPill}
+              aria-pressed={statusFilter === status}
+              data-graph-filter={status}
+              onClick={() => onStatusFilterChange(status)}
+            >
+              {status === 'all' ? t('sessions.teamFilterAll') : t(`sessions.teamTaskStatus_${status}`)}
+            </button>
+          ))}
+        </div>
+      )}
       <div ref={toolbar} className={styles.toolbar} data-graph-toolbar="">
+        {selectedTask && !readOnly && onAddDownstream && (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Icon name="plus" size={13} />}
+            data-graph-add-downstream={selectedTask.id}
+            onClick={() => onAddDownstream({ id: selectedTask.id, title: selectedTask.title, status: selectedTask.status })}
+          >
+            {t('sessions.teamAddDownstreamTask')}
+          </Button>
+        )}
         {graph.hiddenTasks > 0 && <span className={styles.note}>{t('sessions.teamGraphTruncated', { shown: graph.nodes.length, count: graph.hiddenTasks })}</span>}
         {canCollapse && <Button size="sm" variant="ghost" onClick={collapse}>{t('sessions.teamGraphCollapse')}</Button>}
         <span className={styles.zoom}>
@@ -443,6 +513,7 @@ export function TeamTaskGraph({ graph, members, selectedId, onSelect, kept, ref 
               <GraphNode
                 key={id} id={id} x={x} y={y} height={height} {...contents.get(id)!}
                 relation={related ? related.relation.get(id) ?? 'none' : undefined}
+                dimmed={isNodeDimmed(id)}
                 tabbable={id === tabId}
               />
             ))}

@@ -17,11 +17,28 @@ export type TaskEditorState = {
 
 // Keep the version and dependency labels captured at the start of the edit.
 // A refreshed page does not necessarily contain these tasks.
-export function startTaskEdit(original: TeamTaskRecord | null, references: readonly TaskReference[] = []): TaskEditorState {
+export function startTaskEdit(
+  original: TeamTaskRecord | null,
+  references: readonly TaskReference[] = [],
+  initialDependencies: readonly TaskReference[] = [],
+): TaskEditorState {
+  const base = editTask('', original ?? undefined);
+  if (original) {
+    return {
+      original,
+      draft: base,
+      selected: (original.dependsOn ?? []).map(
+        (id) => references.find((task) => task.id === id) ?? { id, title: id, status: 'pending' },
+      ),
+    };
+  }
+  const uniqueDeps = initialDependencies.filter(
+    (dep, index, arr) => arr.findIndex((item) => item.id === dep.id) === index,
+  );
   return {
-    original,
-    draft: editTask('', original ?? undefined),
-    selected: (original?.dependsOn ?? []).map((id) => references.find((task) => task.id === id) ?? { id, title: id, status: 'pending' }),
+    original: null,
+    draft: { ...base, dependsOn: uniqueDeps.map((dep) => dep.id) },
+    selected: [...uniqueDeps],
   };
 }
 
