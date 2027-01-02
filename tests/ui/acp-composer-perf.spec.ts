@@ -201,6 +201,9 @@ test('AcpComposer rapid 100+ char & multiline typing uses CSS Grid mirror growth
   await expect(timelineLog).toBeVisible();
   await expect(settingsToolbar).toBeVisible();
   await expect(timelineLog).toContainText('第 24 轮回复');
+  // Wait for both progressive timeline fill and lazy MarkdownView chunk hydration to settle
+  // before measuring typing-induced DOM mutations.
+  await expect(timelineLog.locator('[data-tone="chat"]')).toHaveCount(24);
 
   // Wait for progressive timeline fill & sticky bottom scroll to settle before measuring isolation.
   await expect.poll(async () => timelineLog.evaluate((node) => ({
